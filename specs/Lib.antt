@@ -7,12 +7,13 @@ from RattleIntegers.Integer use pos, ℤ
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length, take
 from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌∷◌, ◌++◌
 
 from Rattle.core.specs.Numbers.Int use greatest, least
 from Rattle.core.specs.Traits.Cmp use Ordering, as_list, int_cmp, list_cmp, text_cmp
 from Rattle.query.types use Column, ExecuteError, Group-Type, Key-Type, State, Value-Type, Values
-from Rattle.std.specs.Collections.BTree use altered, lookup
+from Rattle.query.types use Output, ProjectionPlan, ProjectedGroup, Summary
+from Rattle.std.specs.Collections.BTree use altered, has, lookup
 from RattleIeee.Arithmetic use div
 from RattleIeee.Convert use of_int
 from RattleIeee.Float use binary64
@@ -166,6 +167,38 @@ grouped sql sum_only =
 abbrev pub query : Text → Result Plan ParseError
 query sql = then_ok (grouped sql true) (λ report. Ok report.plan)
 
+-- The first argument fixes the value name for both the tail and WHERE.
+abbrev pub next_output : Text → ℕ → Text → Result (Output × ℕ) ParseError
+next_output sql start value =
+  then_ok (operation sql start false) (λ op.
+  then_ok (expect sql op.1 [ 40 ] Expected.Open) (λ after_open.
+  then_ok (expect sql after_open value Expected.SameValue) (λ column.
+  then_ok (expect sql column [ 41 ] Expected.Close) (λ close.
+  then_ok (expect sql close [ 65, 83 ] Expected.As) (λ at.
+  then_ok (name sql at Expected.Alias) (λ alias.
+    Ok (record { aggregate = op.0; alias = alias.0 }, alias.1)))))))
+
+-- One unit of fuel per byte is sufficient even for a list of bare commas.
+abbrev pub outputs : Text → ℕ → Text → List Output → Text → Result (List Output × ℕ) ParseError
+outputs _ at _ selected [] = Ok (selected, at)
+outputs sql at value selected (_ ∷ rest) =
+  let comma = token sql at in
+  cond (same comma.text [ 44 ])
+    (then_ok (next_output sql comma.end value) (λ item.
+      outputs sql item.1 value (selected ++ [ item.0 ]) rest))
+    (Ok (selected, at))
+
+abbrev pub parse_projection : Text → Result ProjectionPlan ParseError
+parse_projection sql =
+  then_ok (projection sql false) (λ selected.
+  then_ok (outputs sql selected.end selected.value
+    [ record { aggregate = selected.aggregate; alias = selected.alias } ] sql) (λ items.
+  then_ok (source sql items.1) (λ table.
+  then_ok (predicate sql table.1 selected.value) (λ cutoff.
+  then_ok (grouping sql cutoff.1 selected.key) (λ _.
+    Ok (record { table = table.0; key = selected.key; value = selected.value;
+                 minimum = cutoff.0; outputs = items.0 }))))))
+
 -- Carry the sole match so far. Any second match is ambiguous, even if its
 -- type would otherwise exclude it.
 abbrev pub Located : Type 0
@@ -193,13 +226,13 @@ bind_value fields name key =
     ]
   ]
 
-abbrev pub bind_key : List Field → Plan → Result Binding BindError
-bind_key fields plan =
-  elim (resolve fields plan.key Role.Key 0 None) [
+abbrev pub bind_columns : List Field → Text → Text → Result Binding BindError
+bind_columns fields key_name value_name =
+  elim (resolve fields key_name Role.Key 0 None) [
     Err error ↦ Err error
   | Ok key ↦ elim key.1 [
-      DataType.Int64 ↦ bind_value fields plan.value key.0
-    | DataType.Utf8 ↦ bind_value fields plan.value key.0
+      DataType.Int64 ↦ bind_value fields value_name key.0
+    | DataType.Utf8 ↦ bind_value fields value_name key.0
     | DataType.Other ↦ Err (BindError.Unsupported Role.Key DataType.Other)
     ]
   ]
@@ -207,7 +240,28 @@ bind_key fields plan =
 abbrev pub bind : Plan → Text → List Field → Result Binding BindError
 bind plan table fields =
   cond (same plan.table table)
-    (cond (same plan.key plan.alias) (Err BindError.AliasConflict) (bind_key fields plan))
+    (cond (same plan.key plan.alias) (Err BindError.AliasConflict) (bind_columns fields plan.key plan.value))
+    (Err BindError.MissingTable)
+
+abbrev pub aliases : Text → List Output → List (RefValue Text × ⊤) → Result (⊤) BindError
+aliases _ [] _ = Ok tt
+aliases key (item ∷ rest) names =
+  let query = λ (other : RefValue Text). text_cmp item.alias other.now in
+  cond (same key item.alias || has query names)
+    (Err BindError.AliasConflict)
+    (aliases key rest (altered query (Some (record { now = item.alias }, tt)) (Some tt) names))
+
+abbrev pub validate_outputs : Text → List Output → Result (⊤) BindError
+validate_outputs key items =
+  cond (eqb (length items) 0) (Err BindError.EmptyProjection) (aliases key items [])
+
+abbrev pub bind_projection : ProjectionPlan → Text → List Field → Result Binding BindError
+bind_projection report table fields =
+  cond (same report.table table)
+    (elim (validate_outputs report.key report.outputs) [
+       Err error ↦ Err error
+     | Ok _ ↦ bind_columns fields report.key report.value
+     ])
     (Err BindError.MissingTable)
 
 abbrev pub kind_of : Values → DataType
@@ -259,10 +313,12 @@ advance _ (State.Average total count) x =
     (Ok (State.Average (total +ℤ x) (count + 1))) (Err ExecuteError.Overflow)
 
 -- The total and count round separately to binary64 before division.
+abbrev pub average : ℤ → ℤ → Value-Type
+average total count = Value-Type.Float64 (div binary64 (of_int binary64 total) (of_int binary64 count))
+
 abbrev pub answer : State → Value-Type
 answer (State.Integer n) = Value-Type.Int64 n
-answer (State.Average total count) =
-  Value-Type.Float64 (div binary64 (of_int binary64 total) (of_int binary64 (pos count)))
+answer (State.Average total count) = average total (pos count)
 
 abbrev pub amount : List (Option ℤ) → ℕ → Option ℤ
 amount cells row = elim (get_elem? cells row) [ None ↦ None | Some it ↦ it ]
@@ -335,5 +391,94 @@ execute report table columns =
   | Ok source ↦ elim (check_lengths columns) [
       Err error ↦ Err error
     | Ok _ ↦ reduce report (column_at columns source.key) (column_at columns source.value)
+    ]
+  ]
+
+-- Projected aggregates share one summary. The checked narrow running sum
+-- constrains a result only when at least one output is SUM.
+abbrev pub needs_sum : List Output → Bool
+needs_sum [] = false
+needs_sum (item ∷ rest) = elim item.aggregate [
+    Aggregate.Sum ↦ true
+  | Aggregate.Count ↦ needs_sum rest
+  | Aggregate.Min ↦ needs_sum rest
+  | Aggregate.Max ↦ needs_sum rest
+  | Aggregate.Avg ↦ needs_sum rest
+  ]
+
+abbrev pub extend : Summary → ℤ → Bool → Result Summary ExecuteError
+extend before x check_sum =
+  let sum = cond check_sum (before.sum +ℤ x) (pos 0) in
+  let total = before.total +ℤ x in
+  let count = before.count +ℤ pos 1 in
+  cond (fits 64 sum && fits 128 total && fits 64 count)
+    (Ok (record { sum = sum; total = total; count = count;
+                  low = cond (ltb_ℤ x before.low) x before.low;
+                  high = cond (ltb_ℤ before.high x) x before.high; }))
+    (Err ExecuteError.Overflow)
+
+abbrev pub update : Option Summary → ℤ → Bool → Result Summary ExecuteError
+update None x _ = Ok (record { sum = x; total = x; count = pos 1; low = x; high = x })
+update (Some before) x check_sum = extend before x check_sum
+
+abbrev pub Summaries : Type 0 → Type 0
+Summaries K = List (RefValue K × Summary)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) (check_sum : Bool) (minimum : ℤ) where
+  abbrev pub summarize : List K → List (Option ℤ) → ℕ → Summaries K → Result (Summaries K) ExecuteError
+  summarize [] _ _ groups = Ok groups
+  summarize (k ∷ rest) cells row groups =
+    let keep = summarize rest cells (row + 1) groups in
+    let query = λ (other : RefValue K). cmp k other.now in
+    elim (amount cells row) [
+      None ↦ keep
+    | Some x ↦ cond (leb_ℤ minimum x)
+        (elim (update (lookup query groups) x check_sum) [
+          Err error ↦ Err error
+        | Ok value ↦ summarize rest cells (row + 1)
+            (altered query (Some (record { now = k }, value)) (Some value) groups)
+        ]) keep
+    ]
+
+abbrev pub cell : Summary → Output → Value-Type
+cell group item = elim item.aggregate [
+    Aggregate.Sum ↦ Value-Type.Int64 group.sum
+  | Aggregate.Count ↦ Value-Type.Int64 group.count
+  | Aggregate.Min ↦ Value-Type.Int64 group.low
+  | Aggregate.Max ↦ Value-Type.Int64 group.high
+  | Aggregate.Avg ↦ average group.total group.count
+  ]
+
+abbrev pub project : List Output → Summary → List Value-Type
+project items group = map (cell group) items
+
+abbrev pub text_projection : List Output → Summaries (Option Text) → List ProjectedGroup
+text_projection items = map (λ entry. record {
+    key = elim entry.0.now [ None ↦ Key-Type.Null | Some x ↦ Key-Type.Utf8 x ];
+    values = project items entry.1;
+  })
+
+abbrev pub number_projection : List Output → Summaries (Option ℤ) → List ProjectedGroup
+number_projection items = map (λ entry. record {
+    key = elim entry.0.now [ None ↦ Key-Type.Null | Some x ↦ Key-Type.Int64 x ];
+    values = project items entry.1;
+  })
+
+abbrev pub reduce_projection : ProjectionPlan → Values → Values → Result (List ProjectedGroup) ExecuteError
+reduce_projection _ _ (Values.Utf8 _) = Err (ExecuteError.Bind (BindError.Unsupported Role.Value DataType.Utf8))
+reduce_projection report (Values.Utf8 keys) (Values.Int64 cells) =
+  elim (summarize (nullable text_cmp) (needs_sum report.outputs) report.minimum keys cells 0 []) [
+    Err error ↦ Err error | Ok groups ↦ Ok (text_projection report.outputs groups) ]
+reduce_projection report (Values.Int64 keys) (Values.Int64 cells) =
+  elim (summarize (nullable int_cmp) (needs_sum report.outputs) report.minimum keys cells 0 []) [
+    Err error ↦ Err error | Ok groups ↦ Ok (number_projection report.outputs groups) ]
+
+abbrev pub execute_projection : ProjectionPlan → Text → List Column → Result (List ProjectedGroup) ExecuteError
+execute_projection report table columns =
+  elim (bind_projection report table (schema columns)) [
+    Err error ↦ Err (ExecuteError.Bind error)
+  | Ok source ↦ elim (check_lengths columns) [
+      Err error ↦ Err error
+    | Ok _ ↦ reduce_projection report (column_at columns source.key) (column_at columns source.value)
     ]
   ]

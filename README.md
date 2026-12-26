@@ -1,13 +1,14 @@
 <p align="center"><img src="assets/query.svg" width="90" alt=""></p>
 <h1 align="center">SQL queries for Rattle</h1>
 
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#choose-an-aggregate">Aggregates</a> · <a href="#execute-a-query">Execution</a> · <a href="#bind-a-schema">Binding</a> · <a href="#group-invoices-in-dataframe">DataFrame</a> · <a href="#grammar">Grammar</a> · <a href="#errors">Errors</a> · <a href="#verification">Verification</a> · <a href="LICENSE">License</a></p>
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#choose-an-aggregate">Aggregates</a> · <a href="#execute-a-query">Execution</a> · <a href="#select-several-aggregates">Projections</a> · <a href="#bind-a-schema">Binding</a> · <a href="#group-invoices-in-dataframe">DataFrame</a> · <a href="#grammar">Grammar</a> · <a href="#errors">Errors</a> · <a href="#verification">Verification</a> · <a href="LICENSE">License</a></p>
 
-`query::parse` turns a grouped sum into a typed plan. On main,
-`query::parse_aggregate` supports `SUM`, `COUNT`, `MIN`, `MAX` and `AVG`.
-Pass the result to `query::execute` to filter, aggregate and sort nullable
-columns in memory. For a separate execution engine, `query::bind` returns
-the source column positions.
+`query::parse` turns a grouped sum into a typed plan. On main, choose
+`SUM`, `COUNT`, `MIN`, `MAX` or `AVG` with `query::parse_aggregate`.
+Pass the plan to `query::execute` to filter, aggregate and sort nullable
+columns in memory. Use `query::parse_projection` and `query::execute_projection`
+to compute several aggregates in one scan. For a separate execution engine,
+`query::bind` and `query::bind_projection` return the source column positions.
 
 ## Quick start
 
@@ -100,6 +101,42 @@ are `report.plan.key` and `report.plan.alias`.
 The executor looks up borrowed keys in a `BTreeMap` and copies each distinct
 text key into the result once. It stores one accumulator per qualifying group.
 
+## Select several aggregates
+
+On main, run `./run examples/projection.rt` for a [customer report](examples/projection.rt).
+It uses the same invoice columns as the example above.
+
+```rust
+use query::{Value, execute_projection, parse_projection};
+
+let sql = "SELECT customer, SUM(cents) AS total, AVG(cents) AS mean, COUNT(cents) AS n FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer";
+let report = parse_projection(sql).unwrap();
+let groups = execute_projection(&report, "invoices", &columns).unwrap();
+assert_eq!(groups[1].values, vec![Value::Int64(751), Value::Float64(375.5), Value::Int64(2)]);
+```
+
+```text
+customer  total  mean  n
+(unknown)  300  300  1
+Ada  751  375.5  2
+Ben  900  900  1
+```
+
+`parse_projection(input: &str) -> Result<ProjectionPlan, ParseError>` reads
+one or more named aggregates. The plan has `table`, `key`, `value`, `minimum`
+and `outputs: Vec<Output>`. Each `Output` holds an `aggregate` and its `alias`.
+All aggregates use the same integer column as the filter. An operation can
+appear more than once under different aliases.
+
+`execute_projection(report: &ProjectionPlan, table: &str, columns: &[Column]) -> Result<Vec<ProjectedGroup>, ExecuteError>`
+returns a `key` and a vector of `values` for each group. Each
+`group.values[i]` corresponds to `report.outputs[i]` in SELECT order.
+Filtering and null ordering follow `execute`. One scan builds a fixed-size
+summary per qualifying group. Each group shares a checked `i128` total
+and a checked `i64` count. The standalone `AVG` operation in `execute`
+uses a `usize` count. The projection also checks the running `i64` sum
+when you request `SUM`. If any accumulator overflows, the whole query fails.
+
 ## Bind a schema
 
 Pass the source name and a slice of `Field` values in column order to
@@ -111,6 +148,12 @@ same schema. Keep the output name and filter threshold from `Plan.alias` and
 - Match the table and both columns by exact spelling. Only names referenced by the plan need to be unique in the input.
 - Use `DataType::Utf8` or `DataType::Int64` for a grouping key. Every operation, including `COUNT`, needs an `Int64` value because `WHERE` compares that column with an integer. Mark all other field types `DataType::Other`. Unused fields may have any type.
 - The output alias can reuse any input name except the projected key. An integer key may also be the aggregate argument.
+
+For one or more outputs, use
+`bind_projection(report: &ProjectionPlan, table: &str, fields: &[Field]) -> Result<Binding, BindError>`.
+It returns the same two positions and checks that each alias differs from
+the key and every other alias. Names are case-sensitive. An alias may still
+reuse the value column name or an unused column name.
 
 Binding checks schema metadata only. Use it directly to supply your own execution engine.
 
@@ -150,30 +193,32 @@ filter, report and sort errors, including sum overflow from the report.
 ## Grammar
 
 ```sql
-SELECT key, aggregate(value) AS alias
+SELECT key, aggregate(value) AS alias [, aggregate(value) AS alias ...]
 FROM table
 WHERE value >= minimum
 GROUP BY key
 ORDER BY key
 ```
 
-- The four identifier positions use `[A-Za-z_][A-Za-z_0-9]*`. The parser retains their spelling in the `String` fields `Plan.key`, `Plan.value`, `Plan.alias` and `Plan.table`. The grammar checks the shape of each name. Binding checks the supplied schema.
+- Only `parse_projection` accepts the optional comma-separated list. `parse` and `parse_aggregate` expect `FROM` after the first alias.
+- Key, value, alias and table names use `[A-Za-z_][A-Za-z_0-9]*`. The parser preserves spelling and case. Binding checks the supplied schema.
 - `aggregate` is one of `SUM`, `COUNT`, `MIN`, `MAX` or `AVG`. Each takes one column. `COUNT(*)` and `COUNT(DISTINCT value)` are outside the grammar.
-- The filter column must equal the aggregate argument. The grouping and ordering columns must equal the first selected column. Both comparisons are case-sensitive.
-- The literal is one or more decimal digits in the range 0 through 9223372036854775807. Leading zeros are allowed. The result is `Plan.minimum`, an `i64`.
+- The filter column must equal every aggregate argument. The grouping and ordering columns must equal the first selected column. Both comparisons are case-sensitive.
+- The literal is one or more decimal digits in the range 0 through 9223372036854775807. Leading zeros are allowed. Both `Plan.minimum` and `ProjectionPlan.minimum` are `i64`.
 - Keywords use uppercase letters. Separate words with spaces, tabs, carriage returns or line feeds. Whitespace around punctuation is optional. The two bytes of `>=` must be adjacent.
 - One trailing semicolon is optional. Comments, multiple statements, quoted names, expressions, joins, other aggregates and explicit sort directions are outside this grammar.
 
 ## Errors
 
-Both parsers stop at the first failed expectation from left to right.
+The parsers stop at the first failed expectation from left to right.
 `ParseError.offset` is the zero-based byte offset of the unexpected token,
 or the input length if a token is missing at the end. `ParseError.expected`
 identifies the required token or role in the [Expected enum](src/lib.rt).
 
-1. Both parsers check `SELECT`, the key and the comma before looking for an operation.
-2. At the operation, `parse` requires `SUM`. It reports `Expected::Sum` at byte 9 of `SELECT x,COUNT(*)`. `parse_aggregate` reports `Expected::AggregateName` for a missing or unknown operation, including lowercase names.
-3. After recognizing an operation, `parse_aggregate` checks its argument. The same `COUNT(*)` example fails at byte 15 with `Expected::Value`. Both parsers check the alias and source before the predicate, then check `GROUP BY`, `ORDER BY` and the end of input. `Expected::SameValue` and `Expected::SameKey` identify mismatched column references.
+1. All parsers check `SELECT`, the key and the comma before looking for an operation.
+2. At the operation, `parse` requires `SUM`. It reports `Expected::Sum` at byte 9 of `SELECT x,COUNT(*)`. `parse_aggregate` and `parse_projection` report `Expected::AggregateName` for a missing or unknown operation, including lowercase names.
+3. After recognizing an operation, `parse_aggregate` and `parse_projection` check its argument. The same `COUNT(*)` example fails at byte 15 with `Expected::Value` for the first item. All parsers check alias syntax and the source before the predicate, then check `GROUP BY`, `ORDER BY` and the end of input. `Expected::SameValue` and `Expected::SameKey` identify mismatched column references.
+4. For each later item, `parse_projection` expects an aggregate name after the comma and the original value name after `(`. It reports `Expected::SameValue` at any token that does not match that column name, including `*`. Alias conflicts are binding errors.
 
 Exhaustive matches on `Expected` need a branch for `AggregateName` on main.
 
@@ -183,22 +228,28 @@ Exhaustive matches on `Expected` need a branch for `AggregateName` on main.
 2. `BindError::AliasConflict` means the alias repeats the output key.
 3. For `Role::Key`, then `Role::Value`, `Missing(role)` and `Ambiguous(role)` report zero or multiple matches. A unique match of the wrong type gives `Unsupported(role, actual)`. Use `plan.key` or `plan.value` for the offending name.
 
-`execute` reports `ExecuteError::Bind(error)` first, using the binding rules above.
-It then checks every column, including unused ones. `LengthMismatch(index)`
+`bind_projection` checks the table first, then all output names, then both
+source columns. It reports `BindError::AliasConflict` for repeated aliases or
+an alias matching the key. An empty `outputs` vector in a manually built plan
+returns `BindError::EmptyProjection`. Exhaustive matches on `BindError` need
+this new branch on main.
+
+`execute` and `execute_projection` report `ExecuteError::Bind(error)` first, using the binding rules above.
+Each then checks every column, including unused ones. `LengthMismatch(index)`
 identifies the first zero-based column whose length differs from column zero.
 `Overflow` means a running total or count exceeded its accumulator type.
 An error discards the entire result.
 
 ## Verification
 
-- `./run test` runs the [SUM parser cases](tests/main.rt), [aggregate cases](tests/aggregate.rt), [schema cases](tests/bind.rt) and [execution cases](tests/execute.rt) against the public interface.
+- `./run test` runs the [SUM parser cases](tests/main.rt), [aggregate cases](tests/aggregate.rt), [schema cases](tests/bind.rt), [execution cases](tests/execute.rt) and [projection cases](tests/projection.rt) against the public interface.
 - `./run prove` checks the library against the [AnTT specification](specs/Lib.antt). The contract relates the input bytes to the complete plan or the first error, including its byte position and expected token. The binding contract specifies the exact positions or binding error and guarantees that both positions are in bounds on success.
 - `./run check` runs the tests, standalone examples and proofs. The runner compiles executable examples and tests with `--unproved` separately from the Bazel proof build.
 
-The execution contract specifies binding and length errors, the filtered rows, key order, aggregate arithmetic and overflow. The separate DataFrame example is outside the library proof.
+The execution contracts specify binding and length errors, the filtered rows, key order, SELECT order, aggregate arithmetic and overflow. The separate DataFrame example is outside the library proof.
 
 Licensed under [Apache-2.0](LICENSE).
 
 ## Next steps
 
-Define quoted identifier rules before adding projections and joins.
+Define quoted identifier rules and decide how filters should treat nulls when aggregates use different input columns.

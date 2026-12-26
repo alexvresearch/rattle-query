@@ -1,8 +1,8 @@
-//! Parse, bind and execute a single grouped aggregate query.
+//! Parse, bind and execute grouped aggregate queries.
 #![targets("x86_64-linux")]
 #![total]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::MaybeNan;
 use std::num::casts::FloatCast;
 
@@ -32,6 +32,23 @@ pub enum Aggregate {
 pub struct AggregatePlan {
     pub aggregate: Aggregate,
     pub plan: Plan,
+}
+
+/// One named result of an aggregate on the projection's shared value column.
+#[derive(Debug, PartialEq, Drop)]
+pub struct Output {
+    pub aggregate: Aggregate,
+    pub alias: String,
+}
+
+/// The grouping key comes first, followed by the outputs in SELECT order.
+#[derive(Debug, PartialEq, Drop)]
+pub struct ProjectionPlan {
+    pub table: String,
+    pub key: String,
+    pub value: String,
+    pub minimum: i64,
+    pub outputs: Vec<Output>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
@@ -293,6 +310,53 @@ pub fn parse_aggregate(input: &str) -> Result<AggregatePlan, ParseError>
     grouped(input, false)
 }
 
+fn next_output(bytes: &[u8], start: usize, value: &str) -> Result<(Output, usize), ParseError>
+    ensures { result ≡ specs.next_output bytes.now start value.now }
+{
+    let (aggregate, at) = operation(bytes, start, false)?;
+    let open = expect(bytes, at, "(", Expected::Open)?;
+    let column = expect(bytes, open, value, Expected::SameValue)?;
+    let close = expect(bytes, column, ")", Expected::Close)?;
+    let next = expect(bytes, close, "AS", Expected::As)?;
+    let (alias, end) = name(bytes, next, Expected::Alias)?;
+    Ok((Output { aggregate, alias }, end))
+}
+
+// Every additional item consumes at least its comma, so the input length
+// bounds the number of iterations without a separate limit on SELECT width.
+fn outputs(bytes: &[u8], start: usize, value: &str, first: Output) -> Result<(Vec<Output>, usize), ParseError>
+    ensures value { result ≡ specs.outputs bytes.now start value.now [ first ] bytes.now }
+    ensures nonempty { elim result [ Ok pair ↦ 0 < length pair.0 | Err _ ↦ ⊤ ] }
+{
+    let mut selected = Vec::new();
+    selected.push(first);
+    let mut at = start;
+    for _byte in bytes {
+        let comma = token(bytes, at);
+        if !same(comma.text.as_str(), ",") { return Ok((selected, at)); }
+        let (item, end) = next_output(bytes, comma.end, value)?;
+        selected.push(item);
+        at = end;
+    }
+    Ok((selected, at))
+}
+
+/// Parse one or more named aggregates on the WHERE column.
+/// As with `parse_aggregate`, output names are checked during binding.
+pub fn parse_projection(input: &str) -> Result<ProjectionPlan, ParseError>
+    ensures value { result ≡ specs.parse_projection input.now }
+    ensures nonempty { elim result [ Ok plan ↦ 0 < length plan.outputs | Err _ ↦ ⊤ ] }
+{
+    let bytes = input.as_bytes();
+    let selected = projection(bytes, false)?;
+    let first = Output { aggregate: selected.aggregate, alias: selected.alias };
+    let (outputs, from) = outputs(bytes, selected.end, selected.value.as_str(), first)?;
+    let (table, at) = source(bytes, from)?;
+    let (minimum, next) = predicate(bytes, at, selected.value.as_str())?;
+    grouping(bytes, next, selected.key.as_str())?;
+    Ok(ProjectionPlan { table, key: selected.key, value: selected.value, minimum, outputs })
+}
+
 /// Types visible to grouped queries. Use Other for unsupported fields.
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub enum DataType {
@@ -316,6 +380,7 @@ pub enum Role {
 pub enum BindError {
     MissingTable,
     AliasConflict,
+    EmptyProjection,
     Missing(Role),
     Ambiguous(Role),
     Unsupported(Role, DataType),
@@ -361,16 +426,53 @@ pub fn bind(plan: &Plan, table: &str, fields: &[Field]) -> Result<Binding, BindE
 {
     if !same(plan.table.as_str(), table) { return Err(BindError::MissingTable); }
     if same(plan.key.as_str(), plan.alias.as_str()) { return Err(BindError::AliasConflict); }
-    let (key, key_type) = resolve(fields, plan.key.as_str(), Role::Key)?;
+    bind_columns(plan.key.as_str(), plan.value.as_str(), fields)
+}
+
+fn bind_columns(key_name: &str, value_name: &str, fields: &[Field]) -> Result<Binding, BindError>
+    ensures binding { result ≡ specs.bind_columns fields.now key_name.now value_name.now }
+    ensures bounds {
+        elim result [
+          Ok it ↦ (it.key < length fields.now) × (it.value < length fields.now)
+        | Err _ ↦ ⊤ ]
+    }
+{
+    let (key, key_type) = resolve(fields, key_name, Role::Key)?;
     match key_type {
         DataType::Other => return Err(BindError::Unsupported(Role::Key, key_type)),
         _ => {}
     }
-    let (value, value_type) = resolve(fields, plan.value.as_str(), Role::Value)?;
+    let (value, value_type) = resolve(fields, value_name, Role::Value)?;
     match value_type {
         DataType::Int64 => Ok(Binding { key, value }),
         _ => Err(BindError::Unsupported(Role::Value, value_type)),
     }
+}
+
+fn validate_outputs(key: &str, outputs: &[Output]) -> Result<(), BindError>
+    ensures { result ≡ specs.validate_outputs key.now outputs.now }
+{
+    if outputs.is_empty() { return Err(BindError::EmptyProjection); }
+    let mut names: BTreeSet<&String> = BTreeSet::new();
+    for item in outputs {
+        if same(key, item.alias.as_str()) { return Err(BindError::AliasConflict); }
+        if !names.insert(&item.alias) { return Err(BindError::AliasConflict); }
+    }
+    Ok(())
+}
+
+/// Require at least one aggregate and distinct, case-sensitive output names.
+pub fn bind_projection(report: &ProjectionPlan, table: &str, fields: &[Field]) -> Result<Binding, BindError>
+    ensures binding { result ≡ specs.bind_projection report.now table.now fields.now }
+    ensures bounds {
+        elim result [
+          Ok it ↦ (it.key < length fields.now) × (it.value < length fields.now)
+        | Err _ ↦ ⊤ ]
+    }
+{
+    if !same(report.table.as_str(), table) { return Err(BindError::MissingTable); }
+    validate_outputs(report.key.as_str(), &report.outputs)?;
+    bind_columns(report.key.as_str(), report.value.as_str(), fields)
 }
 
 /// A nullable column. The variant determines the type seen by bind.
@@ -405,6 +507,13 @@ pub enum Value {
 pub struct Group {
     pub key: Key,
     pub value: Value,
+}
+
+/// Each values[i] is named by ProjectionPlan.outputs[i].alias.
+#[derive(Debug, PartialEq, Drop)]
+pub struct ProjectedGroup {
+    pub key: Key,
+    pub values: Vec<Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
@@ -500,17 +609,21 @@ fn advance(op: Aggregate, before: State, value: i64) -> Result<State, ExecuteErr
     }
 }
 
+fn average(total: i128, count: i128) -> Value
+    ensures { result ≡ specs.average total count }
+{
+    let sum: MaybeNan<f64> = FloatCast::cast(total);
+    let n: MaybeNan<f64> = FloatCast::cast(count);
+    let mean = sum / n;
+    Value::Float64(if mean.is_nan() { f64::NAN } else { f64::from_bits(mean.to_bits()) })
+}
+
 fn answer(state: State) -> Value
     ensures { result ≡ specs.answer state }
 {
     match state {
         State::Integer(n) => Value::Int64(n),
-        State::Average(total, count) => {
-            let sum: MaybeNan<f64> = FloatCast::cast(total);
-            let n: MaybeNan<f64> = FloatCast::cast(count);
-            let mean = sum / n;
-            Value::Float64(if mean.is_nan() { f64::NAN } else { f64::from_bits(mean.to_bits()) })
-        }
+        State::Average(total, count) => average(total, count as i128),
     }
 }
 
@@ -598,4 +711,132 @@ pub fn execute(report: &AggregatePlan, table: &str, columns: &[Column]) -> Resul
     };
     check_lengths(columns)?;
     reduce(report, &columns[source.key].data, &columns[source.value].data)
+}
+
+// One fixed-size summary per group, independent of SELECT width. A narrow
+// running sum is needed only when SUM was requested. AVG uses the wide total.
+#[derive(Clone, Copy, Drop)]
+struct Summary {
+    sum: i64,
+    total: i128,
+    count: i64,
+    low: i64,
+    high: i64,
+}
+
+fn needs_sum(outputs: &[Output]) -> bool
+    ensures { result ≡ specs.needs_sum outputs.now }
+{
+    for item in outputs {
+        if let Aggregate::Sum = item.aggregate { return true; }
+    }
+    false
+}
+
+fn extend(before: Summary, value: i64, check_sum: bool) -> Result<Summary, ExecuteError>
+    ensures { result ≡ specs.extend before value check_sum }
+{
+    let mut sum = 0i64;
+    if check_sum {
+        let Some(next) = before.sum.checked_add(value) else { return Err(ExecuteError::Overflow); };
+        sum = next;
+    }
+    let Some(total) = before.total.checked_add(value as i128) else { return Err(ExecuteError::Overflow); };
+    let Some(count) = before.count.checked_add(1) else { return Err(ExecuteError::Overflow); };
+    let low = if value < before.low { value } else { before.low };
+    let high = if value > before.high { value } else { before.high };
+    Ok(Summary { sum, total, count, low, high })
+}
+
+fn summarize<'a, K: Ord + Drop>(check_sum: bool, minimum: i64, keys: &'a [K], values: &[Option<i64>])
+    -> Result<BTreeMap<&'a K, Summary>, ExecuteError>
+    ensures { result ≡ specs.summarize K-Ord.cmp check_sum minimum keys.now values.now 0 [] }
+{
+    let mut groups: BTreeMap<&K, Summary> = BTreeMap::new();
+    let mut row = 0usize;
+    for key in keys {
+        if let Some(value) = amount(values, row) {
+            if value >= minimum {
+                let next = match groups.get(&key) {
+                    Some(before) => extend(*before, value, check_sum)?,
+                    None => Summary { sum: value, total: value as i128, count: 1, low: value, high: value },
+                };
+                groups.insert(key, next);
+            }
+        }
+        row += 1;
+    }
+    Ok(groups)
+}
+
+fn project(outputs: &[Output], group: Summary) -> Vec<Value>
+    ensures value { result ≡ specs.project outputs.now group }
+    ensures size { length result ≡ length outputs.now }
+{
+    let mut values = Vec::with_capacity(outputs.len());
+    for item in outputs {
+        let value = match item.aggregate {
+            Aggregate::Sum => Value::Int64(group.sum),
+            Aggregate::Count => Value::Int64(group.count),
+            Aggregate::Min => Value::Int64(group.low),
+            Aggregate::Max => Value::Int64(group.high),
+            Aggregate::Avg => average(group.total, group.count as i128),
+        };
+        values.push(value);
+    }
+    values
+}
+
+fn text_projection(outputs: &[Output], groups: BTreeMap<&Option<String>, Summary>) -> Vec<ProjectedGroup>
+    ensures { result ≡ specs.text_projection outputs.now groups }
+{
+    let mut rows = Vec::with_capacity(groups.len());
+    for entry in groups {
+        let key = match entry.0 {
+            Some(text) => Key::Utf8(text.clone()),
+            None => Key::Null,
+        };
+        rows.push(ProjectedGroup { key, values: project(outputs, entry.1) });
+    }
+    rows
+}
+
+fn number_projection(outputs: &[Output], groups: BTreeMap<&Option<i64>, Summary>) -> Vec<ProjectedGroup>
+    ensures { result ≡ specs.number_projection outputs.now groups }
+{
+    let mut rows = Vec::with_capacity(groups.len());
+    for entry in groups {
+        let key = match *entry.0 {
+            Some(n) => Key::Int64(n),
+            None => Key::Null,
+        };
+        rows.push(ProjectedGroup { key, values: project(outputs, entry.1) });
+    }
+    rows
+}
+
+fn reduce_projection(report: &ProjectionPlan, key: &Values, value: &Values) -> Result<Vec<ProjectedGroup>, ExecuteError>
+    ensures { result ≡ specs.reduce_projection report.now key.now value.now }
+{
+    let Values::Int64(values) = value else {
+        return Err(ExecuteError::Bind(BindError::Unsupported(Role::Value, DataType::Utf8)));
+    };
+    let check_sum = needs_sum(&report.outputs);
+    match key {
+        Values::Utf8(keys) => Ok(text_projection(&report.outputs, summarize(check_sum, report.minimum, keys, values)?)),
+        Values::Int64(keys) => Ok(number_projection(&report.outputs, summarize(check_sum, report.minimum, keys, values)?)),
+    }
+}
+
+/// Bind and validate once, scan the rows once and return each group's values in SELECT order.
+pub fn execute_projection(report: &ProjectionPlan, table: &str, columns: &[Column]) -> Result<Vec<ProjectedGroup>, ExecuteError>
+    ensures { result ≡ specs.execute_projection report.now table.now columns.now }
+{
+    let fields = schema(columns);
+    let source = match bind_projection(report, table, &fields) {
+        Ok(it) => it,
+        Err(error) => return Err(ExecuteError::Bind(error)),
+    };
+    check_lengths(columns)?;
+    reduce_projection(report, &columns[source.key].data, &columns[source.value].data)
 }

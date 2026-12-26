@@ -8,7 +8,7 @@ from std.Path use ◌≡◌
 
 from Rattle.core.specs.Traits.Iterator.Counted use IsExact
 from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
-from std.List use [], ◌++◌
+from std.List use [], ◌++◌, ◌∷◌
 
 abbrev pub span : goal.span-given {0}
 span = record {
@@ -74,4 +74,58 @@ abbrev pub by_number : goal.by_number-given {0}
 by_number = record {
   loop-entry = λ now. IsExact now.entry-iterator ×
     (now.output ++ specs.by_number now.entry-iterator.left ≡ specs.by_number now.entry-iterator-initial.left);
+}
+
+abbrev pub outputs : goal.outputs-given {0}
+outputs = record {
+  loop-_byte = λ now. record {
+    nonempty : 0 < length now.selected;
+    value : specs.outputs now.bytes.now now.at now.value.now now.selected now._byte-iterator
+      ≡ specs.outputs now.bytes.now now.start now.value.now [ now.args.first ] now.bytes.now;
+  };
+}
+
+abbrev pub validate_outputs : goal.validate_outputs-given {0}
+validate_outputs = record {
+  loop-item = λ now. specs.aliases now.key.now now.item-iterator now.names
+    ≡ specs.validate_outputs now.key.now now.outputs.now;
+}
+
+abbrev pub needs_sum : goal.needs_sum-given {0}
+needs_sum = record {
+  loop-item = λ now. specs.needs_sum now.item-iterator ≡ specs.needs_sum now.outputs.now;
+}
+
+abbrev pub summarize :
+  ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+  ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+  → (generics : _) → goal.summarize-given {0} generics
+summarize generics = record {
+  loop-key = λ now. record {
+    size : now.row + length now.key-iterator ≡ length now.keys.now;
+    value : specs.summarize generics.K-Ord.cmp now.check_sum now.minimum now.key-iterator now.values.now now.row now.groups
+      ≡ specs.summarize generics.K-Ord.cmp now.check_sum now.minimum now.keys.now now.values.now 0 [];
+  };
+}
+
+abbrev pub project : goal.project-given {0}
+project = record {
+  loop-item = λ now. record {
+    size : length now.values + length now.item-iterator ≡ length now.outputs.now;
+    value : now.values ++ specs.project now.item-iterator now.group ≡ specs.project now.outputs.now now.group;
+  };
+}
+
+abbrev pub text_projection : goal.text_projection-given {0}
+text_projection = record {
+  loop-entry = λ now. IsExact now.entry-iterator ×
+    (now.rows ++ specs.text_projection now.outputs.now now.entry-iterator.left
+      ≡ specs.text_projection now.outputs.now now.entry-iterator-initial.left);
+}
+
+abbrev pub number_projection : goal.number_projection-given {0}
+number_projection = record {
+  loop-entry = λ now. IsExact now.entry-iterator ×
+    (now.rows ++ specs.number_projection now.outputs.now now.entry-iterator.left
+      ≡ specs.number_projection now.outputs.now now.entry-iterator-initial.left);
 }
