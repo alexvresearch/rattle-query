@@ -1,15 +1,15 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
-from Prim.Native.Nat use ℕ, suc, zero
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.core.specs.Text.Utf8 use IsUtf8
-from Rattle.query.crate.needs use spelling-returns-goal
-from RattleGenerated.Prelude use Err, Ok, Some
-from native.List use get_elem?, get_or
+from Rattle.query.crate.needs use spelling-returns-goal, amount-returns-goal
+from RattleGenerated.Prelude use Err, Ok, Some, None
+from native.List use get_elem?, get_or, length
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌∷◌, append-nil, append_assoc
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -19,7 +19,7 @@ byte-at [] _ _ never = absurd (grind only never)
 byte-at (_ ∷ _) zero _ here = grind only here
 byte-at (_ ∷ rest) (suc i) b here = byte-at rest i b here
 
-pub ruleset default_tactic = (auto, byte-at)
+pub ruleset default_tactic = (auto, byte-at, append-nil, append_assoc)
 
 -- Invalid bytes stand for a missing spelling. They cannot begin an identifier.
 invalid : (bytes : List ℕ) → ¬ (IsUtf8 bytes) → is_utf8 bytes ≡ false
@@ -40,3 +40,22 @@ spelling-returns known =
         (let never = subst (λ it. elim it as (λ _. Type 0) [ Ok it ↦ IsUtf8 bytes × (it.now ≡ bytes) | Err _ ↦ ¬ (IsUtf8 bytes) ]) way.in-Err.is known.from_utf8.ensures.value in
         way.value-is ∙ (grind (auto, way.new.ensures.value)) ∙ sym (ap (λ b. cond b bytes []) (invalid bytes never)))
     ]
+
+-- Relate the two branches of slice.get to the total nullable lookup.
+past : {A : Type 0} (cells : List A) (row : ℕ) → length cells ≤ row → get_elem? cells row ≡ None
+past [] _ _ = refl
+past (_ ∷ _) zero far = absurd (omega only far)
+past (_ ∷ rest) (suc row) far = past rest row (omega only far)
+
+pub amount-returns : amount-returns-goal {𝓁}
+amount-returns known =
+  let cells = known.args.cells.now in
+  let row = known.args.row in
+  elim known.match-get.branch [
+    inl hit ↦
+      let found : get_elem? cells row ≡ Some hit.in-Some.field-0.now = grind auto in
+      hit.value-is ∙ sym (ap (λ it. elim it [ None ↦ None | Some x ↦ x ]) found)
+  | inr miss ↦
+      let far : length cells ≤ row = grind auto in
+      miss.value-is ∙ sym (ap (λ it. elim it [ None ↦ None | Some x ↦ x ]) (past cells row far))
+  ]

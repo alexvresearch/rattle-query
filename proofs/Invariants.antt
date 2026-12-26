@@ -6,6 +6,10 @@ from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌<◌
 from native.List use length
 from std.Path use ◌≡◌
 
+from Rattle.core.specs.Traits.Iterator.Counted use IsExact
+from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
+from std.List use [], ◌++◌
+
 abbrev pub span : goal.span-given {0}
 span = record {
   loop-byte = λ now. record {
@@ -30,4 +34,44 @@ resolve = record {
     value : specs.resolve now.field-iterator now.name.now now.role now.index now.found
               ≡ specs.resolve now.fields.now now.name.now now.role 0 None;
   };
+}
+
+abbrev pub schema : goal.schema-given {0}
+schema = record {
+  loop-column = λ now. record {
+    size : length now.fields + length now.column-iterator ≡ length now.columns.now;
+    value : now.fields ++ specs.schema now.column-iterator ≡ specs.schema now.columns.now;
+  };
+}
+
+abbrev pub check_lengths : goal.check_lengths-given {0}
+check_lengths = record {
+  loop-column = λ now. record {
+    size : now.index + length now.column-iterator ≡ length now.columns.now;
+    value : specs.lengths now.height now.index now.column-iterator ≡ specs.check_lengths now.columns.now;
+  };
+}
+
+abbrev pub gather :
+  ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+  ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+  → (generics : _) → goal.gather-given {0} generics
+gather generics = record {
+  loop-key = λ now. record {
+    size : now.row + length now.key-iterator ≡ length now.keys.now;
+    value : specs.gather generics.K-Ord.cmp now.op now.minimum now.key-iterator now.values.now now.row now.groups
+      ≡ specs.gather generics.K-Ord.cmp now.op now.minimum now.keys.now now.values.now 0 [];
+  };
+}
+
+abbrev pub by_text : goal.by_text-given {0}
+by_text = record {
+  loop-entry = λ now. IsExact now.entry-iterator ×
+    (now.output ++ specs.by_text now.entry-iterator.left ≡ specs.by_text now.entry-iterator-initial.left);
+}
+
+abbrev pub by_number : goal.by_number-given {0}
+by_number = record {
+  loop-entry = λ now. IsExact now.entry-iterator ×
+    (now.output ++ specs.by_number now.entry-iterator.left ≡ specs.by_number now.entry-iterator-initial.left);
 }

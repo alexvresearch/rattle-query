@@ -1,13 +1,13 @@
 <p align="center"><img src="assets/query.svg" width="90" alt=""></p>
 <h1 align="center">SQL queries for Rattle</h1>
 
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#choose-an-aggregate">Aggregates</a> · <a href="#bind-a-schema">Binding</a> · <a href="#group-invoices-in-dataframe">DataFrame</a> · <a href="#grammar">Grammar</a> · <a href="#errors">Errors</a> · <a href="#verification">Verification</a> · <a href="LICENSE">License</a></p>
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#choose-an-aggregate">Aggregates</a> · <a href="#execute-a-query">Execution</a> · <a href="#bind-a-schema">Binding</a> · <a href="#group-invoices-in-dataframe">DataFrame</a> · <a href="#grammar">Grammar</a> · <a href="#errors">Errors</a> · <a href="#verification">Verification</a> · <a href="LICENSE">License</a></p>
 
 `query::parse` turns a grouped sum into a typed plan. On main,
 `query::parse_aggregate` supports `SUM`, `COUNT`, `MIN`, `MAX` and `AVG`.
-`query::bind` checks the plan against a table schema and returns the source
-column positions. The caller filters rows, computes one result per group and
-returns the groups in ascending key order.
+Pass the result to `query::execute` to filter, aggregate and sort nullable
+columns in memory. For a separate execution engine, `query::bind` returns
+the source column positions.
 
 ## Quick start
 
@@ -57,6 +57,49 @@ assert_eq!(source.value, 0);
 `parse(input: &str) -> Result<Plan, ParseError>`. Keep the operation alongside
 the plan when executing the query. Use `parse` when the caller only computes sums.
 
+## Execute a query
+
+On main, run `./run examples/execute.rt` for the [complete example](examples/execute.rt).
+It averages qualifying invoice amounts for each customer.
+
+```rust
+use query::{Column, Values, execute, parse_aggregate};
+
+let sql = "SELECT customer, AVG(cents) AS average FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer";
+let report = parse_aggregate(sql).unwrap();
+let columns = [
+    Column { name: "customer".to_string(), data: Values::Utf8(vec![
+        Some("Ben".to_string()), Some("Ada".to_string()), Some("Ada".to_string()),
+        Some("Eli".to_string()), Some("Ben".to_string()), None,
+    ]) },
+    Column { name: "cents".to_string(), data: Values::Int64(vec![
+        Some(100), Some(250), Some(501), None, Some(900), Some(300),
+    ]) },
+];
+let groups = execute(&report, "invoices", &columns).unwrap();
+assert_eq!(groups.len(), 3);
+```
+
+The example prints the alias, customer and average for each group.
+
+```text
+average  (unknown)  300
+average  Ada  375.5
+average  Ben  900
+```
+
+`execute(report: &AggregatePlan, table: &str, columns: &[Column]) -> Result<Vec<Group>, ExecuteError>`
+borrows the input. Each `Group` has a `key` and a `value`. Their output names
+are `report.plan.key` and `report.plan.alias`.
+
+- A row qualifies when the value is present and at least `report.plan.minimum`. Eli has no qualifying invoice, so there is no Eli group. An empty input or a filter that rejects every row yields an empty vector.
+- A missing customer with a qualifying amount goes into the single `Key::Null` group. It sorts first. Other keys sort numerically for `Key::Int64` and by UTF-8 bytes for `Key::Utf8`. Empty strings and nulls are distinct.
+- `SUM`, `COUNT`, `MIN` and `MAX` return `Value::Int64`. `COUNT` counts qualifying rows. `SUM` checks each group's running total in source order.
+- `AVG` returns `Value::Float64`. It accumulates an exact `i128` total and a `usize` count, rounds each to binary64 and divides. Two copies of `i64::MAX` can be averaged even though their sum overflows `i64`.
+
+The executor looks up borrowed keys in a `BTreeMap` and copies each distinct
+text key into the result once. It stores one accumulator per qualifying group.
+
 ## Bind a schema
 
 Pass the source name and a slice of `Field` values in column order to
@@ -69,7 +112,7 @@ same schema. Keep the output name and filter threshold from `Plan.alias` and
 - Use `DataType::Utf8` or `DataType::Int64` for a grouping key. Every operation, including `COUNT`, needs an `Int64` value because `WHERE` compares that column with an integer. Mark all other field types `DataType::Other`. Unused fields may have any type.
 - The output alias can reuse any input name except the projected key. An integer key may also be the aggregate argument.
 
-Binding checks schema metadata only. The caller supplies the table and decides how to handle nulls and arithmetic overflow during execution.
+Binding checks schema metadata only. Use it directly to supply your own execution engine.
 
 ## Group invoices in DataFrame
 
@@ -140,16 +183,22 @@ Exhaustive matches on `Expected` need a branch for `AggregateName` on main.
 2. `BindError::AliasConflict` means the alias repeats the output key.
 3. For `Role::Key`, then `Role::Value`, `Missing(role)` and `Ambiguous(role)` report zero or multiple matches. A unique match of the wrong type gives `Unsupported(role, actual)`. Use `plan.key` or `plan.value` for the offending name.
 
+`execute` reports `ExecuteError::Bind(error)` first, using the binding rules above.
+It then checks every column, including unused ones. `LengthMismatch(index)`
+identifies the first zero-based column whose length differs from column zero.
+`Overflow` means a running total or count exceeded its accumulator type.
+An error discards the entire result.
+
 ## Verification
 
-- `./run test` runs the [SUM parser cases](tests/main.rt), [aggregate cases](tests/aggregate.rt) and [schema cases](tests/bind.rt) against the public interface.
+- `./run test` runs the [SUM parser cases](tests/main.rt), [aggregate cases](tests/aggregate.rt), [schema cases](tests/bind.rt) and [execution cases](tests/execute.rt) against the public interface.
 - `./run prove` checks the library against the [AnTT specification](specs/Lib.antt). The contract relates the input bytes to the complete plan or the first error, including its byte position and expected token. The binding contract specifies the exact positions or binding error and guarantees that both positions are in bounds on success.
-- `./run check` runs the tests, example and proofs. The runner compiles executable examples and tests with `--unproved` separately from the Bazel proof build.
+- `./run check` runs the tests, standalone examples and proofs. The runner compiles executable examples and tests with `--unproved` separately from the Bazel proof build.
 
-The proofs cover parsing and binding. The DataFrame example and aggregate arithmetic are outside the library proof.
+The execution contract specifies binding and length errors, the filtered rows, key order, aggregate arithmetic and overflow. The separate DataFrame example is outside the library proof.
 
 Licensed under [Apache-2.0](LICENSE).
 
 ## Next steps
 
-Define quoted identifier rules and null ordering before adding projections and joins.
+Define quoted identifier rules before adding projections and joins.

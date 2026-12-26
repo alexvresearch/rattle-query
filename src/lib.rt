@@ -1,12 +1,16 @@
-//! Parse and bind a single grouped aggregate query.
+//! Parse, bind and execute a single grouped aggregate query.
 #![targets("x86_64-linux")]
 #![total]
+
+use std::collections::BTreeMap;
+use std::num::MaybeNan;
+use std::num::casts::FloatCast;
 
 ghost { from Prim.Native.Nat use ◌≤◌, ◌<◌ };
 ghost { from native.List use length };
 ghost { from std.Path use ◌≡◌ };
 ghost { from std.Bool use false, true };
-ghost { from RattleGenerated.Prelude use None, Ok, Err, ⊤ };
+ghost { from RattleGenerated.Prelude use None, Ok, Err, ⊤, [] };
 
 #[derive(Debug, PartialEq, Drop)]
 pub struct Plan {
@@ -367,4 +371,231 @@ pub fn bind(plan: &Plan, table: &str, fields: &[Field]) -> Result<Binding, BindE
         DataType::Int64 => Ok(Binding { key, value }),
         _ => Err(BindError::Unsupported(Role::Value, value_type)),
     }
+}
+
+/// A nullable column. The variant determines the type seen by bind.
+#[derive(Debug, Drop)]
+pub enum Values {
+    Utf8(Vec<Option<String>>),
+    Int64(Vec<Option<i64>>),
+}
+
+#[derive(Debug, Drop)]
+pub struct Column {
+    pub name: String,
+    pub data: Values,
+}
+
+/// Null keys form one group, ordered before all non-null keys.
+#[derive(Debug, PartialEq, Drop)]
+pub enum Key {
+    Null,
+    Utf8(String),
+    Int64(i64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum Value {
+    Int64(i64),
+    Float64(f64),
+}
+
+/// The two fields have the names plan.key and plan.alias, respectively.
+#[derive(Debug, PartialEq, Drop)]
+pub struct Group {
+    pub key: Key,
+    pub value: Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum ExecuteError {
+    Bind(BindError),
+    /// First column whose length differs from column zero.
+    LengthMismatch(usize),
+    Overflow,
+}
+
+fn kind_of(data: &Values) -> DataType
+    ensures { result ≡ specs.kind_of data.now }
+{
+    match data {
+        Values::Utf8(_) => DataType::Utf8,
+        Values::Int64(_) => DataType::Int64,
+    }
+}
+
+fn rows(data: &Values) -> usize
+    ensures { result ≡ specs.rows data.now }
+{
+    match data {
+        Values::Utf8(cells) => cells.len(),
+        Values::Int64(cells) => cells.len(),
+    }
+}
+
+fn schema(columns: &[Column]) -> Vec<Field>
+    ensures value { result ≡ specs.schema columns.now }
+    ensures size { length result ≡ length columns.now }
+{
+    let mut fields = Vec::with_capacity(columns.len());
+    for column in columns {
+        fields.push(Field { name: column.name.clone(), kind: kind_of(&column.data) });
+    }
+    fields
+}
+
+fn check_lengths(columns: &[Column]) -> Result<(), ExecuteError>
+    ensures { result ≡ specs.check_lengths columns.now }
+{
+    let Some(first) = columns.first() else { return Ok(()); };
+    let height = rows(&first.data);
+    let mut index = 0usize;
+    for column in columns {
+        if rows(&column.data) != height { return Err(ExecuteError::LengthMismatch(index)); }
+        index += 1;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Drop)]
+enum State {
+    Integer(i64),
+    Average(i128, usize),
+}
+
+fn start(op: Aggregate, value: i64) -> State
+    ensures { result ≡ specs.start op value }
+{
+    match op {
+        Aggregate::Count => State::Integer(1),
+        Aggregate::Avg => State::Average(value as i128, 1),
+        _ => State::Integer(value),
+    }
+}
+
+fn add(a: i64, b: i64) -> Result<State, ExecuteError>
+    ensures { result ≡ specs.add a b }
+{
+    match a.checked_add(b) {
+        Some(sum) => Ok(State::Integer(sum)),
+        None => Err(ExecuteError::Overflow),
+    }
+}
+
+fn advance(op: Aggregate, before: State, value: i64) -> Result<State, ExecuteError>
+    ensures { result ≡ specs.advance op before value }
+{
+    match before {
+        State::Integer(n) => match op {
+            Aggregate::Count => add(n, 1),
+            Aggregate::Min => Ok(State::Integer(if value < n { value } else { n })),
+            Aggregate::Max => Ok(State::Integer(if value > n { value } else { n })),
+            _ => add(n, value),
+        },
+        State::Average(total, count) => {
+            let Some(sum) = total.checked_add(value as i128) else { return Err(ExecuteError::Overflow); };
+            let Some(next) = count.checked_add(1) else { return Err(ExecuteError::Overflow); };
+            Ok(State::Average(sum, next))
+        }
+    }
+}
+
+fn answer(state: State) -> Value
+    ensures { result ≡ specs.answer state }
+{
+    match state {
+        State::Integer(n) => Value::Int64(n),
+        State::Average(total, count) => {
+            let sum: MaybeNan<f64> = FloatCast::cast(total);
+            let n: MaybeNan<f64> = FloatCast::cast(count);
+            let mean = sum / n;
+            Value::Float64(if mean.is_nan() { f64::NAN } else { f64::from_bits(mean.to_bits()) })
+        }
+    }
+}
+
+fn amount(cells: &[Option<i64>], row: usize) -> Option<i64>
+    ensures { result ≡ specs.amount cells.now row }
+{
+    match cells.get(row) {
+        Some(cell) => *cell,
+        None => None,
+    }
+}
+
+// Borrow keys throughout the scan. Only the distinct output keys need copying.
+fn gather<'a, K: Ord + Drop>(op: Aggregate, minimum: i64, keys: &'a [K], values: &[Option<i64>])
+    -> Result<BTreeMap<&'a K, State>, ExecuteError>
+    ensures { result ≡ specs.gather K-Ord.cmp op minimum keys.now values.now 0 [] }
+{
+    let mut groups: BTreeMap<&K, State> = BTreeMap::new();
+    let mut row = 0usize;
+    for key in keys {
+        if let Some(value) = amount(values, row) {
+            if value >= minimum {
+                let next = match groups.get(&key) {
+                    Some(before) => advance(op, *before, value)?,
+                    None => start(op, value),
+                };
+                groups.insert(key, next);
+            }
+        }
+        row += 1;
+    }
+    Ok(groups)
+}
+
+fn by_text(groups: BTreeMap<&Option<String>, State>) -> Vec<Group>
+    ensures { result ≡ specs.by_text groups }
+{
+    let mut output = Vec::with_capacity(groups.len());
+    for entry in groups {
+        let key = match entry.0 {
+            Some(text) => Key::Utf8(text.clone()),
+            None => Key::Null,
+        };
+        output.push(Group { key, value: answer(entry.1) });
+    }
+    output
+}
+
+fn by_number(groups: BTreeMap<&Option<i64>, State>) -> Vec<Group>
+    ensures { result ≡ specs.by_number groups }
+{
+    let mut output = Vec::with_capacity(groups.len());
+    for entry in groups {
+        let key = match *entry.0 {
+            Some(n) => Key::Int64(n),
+            None => Key::Null,
+        };
+        output.push(Group { key, value: answer(entry.1) });
+    }
+    output
+}
+
+fn reduce(report: &AggregatePlan, key: &Values, value: &Values) -> Result<Vec<Group>, ExecuteError>
+    ensures { result ≡ specs.reduce report.now key.now value.now }
+{
+    let Values::Int64(values) = value else {
+        return Err(ExecuteError::Bind(BindError::Unsupported(Role::Value, DataType::Utf8)));
+    };
+    let op = report.aggregate;
+    let minimum = report.plan.minimum;
+    match key {
+        Values::Utf8(keys) => Ok(by_text(gather(op, minimum, keys, values)?)),
+        Values::Int64(keys) => Ok(by_number(gather(op, minimum, keys, values)?)),
+    }
+}
+
+/// Bind, validate all column lengths, filter and aggregate in ascending key order.
+pub fn execute(report: &AggregatePlan, table: &str, columns: &[Column]) -> Result<Vec<Group>, ExecuteError>
+    ensures { result ≡ specs.execute report.now table.now columns.now }
+{
+    let fields = schema(columns);
+    let source = match bind(&report.plan, table, &fields) {
+        Ok(it) => it,
+        Err(error) => return Err(ExecuteError::Bind(error)),
+    };
+    check_lengths(columns)?;
+    reduce(report, &columns[source.key].data, &columns[source.value].data)
 }

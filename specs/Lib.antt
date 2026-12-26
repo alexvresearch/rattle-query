@@ -9,6 +9,18 @@ from native.List use drop, get_or, length, take
 from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 
+from Rattle.core.specs.Numbers.Int use greatest, least
+from Rattle.core.specs.Traits.Cmp use Ordering, as_list, int_cmp, list_cmp, text_cmp
+from Rattle.query.types use Column, ExecuteError, Group-Type, Key-Type, State, Value-Type, Values
+from Rattle.std.specs.Collections.BTree use altered, lookup
+from RattleIeee.Arithmetic use div
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use binary64
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, ◌+ℤ◌
+from RattleOwnership.References use RefValue
+from native.List use get_elem?
+from std.List use map
+
 abbrev pub letter : ℕ → Bool
 letter b = eqb b 95 || (leb 65 b && leb b 90) || (leb 97 b && leb b 122)
 
@@ -197,3 +209,131 @@ bind plan table fields =
   cond (same plan.table table)
     (cond (same plan.key plan.alias) (Err BindError.AliasConflict) (bind_key fields plan))
     (Err BindError.MissingTable)
+
+abbrev pub kind_of : Values → DataType
+kind_of (Values.Utf8 _) = DataType.Utf8
+kind_of (Values.Int64 _) = DataType.Int64
+
+abbrev pub rows : Values → ℕ
+rows (Values.Utf8 cells) = length cells
+rows (Values.Int64 cells) = length cells
+
+abbrev pub field_of : Column → Field
+field_of column = record { name = column.name; kind = kind_of column.data }
+
+abbrev pub schema : List Column → List Field
+schema = map field_of
+
+abbrev pub lengths : ℕ → ℕ → List Column → Result (⊤) ExecuteError
+lengths _ _ [] = Ok tt
+lengths height index (column ∷ rest) = cond (eqb (rows column.data) height)
+  (lengths height (index + 1) rest) (Err (ExecuteError.LengthMismatch index))
+
+abbrev pub check_lengths : List Column → Result (⊤) ExecuteError
+check_lengths columns = elim (get_elem? columns 0) [
+  None ↦ Ok tt | Some first ↦ lengths (rows first.data) 0 columns ]
+
+-- Every group starts with a qualifying amount. In particular there is no empty
+-- average and extrema need no sentinel.
+abbrev pub start : Aggregate → ℤ → State
+start Aggregate.Count _ = State.Integer (pos 1)
+start Aggregate.Avg x = State.Average x 1
+start _ x = State.Integer x
+
+abbrev pub fits : ℕ → ℤ → Bool
+fits bits n = leb_ℤ (least bits) n && leb_ℤ n (greatest bits)
+
+abbrev pub add : ℤ → ℤ → Result State ExecuteError
+add a b = cond (fits 64 (a +ℤ b)) (Ok (State.Integer (a +ℤ b))) (Err ExecuteError.Overflow)
+
+abbrev pub advance : Aggregate → State → ℤ → Result State ExecuteError
+advance op (State.Integer n) x = elim op [
+    Aggregate.Sum ↦ add n x
+  | Aggregate.Count ↦ add n (pos 1)
+  | Aggregate.Min ↦ Ok (State.Integer (cond (ltb_ℤ x n) x n))
+  | Aggregate.Max ↦ Ok (State.Integer (cond (ltb_ℤ n x) x n))
+  | Aggregate.Avg ↦ add n x
+  ]
+advance _ (State.Average total count) x =
+  cond (fits 128 (total +ℤ x) && ltb (count + 1) 18446744073709551616)
+    (Ok (State.Average (total +ℤ x) (count + 1))) (Err ExecuteError.Overflow)
+
+-- The total and count round separately to binary64 before division.
+abbrev pub answer : State → Value-Type
+answer (State.Integer n) = Value-Type.Int64 n
+answer (State.Average total count) =
+  Value-Type.Float64 (div binary64 (of_int binary64 total) (of_int binary64 (pos count)))
+
+abbrev pub amount : List (Option ℤ) → ℕ → Option ℤ
+amount cells row = elim (get_elem? cells row) [ None ↦ None | Some it ↦ it ]
+
+abbrev pub next : Aggregate → Option State → ℤ → Result State ExecuteError
+next op None x = Ok (start op x)
+next op (Some before) x = advance op before x
+
+abbrev pub Groups : Type 0 → Type 0
+Groups K = List (RefValue K × State)
+
+-- lookup and altered describe a list in ascending key order. Each distinct
+-- qualifying key has one entry. Scan in source order to check every prefix sum.
+mod _ {K : Type 0} (cmp : K → K → Ordering) (op : Aggregate) (minimum : ℤ) where
+  abbrev pub gather : List K → List (Option ℤ) → ℕ → Groups K → Result (Groups K) ExecuteError
+  gather [] _ _ groups = Ok groups
+  gather (k ∷ rest) cells row groups =
+    let keep = gather rest cells (row + 1) groups in
+    let query = λ (other : RefValue K). cmp k other.now in
+    elim (amount cells row) [
+      None ↦ keep
+    | Some x ↦ cond (leb_ℤ minimum x)
+        (elim (next op (lookup query groups) x) [
+          Err error ↦ Err error
+        | Ok value ↦ gather rest cells (row + 1)
+            (altered query (Some (record { now = k }, value)) (Some value) groups)
+        ]) keep
+    ]
+
+abbrev pub text_group : RefValue (Option Text) × State → Group-Type
+text_group entry = record {
+    key = elim entry.0.now [ None ↦ Key-Type.Null | Some x ↦ Key-Type.Utf8 x ];
+    value = answer entry.1;
+}
+
+abbrev pub number_group : RefValue (Option ℤ) × State → Group-Type
+number_group entry = record {
+    key = elim entry.0.now [ None ↦ Key-Type.Null | Some x ↦ Key-Type.Int64 x ];
+    value = answer entry.1;
+}
+
+abbrev pub by_text : Groups (Option Text) → List Group-Type
+by_text = map text_group
+
+abbrev pub by_number : Groups (Option ℤ) → List Group-Type
+by_number = map number_group
+
+-- None compares as the empty list, before every singleton, even an empty string.
+abbrev pub nullable : {K : Type 0} → (K → K → Ordering) → Option K → Option K → Ordering
+nullable cmp a b = list_cmp cmp (as_list a) (as_list b)
+
+abbrev pub reduce : AggregatePlan → Values → Values → Result (List Group-Type) ExecuteError
+reduce _ _ (Values.Utf8 _) = Err (ExecuteError.Bind (BindError.Unsupported Role.Value DataType.Utf8))
+reduce report (Values.Utf8 keys) (Values.Int64 cells) =
+  elim (gather (nullable text_cmp) report.aggregate report.plan.minimum keys cells 0 []) [
+    Err error ↦ Err error | Ok groups ↦ Ok (by_text groups) ]
+reduce report (Values.Int64 keys) (Values.Int64 cells) =
+  elim (gather (nullable int_cmp) report.aggregate report.plan.minimum keys cells 0 []) [
+    Err error ↦ Err error | Ok groups ↦ Ok (by_number groups) ]
+
+-- Both positions are in bounds by the binding theorem and the size of schema.
+abbrev pub column_at : List Column → ℕ → Values
+column_at columns index = elim (get_elem? columns index) [
+  Some column ↦ column.data | None ↦ Values.Int64 [] ]
+
+abbrev pub execute : AggregatePlan → Text → List Column → Result (List Group-Type) ExecuteError
+execute report table columns =
+  elim (bind report.plan table (schema columns)) [
+    Err error ↦ Err (ExecuteError.Bind error)
+  | Ok source ↦ elim (check_lengths columns) [
+      Err error ↦ Err error
+    | Ok _ ↦ reduce report (column_at columns source.key) (column_at columns source.value)
+    ]
+  ]
