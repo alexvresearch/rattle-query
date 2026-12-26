@@ -35,7 +35,7 @@ fn rejected() {
         ("select x, SUM(y) AS s FROM t WHERE y >= 9 GROUP BY x ORDER BY x", 0usize, Expected::Select),
         ("SELECT *", 7usize, Expected::Key),
         ("SELECT 3x", 7usize, Expected::Key),
-        ("SELECT \"x\"", 7usize, Expected::Key),
+        ("SELECT \"x\"", 10usize, Expected::Comma),
         ("SELECT π", 7usize, Expected::Key),
         ("SELECT x.a", 8usize, Expected::Comma),
         ("SELECT x SUM(y)", 9usize, Expected::Comma),

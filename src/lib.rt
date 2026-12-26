@@ -1,4 +1,5 @@
 //! Parse, bind and execute grouped aggregate queries.
+//! Table, column and alias names may be double-quoted. Plans contain decoded names.
 #![targets("x86_64-linux")]
 #![total]
 
@@ -10,7 +11,7 @@ ghost { from Prim.Native.Nat use ◌≤◌, ◌<◌ };
 ghost { from native.List use length };
 ghost { from std.Path use ◌≡◌ };
 ghost { from std.Bool use false, true };
-ghost { from RattleGenerated.Prelude use None, Ok, Err, ⊤, [] };
+ghost { from RattleGenerated.Prelude use Some, None, Ok, Err, ⊤, [] };
 
 #[derive(Debug, PartialEq, Drop)]
 pub struct Plan {
@@ -159,14 +160,59 @@ fn expect(bytes: &[u8], start: usize, wanted: &str, expected: Expected) -> Resul
     Err(ParseError { offset: word.offset, expected })
 }
 
+/// Scan after the opening quote. A pending quote closes the name unless
+/// the next byte doubles it. Count the SQL bytes before unescaping.
+fn quoted(bytes: &[u8]) -> Option<(Vec<u8>, usize)>
+    ensures value { result ≡ specs.quoted bytes.now false [] 0 }
+    ensures fits { elim result [ Some pair ↦ pair.1 ≤ length bytes.now | None ↦ ⊤ ] }
+{
+    let mut text = Vec::new();
+    let mut pending = false;
+    let mut count = 0usize;
+    for byte in bytes {
+        if pending {
+            if *byte != b'"' { return Some((text, count)); }
+            text.push(*byte);
+            pending = false;
+        } else if *byte == b'"' {
+            pending = true;
+        } else {
+            if *byte == 0 { return None; }
+            text.push(*byte);
+        }
+        count += 1;
+    }
+    if pending { Some((text, count)) } else { None }
+}
+
 fn name(bytes: &[u8], start: usize, expected: Expected) -> Result<(String, usize), ParseError>
     ensures { result ≡ specs.name bytes.now start expected }
 {
-    let word = token(bytes, start);
-    if word.text.is_empty() || !letter(word.text.as_bytes()[0]) {
-        return Err(ParseError { offset: word.offset, expected });
+    let offset = skip(bytes, start);
+    let rest = &bytes[offset..];
+    if rest.is_empty() { return Err(ParseError { offset, expected }); }
+    if rest[0] == b'"' {
+        match quoted(&rest[1..]) {
+            Some((decoded, count)) => {
+                let text = spelling(&decoded);
+                if text.is_empty() { return Err(ParseError { offset, expected }); }
+                return Ok((text, offset + 1 + count));
+            }
+            None => return Err(ParseError { offset, expected }),
+        }
     }
-    Ok((word.text, word.end))
+    if !letter(rest[0]) { return Err(ParseError { offset, expected }); }
+    let size = span(rest, false);
+    Ok((spelling(&rest[..size]), offset + size))
+}
+
+/// Compare decoded names while reporting the original token's byte offset.
+fn reference(bytes: &[u8], start: usize, wanted: &str, expected: Expected) -> Result<usize, ParseError>
+    ensures { result ≡ specs.reference bytes.now start wanted.now expected }
+{
+    let (actual, end) = name(bytes, start, expected)?;
+    if same(actual.as_str(), wanted) { return Ok(end); }
+    Err(ParseError { offset: skip(bytes, start), expected })
 }
 
 /// Accumulate in a wider type so the next digit cannot overflow before the check.
@@ -261,7 +307,7 @@ fn predicate(bytes: &[u8], start: usize, value: &str) -> Result<(i64, usize), Pa
     ensures { result ≡ specs.predicate bytes.now start value.now }
 {
     let at = expect(bytes, start, "WHERE", Expected::Where)?;
-    let column = expect(bytes, at, value, Expected::SameValue)?;
+    let column = reference(bytes, at, value, Expected::SameValue)?;
     let comparison = expect(bytes, column, ">=", Expected::AtLeast)?;
     minimum(bytes, comparison)
 }
@@ -271,7 +317,7 @@ fn by(bytes: &[u8], start: usize, clause: &str, kind: Expected, key: &str) -> Re
 {
     let at = expect(bytes, start, clause, kind)?;
     let column = expect(bytes, at, "BY", Expected::By)?;
-    expect(bytes, column, key, Expected::SameKey)
+    reference(bytes, column, key, Expected::SameKey)
 }
 
 fn grouping(bytes: &[u8], start: usize, key: &str) -> Result<(), ParseError>
@@ -315,7 +361,7 @@ fn next_output(bytes: &[u8], start: usize, value: &str) -> Result<(Output, usize
 {
     let (aggregate, at) = operation(bytes, start, false)?;
     let open = expect(bytes, at, "(", Expected::Open)?;
-    let column = expect(bytes, open, value, Expected::SameValue)?;
+    let column = reference(bytes, open, value, Expected::SameValue)?;
     let close = expect(bytes, column, ")", Expected::Close)?;
     let next = expect(bytes, close, "AS", Expected::As)?;
     let (alias, end) = name(bytes, next, Expected::Alias)?;

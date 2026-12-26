@@ -1,0 +1,25 @@
+use query::{Column, Key, Value, Values, execute_projection, parse_projection};
+
+fn main() {
+    let sql = "SELECT \"Store #\", SUM(\"Net €\") AS \"Total €\", COUNT(\"Net €\") AS \"Sales ≥ €50\" FROM \"Q2 \"\"final\"\"\" WHERE \"Net €\" >= 50 GROUP BY \"Store #\" ORDER BY \"Store #\"";
+    let report = parse_projection(sql).unwrap();
+    let columns = [
+        Column { name: "Store #".to_string(), data: Values::Int64(vec![
+            Some(12), Some(7), Some(7), Some(12),
+        ]) },
+        Column { name: "Net €".to_string(), data: Values::Int64(vec![
+            Some(40), Some(50), Some(80), Some(95),
+        ]) },
+    ];
+    let rows = execute_projection(&report, "Q2 \"final\"", &columns).unwrap();
+    println!("{}  {}  {}", report.key, report.outputs[0].alias, report.outputs[1].alias);
+    for row in rows {
+        if let Key::Int64(store) = row.key {
+            print!("{}", store);
+            for value in row.values {
+                if let Value::Int64(n) = value { print!("  {}", n); }
+            }
+            println!();
+        }
+    }
+}

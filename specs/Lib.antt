@@ -6,7 +6,7 @@ from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIntegers.Integer use pos, ℤ
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length, take
-from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
 
 from Rattle.core.specs.Numbers.Int use greatest, least
@@ -68,11 +68,30 @@ expect bytes start wanted kind =
   let word = token bytes start in
   cond (same word.text wanted) (Ok word.end) (Err (fault word.offset kind))
 
+-- After a quote, only a second quote belongs to the identifier. A lone
+-- closing quote consumes no following token. The count tracks source bytes.
+abbrev pub quoted : Text → Bool → Text → ℕ → Option (Text × ℕ)
+quoted [] pending text count = cond pending (Some (text, count)) None
+quoted (b ∷ rest) pending text count =
+  cond pending
+    (cond (eqb b 34) (quoted rest false (text ++ [ b ]) (count + 1)) (Some (text, count)))
+    (cond (eqb b 34) (quoted rest true text (count + 1))
+      (cond (eqb b 0) None (quoted rest false (text ++ [ b ]) (count + 1))))
+
 abbrev pub name : Text → ℕ → Expected → Result (Text × ℕ) ParseError
 name bytes start kind =
-  let word = token bytes start in
-  cond (eqb (length word.text) 0 || not (letter (get_or word.text 0 0)))
-    (Err (fault word.offset kind)) (Ok (word.text, word.end))
+  let offset = skip bytes start in
+  let rest = drop offset bytes in
+  let first = get_or rest 0 0 in
+  let size = span false rest in
+  let failure : Result (Text × ℕ) ParseError = Err (fault offset kind) in
+  cond (eqb (length rest) 0) failure
+    (cond (eqb first 34)
+      (elim (quoted (drop 1 rest) false [] 0) [
+        Some pair ↦ let text = spelling pair.0 in
+          cond (eqb (length text) 0) failure (Ok (text, offset + 1 + pair.1))
+      | None ↦ failure ])
+      (cond (letter first) (Ok (spelling (take size rest), offset + size)) failure))
 
 abbrev pub digits : ℕ → Text → Option ℤ
 digits n [] = Some (pos n)
@@ -101,6 +120,11 @@ finish bytes start =
 abbrev pub then_ok : {A B : Type 0} → Result A ParseError → (A → Result B ParseError) → Result B ParseError
 then_ok (Err error) _ = Err error
 then_ok (Ok item) next = next item
+
+abbrev pub reference : Text → ℕ → Text → Expected → Result ℕ ParseError
+reference bytes start wanted kind =
+  then_ok (name bytes start kind) (λ actual.
+    cond (same actual.0 wanted) (Ok actual.1) (Err (fault (skip bytes start) kind)))
 
 -- A SUM-only caller must fail on any other name, even before a malformed argument.
 abbrev pub operation : Text → ℕ → Bool → Result (Aggregate × ℕ) ParseError
@@ -139,7 +163,7 @@ source sql start =
 abbrev pub predicate : Text → ℕ → Text → Result (ℤ × ℕ) ParseError
 predicate sql start value =
   then_ok (expect sql start [ 87, 72, 69, 82, 69 ] Expected.Where) (λ at.
-  then_ok (expect sql at value Expected.SameValue) (λ column.
+  then_ok (reference sql at value Expected.SameValue) (λ column.
   then_ok (expect sql column [ 62, 61 ] Expected.AtLeast) (λ op.
     minimum sql op)))
 
@@ -147,7 +171,7 @@ abbrev pub by : Text → ℕ → Text → Expected → Text → Result ℕ Parse
 by sql start clause kind key =
   then_ok (expect sql start clause kind) (λ at.
   then_ok (expect sql at [ 66, 89 ] Expected.By) (λ column.
-    expect sql column key Expected.SameKey))
+    reference sql column key Expected.SameKey))
 
 abbrev pub grouping : Text → ℕ → Text → Result (⊤) ParseError
 grouping sql start key =
@@ -172,7 +196,7 @@ abbrev pub next_output : Text → ℕ → Text → Result (Output × ℕ) ParseE
 next_output sql start value =
   then_ok (operation sql start false) (λ op.
   then_ok (expect sql op.1 [ 40 ] Expected.Open) (λ after_open.
-  then_ok (expect sql after_open value Expected.SameValue) (λ column.
+  then_ok (reference sql after_open value Expected.SameValue) (λ column.
   then_ok (expect sql column [ 41 ] Expected.Close) (λ close.
   then_ok (expect sql close [ 65, 83 ] Expected.As) (λ at.
   then_ok (name sql at Expected.Alias) (λ alias.

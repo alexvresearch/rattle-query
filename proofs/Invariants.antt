@@ -4,6 +4,7 @@ use Rattle.query.crate.given {𝓁} as goal
 use Rattle.query.specs as specs
 from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌<◌
 from native.List use length
+from std.Bool use false
 from std.Path use ◌≡◌
 
 from Rattle.core.specs.Traits.Iterator.Counted use IsExact
@@ -15,6 +16,15 @@ span = record {
   loop-byte = λ now. record {
     size : now.count + length now.byte-iterator ≡ length now.bytes.now;
     prefix : now.count + specs.span now.spaces now.byte-iterator ≡ specs.span now.spaces now.bytes.now;
+  };
+}
+
+abbrev pub quoted : goal.quoted-given {0}
+quoted = record {
+  loop-byte = λ now. record {
+    size : now.count + length now.byte-iterator ≡ length now.bytes.now;
+    value : specs.quoted now.byte-iterator now.pending now.text now.count
+      ≡ specs.quoted now.bytes.now false [] 0;
   };
 }
 

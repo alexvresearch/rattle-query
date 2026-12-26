@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/query.svg" width="90" alt=""></p>
 <h1 align="center">SQL queries for Rattle</h1>
 
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#choose-an-aggregate">Aggregates</a> · <a href="#execute-a-query">Execution</a> · <a href="#select-several-aggregates">Projections</a> · <a href="#bind-a-schema">Binding</a> · <a href="#group-invoices-in-dataframe">DataFrame</a> · <a href="#grammar">Grammar</a> · <a href="#errors">Errors</a> · <a href="#verification">Verification</a> · <a href="LICENSE">License</a></p>
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#choose-an-aggregate">Aggregates</a> · <a href="#execute-a-query">Execution</a> · <a href="#select-several-aggregates">Projections</a> · <a href="#quoted-identifiers">Quoted names</a> · <a href="#bind-a-schema">Binding</a> · <a href="#group-invoices-in-dataframe">DataFrame</a> · <a href="#grammar">Grammar</a> · <a href="#errors">Errors</a> · <a href="#verification">Verification</a> · <a href="LICENSE">License</a></p>
 
 `query::parse` turns a grouped sum into a typed plan. On main, choose
 `SUM`, `COUNT`, `MIN`, `MAX` or `AVG` with `query::parse_aggregate`.
@@ -137,6 +137,33 @@ and a checked `i64` count. The standalone `AVG` operation in `execute`
 uses a `usize` count. The projection also checks the running `i64` sum
 when you request `SUM`. If any accumulator overflows, the whole query fails.
 
+## Quoted identifiers
+
+On main, all three parsers accept double quotes around table names, columns
+and aliases. Use them to query a table with its original headers. Run
+`./run examples/quoted.rt` for the [store report](examples/quoted.rt).
+
+```sql
+SELECT "Store #", SUM("Net €") AS "Total €", COUNT("Net €") AS "Sales ≥ €50"
+FROM "Q2 ""final"""
+WHERE "Net €" >= 50
+GROUP BY "Store #"
+ORDER BY "Store #"
+```
+
+```text
+Store #  Total €  Sales ≥ €50
+7  130  2
+12  95  1
+```
+
+Write a literal double quote twice inside a name. The plan stores the
+decoded name, so the table above binds to `Q2 "final"`. Pass that spelling to
+`bind_projection` or `execute_projection`. Quoting preserves every byte of
+the name, including leading and trailing whitespace. You can mix `"id"` and
+`id` in the same query. Both differ from `"ID"` and `" id "`. Binding uses the
+same comparison for duplicate aliases.
+
 ## Bind a schema
 
 Pass the source name and a slice of `Field` values in column order to
@@ -201,12 +228,12 @@ ORDER BY key
 ```
 
 - Only `parse_projection` accepts the optional comma-separated list. `parse` and `parse_aggregate` expect `FROM` after the first alias.
-- Key, value, alias and table names use `[A-Za-z_][A-Za-z_0-9]*`. The parser preserves spelling and case. Binding checks the supplied schema.
+- Bare names use `[A-Za-z_][A-Za-z_0-9]*`. [Quoted identifiers](#quoted-identifiers) may contain any nonempty UTF-8 text except NUL. Keywords, punctuation and line breaks are ordinary characters inside a name. Only identifiers can be quoted.
 - `aggregate` is one of `SUM`, `COUNT`, `MIN`, `MAX` or `AVG`. Each takes one column. `COUNT(*)` and `COUNT(DISTINCT value)` are outside the grammar.
 - The filter column must equal every aggregate argument. The grouping and ordering columns must equal the first selected column. Both comparisons are case-sensitive.
 - The literal is one or more decimal digits in the range 0 through 9223372036854775807. Leading zeros are allowed. Both `Plan.minimum` and `ProjectionPlan.minimum` are `i64`.
 - Keywords use uppercase letters. Separate words with spaces, tabs, carriage returns or line feeds. Whitespace around punctuation is optional. The two bytes of `>=` must be adjacent.
-- One trailing semicolon is optional. Comments, multiple statements, quoted names, expressions, joins, other aggregates and explicit sort directions are outside this grammar.
+- One trailing semicolon is optional. Comments, multiple statements, expressions, joins, other aggregates and explicit sort directions are outside this grammar.
 
 ## Errors
 
@@ -219,6 +246,12 @@ identifies the required token or role in the [Expected enum](src/lib.rt).
 2. At the operation, `parse` requires `SUM`. It reports `Expected::Sum` at byte 9 of `SELECT x,COUNT(*)`. `parse_aggregate` and `parse_projection` report `Expected::AggregateName` for a missing or unknown operation, including lowercase names.
 3. After recognizing an operation, `parse_aggregate` and `parse_projection` check its argument. The same `COUNT(*)` example fails at byte 15 with `Expected::Value` for the first item. All parsers check alias syntax and the source before the predicate, then check `GROUP BY`, `ORDER BY` and the end of input. `Expected::SameValue` and `Expected::SameKey` identify mismatched column references.
 4. For each later item, `parse_projection` expects an aggregate name after the comma and the original value name after `(`. It reports `Expected::SameValue` at any token that does not match that column name, including `*`. Alias conflicts are binding errors.
+
+For an empty, NUL-containing or unclosed quoted name, the offset points to
+the opening quote. The expected role is `Key`, `Value`, `Alias`, `Table`,
+`SameKey` or `SameValue` according to the position. A mismatch also points
+to the start of the repeated name. Offsets count bytes in the original SQL,
+including both bytes of a doubled quote.
 
 Exhaustive matches on `Expected` need a branch for `AggregateName` on main.
 
@@ -242,7 +275,7 @@ An error discards the entire result.
 
 ## Verification
 
-- `./run test` runs the [SUM parser cases](tests/main.rt), [aggregate cases](tests/aggregate.rt), [schema cases](tests/bind.rt), [execution cases](tests/execute.rt) and [projection cases](tests/projection.rt) against the public interface.
+- `./run test` runs the [SUM parser cases](tests/main.rt), [aggregate cases](tests/aggregate.rt), [schema cases](tests/bind.rt), [execution cases](tests/execute.rt), [projection cases](tests/projection.rt) and [quoted identifier cases](tests/quoted.rt) against the public interface.
 - `./run prove` checks the library against the [AnTT specification](specs/Lib.antt). The contract relates the input bytes to the complete plan or the first error, including its byte position and expected token. The binding contract specifies the exact positions or binding error and guarantees that both positions are in bounds on success.
 - `./run check` runs the tests, standalone examples and proofs. The runner compiles executable examples and tests with `--unproved` separately from the Bazel proof build.
 
@@ -252,4 +285,4 @@ Licensed under [Apache-2.0](LICENSE).
 
 ## Next steps
 
-Define quoted identifier rules and decide how filters should treat nulls when aggregates use different input columns.
+Decide how filters should treat nulls when aggregates use different input columns.
