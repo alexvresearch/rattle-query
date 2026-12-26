@@ -139,3 +139,34 @@ number_projection = record {
     (now.rows ++ specs.number_projection now.outputs.now now.entry-iterator.left
       ≡ specs.number_projection now.outputs.now now.entry-iterator-initial.left);
 }
+
+abbrev pub index_rows :
+  ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+  ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+  → (generics : _) → goal.index_rows-given {0} generics
+index_rows generics = record {
+  loop-cell = λ now. record {
+    size : now.row + length now.cell-iterator ≡ length now.keys.now;
+    value : specs.index_rows generics.K-Ord.cmp now.cell-iterator now.row now.index
+      ≡ specs.index_rows generics.K-Ord.cmp now.keys.now 0 [];
+  };
+}
+
+abbrev pub append_matches : goal.append_matches-given {0}
+append_matches = record {
+  loop-other = λ now. record {
+    bound : length now.output + length now.other-iterator ≤ now.max_rows;
+    value : now.output ++ specs.pairs now.row now.other-iterator
+      ≡ now.args.prior ++ specs.pairs now.row now.rows.now;
+  };
+}
+
+abbrev pub join_rows : (generics : _) → goal.join_rows-given {0} generics
+join_rows generics = record {
+  loop-cell = λ now. record {
+    size : now.row + length now.cell-iterator ≡ length now.left.now;
+    bound : length now.output ≤ now.max_rows;
+    value : specs.probe generics.K-Ord.cmp now.kind now.max_rows now.index now.cell-iterator now.row now.output
+      ≡ specs.join_rows generics.K-Ord.cmp now.left.now now.right.now now.kind now.max_rows;
+  };
+}

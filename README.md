@@ -1,13 +1,14 @@
 <p align="center"><img src="assets/query.svg" width="90" alt=""></p>
 <h1 align="center">SQL queries for Rattle</h1>
 
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#choose-an-aggregate">Aggregates</a> · <a href="#execute-a-query">Execution</a> · <a href="#select-several-aggregates">Projections</a> · <a href="#quoted-identifiers">Quoted names</a> · <a href="#bind-a-schema">Binding</a> · <a href="#group-invoices-in-dataframe">DataFrame</a> · <a href="#grammar">Grammar</a> · <a href="#errors">Errors</a> · <a href="#verification">Verification</a> · <a href="LICENSE">License</a></p>
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#choose-an-aggregate">Aggregates</a> · <a href="#execute-a-query">Execution</a> · <a href="#select-several-aggregates">Projections</a> · <a href="#join-two-columns">Joins</a> · <a href="#quoted-identifiers">Quoted names</a> · <a href="#bind-a-schema">Binding</a> · <a href="#group-invoices-in-dataframe">DataFrame</a> · <a href="#grammar">Grammar</a> · <a href="#errors">Errors</a> · <a href="#verification">Verification</a> · <a href="LICENSE">License</a></p>
 
 `query::parse` turns a grouped sum into a typed plan. On main, choose
 `SUM`, `COUNT`, `MIN`, `MAX` or `AVG` with `query::parse_aggregate`.
 Pass the plan to `query::execute` to filter, aggregate and sort nullable
 columns in memory. Use `query::parse_projection` and `query::execute_projection`
-to compute several aggregates in one scan. For a separate execution engine,
+to compute several aggregates in one scan. Use `query::equijoin` to pair rows
+from two tables before grouping. For a separate execution engine,
 `query::bind` and `query::bind_projection` return the source column positions.
 
 ## Quick start
@@ -136,6 +137,47 @@ summary per qualifying group. Each group shares a checked `i128` total
 and a checked `i64` count. The standalone `AVG` operation in `execute`
 uses a `usize` count. The projection also checks the running `i64` sum
 when you request `SUM`. If any accumulator overflows, the whole query fails.
+
+## Join two columns
+
+On main, call `equijoin(left: &Values, right: &Values, kind: JoinKind, max_rows: usize) -> Result<Vec<RowPair>, JoinError>`
+to match two nullable key columns. Both columns must use `Values::Int64` or
+both must use `Values::Utf8`. Text matches byte for byte. A null never matches,
+even when both keys are null.
+
+```rust
+use query::{JoinKind, RowPair, Values, equijoin};
+
+let orders = Values::Int64(vec![Some(42), None, Some(7)]);
+let customers = Values::Int64(vec![Some(7), Some(42)]);
+let pairs = equijoin(&orders, &customers, JoinKind::Left, 3).unwrap();
+assert_eq!(pairs, vec![
+    RowPair { left: 0, right: Some(1) },
+    RowPair { left: 1, right: None },
+    RowPair { left: 2, right: Some(0) },
+]);
+```
+
+`JoinKind::Inner` returns every matching pair. `JoinKind::Left` adds exactly
+one pair with `right: None` for each unmatched left row. Positions start at
+zero. Pairs follow left input order, then right input order for each match.
+Two left rows and three right rows with the same key produce six pairs.
+
+The join indexes borrowed right keys in a `BTreeMap` and stores their row
+positions. `max_rows` limits the output, including unmatched left rows.
+The right index still needs space proportional to the non-null right rows.
+
+Run `./run examples/join.rt` to [label orders by customer](examples/join.rt)
+and pass the resulting columns to `execute_projection`. The parser accepts
+the grouped query on the joined data. The join itself is a separate function.
+Orders with a missing or unknown customer ID share one null group.
+
+```text
+customer  total  orders
+(unknown)  400  2
+Ada  751  2
+Ben  900  1
+```
 
 ## Quoted identifiers
 
@@ -273,13 +315,18 @@ identifies the first zero-based column whose length differs from column zero.
 `Overflow` means a running total or count exceeded its accumulator type.
 An error discards the entire result.
 
+`equijoin` returns `JoinError::TypeMismatch` for different key types, even
+on empty inputs. `JoinError::RowLimitExceeded` means the complete join
+would exceed `max_rows`. A limit of zero allows an empty result. Errors
+return no partial rows.
+
 ## Verification
 
-- `./run test` runs the [SUM parser cases](tests/main.rt), [aggregate cases](tests/aggregate.rt), [schema cases](tests/bind.rt), [execution cases](tests/execute.rt), [projection cases](tests/projection.rt) and [quoted identifier cases](tests/quoted.rt) against the public interface.
+- `./run test` runs the [SUM parser cases](tests/main.rt), [aggregate cases](tests/aggregate.rt), [schema cases](tests/bind.rt), [execution cases](tests/execute.rt), [projection cases](tests/projection.rt), [join cases](tests/join.rt) and [quoted identifier cases](tests/quoted.rt) against the public interface.
 - `./run prove` checks the library against the [AnTT specification](specs/Lib.antt). The contract relates the input bytes to the complete plan or the first error, including its byte position and expected token. The binding contract specifies the exact positions or binding error and guarantees that both positions are in bounds on success.
 - `./run check` runs the tests, standalone examples and proofs. The runner compiles executable examples and tests with `--unproved` separately from the Bazel proof build.
 
-The execution contracts specify binding and length errors, the filtered rows, key order, SELECT order, aggregate arithmetic and overflow. The separate DataFrame example is outside the library proof.
+The execution contracts specify binding and length errors, the filtered rows, key order, SELECT order, aggregate arithmetic and overflow. The join contract specifies the ordered pairs, the bound on successful results and both error conditions. The separate DataFrame example is outside the library proof.
 
 Licensed under [Apache-2.0](LICENSE).
 

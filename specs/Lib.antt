@@ -13,6 +13,7 @@ from Rattle.core.specs.Numbers.Int use greatest, least
 from Rattle.core.specs.Traits.Cmp use Ordering, as_list, int_cmp, list_cmp, text_cmp
 from Rattle.query.types use Column, ExecuteError, Group-Type, Key-Type, State, Value-Type, Values
 from Rattle.query.types use Output, ProjectionPlan, ProjectedGroup, Summary
+from Rattle.query.types use JoinError, JoinKind, RowPair
 from Rattle.std.specs.Collections.BTree use altered, has, lookup
 from RattleIeee.Arithmetic use div
 from RattleIeee.Convert use of_int
@@ -506,3 +507,61 @@ execute_projection report table columns =
     | Ok _ ↦ reduce_projection report (column_at columns source.key) (column_at columns source.value)
     ]
   ]
+
+-- A key maps to all its right-hand positions, in encounter order.
+abbrev pub RowIndex : Type 0 → Type 0
+RowIndex K = List (RefValue K × List ℕ)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) where
+  abbrev pub index_rows : List (Option K) → ℕ → RowIndex K → RowIndex K
+  index_rows [] _ index = index
+  index_rows (None ∷ rest) row index = index_rows rest (row + 1) index
+  index_rows (Some k ∷ rest) row index =
+    let query = λ (other : RefValue K). cmp k other.now in
+    let updated : RowIndex K = elim (lookup query index) [
+      None ↦ altered query (Some (record { now = k }, [ row ])) (Some [ row ]) index
+    | Some rows ↦ altered query None (Some (rows ++ [ row ])) index
+    ] in
+    index_rows rest (row + 1) updated
+
+  -- A missing key cannot match a right row.
+  abbrev pub matches : Option K → RowIndex K → Option (List ℕ)
+  matches None _ = None
+  matches (Some k) index = lookup (λ (other : RefValue K). cmp k other.now) index
+
+abbrev pub JoinResult : Type 0
+JoinResult = Result (List RowPair) JoinError
+
+abbrev pub pairs : ℕ → List ℕ → List RowPair
+pairs row = map (λ other. record { left = row; right = Some other })
+
+abbrev pub append_matches : List RowPair → ℕ → List ℕ → ℕ → JoinResult
+append_matches output row rows limit =
+  cond (ltb (limit - length output) (length rows)) (Err JoinError.RowLimitExceeded)
+    (Ok (output ++ pairs row rows))
+
+abbrev pub emit : JoinKind → ℕ → ℕ → Option (List ℕ) → List RowPair → JoinResult
+emit _ limit row (Some rows) output = append_matches output row rows limit
+emit JoinKind.Inner _ _ None output = Ok output
+emit JoinKind.Left limit row None output =
+  cond (eqb (length output) limit) (Err JoinError.RowLimitExceeded)
+    (Ok (output ++ [ record { left = row; right = None } ]))
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) where
+  -- Probe left to right. Emit one complete bucket before moving to the next key.
+  abbrev pub probe : JoinKind → ℕ → RowIndex K → List (Option K) → ℕ → List RowPair → JoinResult
+  probe _ _ _ [] _ output = Ok output
+  probe kind limit index (cell ∷ rest) row output =
+    let next = emit kind limit row (matches cmp cell index) output in
+    elim next [
+      Err error ↦ Err error
+    | Ok more ↦ probe kind limit index rest (row + 1) more
+    ]
+
+  abbrev pub join_rows : List (Option K) → List (Option K) → JoinKind → ℕ → JoinResult
+  join_rows left right kind limit = probe kind limit (index_rows cmp right 0 []) left 0 []
+
+abbrev pub equijoin : Values → Values → JoinKind → ℕ → JoinResult
+equijoin (Values.Int64 left) (Values.Int64 right) = join_rows int_cmp left right
+equijoin (Values.Utf8 left) (Values.Utf8 right) = join_rows text_cmp left right
+equijoin _ _ = λ _ _. Err JoinError.TypeMismatch

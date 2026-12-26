@@ -886,3 +886,94 @@ pub fn execute_projection(report: &ProjectionPlan, table: &str, columns: &[Colum
     check_lengths(columns)?;
     reduce_projection(report, &columns[source.key].data, &columns[source.value].data)
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum JoinKind {
+    Inner,
+    Left,
+}
+
+/// Zero-based row positions. A left join uses None for an unmatched left row.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub struct RowPair {
+    pub left: usize,
+    pub right: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum JoinError {
+    TypeMismatch,
+    RowLimitExceeded,
+}
+
+// Borrow keys from the right column and preserve the source order of duplicate rows.
+fn index_rows<'a, K: Ord + Drop>(keys: &'a [Option<K>]) -> BTreeMap<&'a K, Vec<usize>>
+    ensures { result ≡ specs.index_rows K-Ord.cmp keys.now 0 [] }
+{
+    let mut index: BTreeMap<&K, Vec<usize>> = BTreeMap::new();
+    let mut row = 0usize;
+    for cell in keys {
+        if let Some(key) = cell {
+            if let Some(matches) = index.get_mut(&key) {
+                matches.push(row);
+            } else {
+                index.insert(key, vec![row]);
+            }
+        }
+        row += 1;
+    }
+    index
+}
+
+// Check the entire bucket against the remaining capacity before emitting it.
+fn append_matches(prior: Vec<RowPair>, row: usize, rows: &[usize], max_rows: usize)
+    -> Result<Vec<RowPair>, JoinError>
+    requires { length prior ≤ max_rows }
+    ensures value { result ≡ specs.append_matches prior row rows.now max_rows }
+    ensures size { elim result [ Ok pairs ↦ length pairs ≤ max_rows | Err _ ↦ ⊤ ] }
+{
+    if rows.len() > max_rows - prior.len() { return Err(JoinError::RowLimitExceeded); }
+    let mut output = prior;
+    for other in rows {
+        output.push(RowPair { left: row, right: Some(*other) });
+    }
+    Ok(output)
+}
+
+fn join_rows<K: Ord + Drop>(left: &[Option<K>], right: &[Option<K>], kind: JoinKind, max_rows: usize)
+    -> Result<Vec<RowPair>, JoinError>
+    ensures value { result ≡ specs.join_rows K-Ord.cmp left.now right.now kind max_rows }
+    ensures size { elim result [ Ok pairs ↦ length pairs ≤ max_rows | Err _ ↦ ⊤ ] }
+{
+    let index = index_rows(right);
+    let mut output = Vec::new();
+    let mut row = 0usize;
+    for cell in left {
+        let matches = match cell {
+            Some(key) => index.get(&key),
+            None => None,
+        };
+        if let Some(rows) = matches {
+            output = append_matches(output, row, rows, max_rows)?;
+        } else if let JoinKind::Left = kind {
+            if output.len() == max_rows { return Err(JoinError::RowLimitExceeded); }
+            output.push(RowPair { left: row, right: None });
+        }
+        row += 1;
+    }
+    Ok(output)
+}
+
+/// Match non-null keys of the same type in left row order, then right row order.
+/// Return an error if the complete result would exceed max_rows.
+pub fn equijoin(left: &Values, right: &Values, kind: JoinKind, max_rows: usize)
+    -> Result<Vec<RowPair>, JoinError>
+    ensures value { result ≡ specs.equijoin left.now right.now kind max_rows }
+    ensures size { elim result [ Ok pairs ↦ length pairs ≤ max_rows | Err _ ↦ ⊤ ] }
+{
+    match (left, right) {
+        (Values::Int64(a), Values::Int64(b)) => join_rows(a, b, kind, max_rows),
+        (Values::Utf8(a), Values::Utf8(b)) => join_rows(a, b, kind, max_rows),
+        _ => Err(JoinError::TypeMismatch),
+    }
+}
