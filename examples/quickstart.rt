@@ -1,0 +1,7 @@
+use query::parse;
+
+fn main() {
+    let sql = "SELECT customer, SUM(cents) AS total FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer;";
+    let plan = parse(sql).unwrap();
+    println!("{}  {}  {}  {}  {}", plan.table, plan.key, plan.value, plan.alias, plan.minimum);
+}

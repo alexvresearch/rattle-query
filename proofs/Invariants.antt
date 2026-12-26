@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.query.crate.given {𝓁} as goal
+use Rattle.query.specs as specs
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub span : goal.span-given {0}
+span = record {
+  loop-byte = λ now. record {
+    size : now.count + length now.byte-iterator ≡ length now.bytes.now;
+    prefix : now.count + specs.span now.spaces now.byte-iterator ≡ specs.span now.spaces now.bytes.now;
+  };
+}
+
+abbrev pub decimal : goal.decimal-given {0}
+decimal = record {
+  loop-byte = λ now. record {
+    fits : now.number ≤ 9223372036854775807;
+    value : specs.digits now.number now.byte-iterator ≡ specs.digits 0 now.bytes.now;
+  };
+}

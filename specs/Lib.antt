@@ -1,0 +1,139 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.query.types use Expected, ParseError, Plan, Projection, Token
+from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
+from RattleIntegers.Integer use pos, ℤ
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub letter : ℕ → Bool
+letter b = eqb b 95 || (leb 65 b && leb b 90) || (leb 97 b && leb b 122)
+
+abbrev pub digit : ℕ → Bool
+digit b = leb 48 b && leb b 57
+
+abbrev pub accepts : Bool → ℕ → Bool
+accepts spaces b = cond spaces (eqb b 32 || eqb b 9 || eqb b 13 || eqb b 10) (letter b || digit b)
+
+abbrev pub span : Bool → List ℕ → ℕ
+span spaces [] = 0
+span spaces (b ∷ rest) = cond (accepts spaces b) (1 + span spaces rest) 0
+
+abbrev pub Text : Type 0
+Text = List ℕ
+
+abbrev pub skip : Text → ℕ → ℕ
+skip bytes start = cond (leb (length bytes) start) (length bytes) (start + span true (drop start bytes))
+
+abbrev pub width : Text → ℕ
+width bytes = cond (eqb (length bytes) 0) 0
+  (cond (leb 2 (length bytes) && eqb (get_or bytes 0 0) 62 && eqb (get_or bytes 1 0) 61) 2
+    (cond (eqb (span false bytes) 0) 1 (span false bytes)))
+
+abbrev pub spelling : Text → Text
+spelling part = cond (is_utf8 part) part []
+
+abbrev pub token : Text → ℕ → Token
+token bytes start =
+  let offset = skip bytes start in
+  let rest = drop offset bytes in
+  let n = width rest in
+  let part = take n rest in
+  record { offset = offset; end = offset + n; text = spelling part }
+
+abbrev pub same : Text → Text → Bool
+same = text_eq
+
+abbrev pub fault : ℕ → Expected → ParseError
+fault offset kind = record { offset = offset; expected = kind }
+
+abbrev pub expect : Text → ℕ → Text → Expected → Result ℕ ParseError
+expect bytes start wanted kind =
+  let word = token bytes start in
+  cond (same word.text wanted) (Ok word.end) (Err (fault word.offset kind))
+
+abbrev pub name : Text → ℕ → Expected → Result (Text × ℕ) ParseError
+name bytes start kind =
+  let word = token bytes start in
+  cond (eqb (length word.text) 0 || not (letter (get_or word.text 0 0)))
+    (Err (fault word.offset kind)) (Ok (word.text, word.end))
+
+abbrev pub digits : ℕ → Text → Option ℤ
+digits n [] = Some (pos n)
+digits n (b ∷ rest) =
+  let next = n * 10 + (b - 48) in
+  cond (digit b && leb next 9223372036854775807) (digits next rest) None
+
+abbrev pub decimal : Text → Option ℤ
+decimal text = cond (eqb (length text) 0) None (digits 0 text)
+
+abbrev pub minimum : Text → ℕ → Result (ℤ × ℕ) ParseError
+minimum bytes start =
+  let word = token bytes start in
+  elim (decimal word.text) [
+    Some number ↦ Ok (number, word.end)
+  | None ↦ Err (fault word.offset Expected.Minimum)
+  ]
+
+abbrev pub finish : Text → ℕ → Result (⊤) ParseError
+finish bytes start =
+  let at = skip bytes start in
+  let stop = cond (ltb at (length bytes) && eqb (get_or bytes at 0) 59) (skip bytes (at + 1)) at in
+  cond (eqb stop (length bytes)) (Ok tt) (Err (fault stop Expected.End))
+
+-- Each clause consumes tokens from a byte offset. The first error stops the parse.
+abbrev pub then_ok : {A B : Type 0} → Result A ParseError → (A → Result B ParseError) → Result B ParseError
+then_ok (Err error) _ = Err error
+then_ok (Ok item) next = next item
+
+abbrev pub aggregate : Text → ℕ → Result (Text × ℕ) ParseError
+aggregate sql start =
+  then_ok (expect sql start [ 83, 85, 77 ] Expected.Sum) (λ sum.
+  then_ok (expect sql sum [ 40 ] Expected.Open) (λ after_open.
+  then_ok (name sql after_open Expected.Value) (λ value.
+  then_ok (expect sql value.1 [ 41 ] Expected.Close) (λ close.
+    Ok (value.0, close)))))
+
+abbrev pub projection : Text → Result Projection ParseError
+projection sql =
+  then_ok (expect sql 0 [ 83, 69, 76, 69, 67, 84 ] Expected.Select) (λ select.
+  then_ok (name sql select Expected.Key) (λ key.
+  then_ok (expect sql key.1 [ 44 ] Expected.Comma) (λ comma.
+  then_ok (aggregate sql comma) (λ value.
+  then_ok (expect sql value.1 [ 65, 83 ] Expected.As) (λ at.
+  then_ok (name sql at Expected.Alias) (λ alias.
+    Ok (record { key = key.0; value = value.0; alias = alias.0; end = alias.1 })))))))
+
+abbrev pub source : Text → ℕ → Result (Text × ℕ) ParseError
+source sql start =
+  then_ok (expect sql start [ 70, 82, 79, 77 ] Expected.From) (λ at. name sql at Expected.Table)
+
+abbrev pub predicate : Text → ℕ → Text → Result (ℤ × ℕ) ParseError
+predicate sql start value =
+  then_ok (expect sql start [ 87, 72, 69, 82, 69 ] Expected.Where) (λ at.
+  then_ok (expect sql at value Expected.SameValue) (λ column.
+  then_ok (expect sql column [ 62, 61 ] Expected.AtLeast) (λ op.
+    minimum sql op)))
+
+abbrev pub by : Text → ℕ → Text → Expected → Text → Result ℕ ParseError
+by sql start clause kind key =
+  then_ok (expect sql start clause kind) (λ at.
+  then_ok (expect sql at [ 66, 89 ] Expected.By) (λ column.
+    expect sql column key Expected.SameKey))
+
+abbrev pub grouping : Text → ℕ → Text → Result (⊤) ParseError
+grouping sql start key =
+  then_ok (by sql start [ 71, 82, 79, 85, 80 ] Expected.Group key) (λ grouped.
+  then_ok (by sql grouped [ 79, 82, 68, 69, 82 ] Expected.Order key) (λ ordered.
+    finish sql ordered))
+
+abbrev pub query : Text → Result Plan ParseError
+query sql =
+  then_ok (projection sql) (λ selected.
+  then_ok (source sql selected.end) (λ table.
+  then_ok (predicate sql table.1 selected.value) (λ cutoff.
+  then_ok (grouping sql cutoff.1 selected.key) (λ _.
+    Ok (record { table = table.0; key = selected.key; value = selected.value; alias = selected.alias; minimum = cutoff.0 })))))

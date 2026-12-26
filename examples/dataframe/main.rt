@@ -1,0 +1,34 @@
+//! Execute a parsed query on a table of invoices with a known schema.
+use dataframe::{Agg, Column, GroupReport, RecordBatch, ReportError, col};
+use dataframe::expr::lit_i64;
+use query::{Plan, parse};
+
+fn totals(plan: &Plan, invoices: &RecordBatch) -> Result<RecordBatch, ReportError> {
+    assert_eq!(plan.table.as_str(), "invoices");
+    let keep = col(plan.value.as_str()).ge(lit_i64(plan.minimum));
+    let selected = invoices.filter_expr(&keep).unwrap();
+    let key = plan.key.as_str();
+    let sum = Agg::sum(plan.value.as_str(), plan.alias.as_str());
+    let mut report = GroupReport::new(&[key], &[sum])?;
+    report.update(&selected)?;
+    Ok(report.finish()?.sort_by(key).unwrap())
+}
+
+fn main() {
+    let invoices = RecordBatch::new(vec![
+        ("customer".to_string(), Column::Utf8(vec![
+            Some("Ben".to_string()), Some("Ada".to_string()),
+            Some("Ada".to_string()), Some("Ben".to_string()), Some("Eli".to_string()),
+        ])),
+        ("cents".to_string(), Column::Int64(vec![Some(900), Some(500), Some(250), Some(100), None])),
+    ]).unwrap();
+    let sql = "SELECT customer, SUM(cents) AS total FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer;";
+    let plan = parse(sql).unwrap();
+    let ordered = totals(&plan, &invoices).unwrap();
+    let customers = ordered.utf8(&plan.key).unwrap();
+    let amounts = ordered.int64(&plan.alias).unwrap();
+    assert_eq!(amounts, &[Some(750), Some(900)]);
+    for i in 0..ordered.len() {
+        println!("{}  {}", customers[i].as_deref().unwrap(), amounts[i].unwrap());
+    }
+}

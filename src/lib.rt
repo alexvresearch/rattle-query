@@ -1,0 +1,245 @@
+//! A parser for a single grouped SUM query.
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Prim.Native.Nat use ◌≤◌ };
+ghost { from native.List use length };
+ghost { from std.Path use ◌≡◌ };
+ghost { from std.Bool use true };
+
+#[derive(Debug, PartialEq, Drop)]
+pub struct Plan {
+    pub table: String,
+    pub key: String,
+    pub value: String,
+    pub alias: String,
+    pub minimum: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum Expected {
+    Select, Key, Comma, Sum, Open, Value, Close, As, Alias,
+    From, Table, Where, SameValue, AtLeast, Minimum, Group, By, SameKey, Order, End,
+}
+
+/// The start of the unexpected token, counted in bytes from zero.
+#[derive(Debug, PartialEq, Drop)]
+pub struct ParseError {
+    pub offset: usize,
+    pub expected: Expected,
+}
+
+fn letter(byte: u8) -> bool
+    ensures { result ≡ specs.letter byte }
+{
+    byte == b'_' || (byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z')
+}
+
+fn digit(byte: u8) -> bool
+    ensures value { result ≡ specs.digit byte }
+    ensures range { result ≡ true → (48 ≤ byte) × (byte ≤ 57) }
+{
+    byte >= b'0' && byte <= b'9'
+}
+
+fn accepts(byte: u8, spaces: bool) -> bool
+    ensures { result ≡ specs.accepts spaces byte }
+{
+    if spaces {
+        return byte == b' ' || byte == b'\t' || byte == b'\r' || byte == b'\n';
+    }
+    letter(byte) || digit(byte)
+}
+
+/// Length of the initial run of whitespace or identifier characters.
+fn span(bytes: &[u8], spaces: bool) -> usize
+    ensures value { result ≡ specs.span spaces bytes.now }
+    ensures fits { result ≤ length bytes.now }
+{
+    let mut count = 0usize;
+    for byte in bytes {
+        if !accepts(*byte, spaces) { return count; }
+        count += 1;
+    }
+    count
+}
+
+#[derive(Drop)]
+struct Token {
+    offset: usize,
+    end: usize,
+    text: String,
+}
+
+fn skip(bytes: &[u8], start: usize) -> usize
+    ensures value { result ≡ specs.skip bytes.now start }
+    ensures fits { result ≤ length bytes.now }
+{
+    if start >= bytes.len() { return bytes.len(); }
+    start + span(&bytes[start..], true)
+}
+
+/// A maximal word, a single punctuation mark, or the two-byte operator >=.
+fn width(bytes: &[u8]) -> usize
+    ensures value { result ≡ specs.width bytes.now }
+    ensures fits { result ≤ length bytes.now }
+{
+    if bytes.is_empty() { return 0; }
+    if bytes.len() >= 2 && bytes[0] == b'>' && bytes[1] == b'=' { return 2; }
+    let n = span(bytes, false);
+    if n == 0 { 1 } else { n }
+}
+
+fn spelling(bytes: &[u8]) -> String
+    ensures { result ≡ specs.spelling bytes.now }
+{
+    match std::str::from_utf8(bytes) {
+        Ok(text) => String::from(text),
+        Err(_) => String::new(),
+    }
+}
+
+fn token(bytes: &[u8], start: usize) -> Token
+    ensures { result ≡ specs.token bytes.now start }
+{
+    let offset = skip(bytes, start);
+    let rest = &bytes[offset..];
+    let size = width(rest);
+    let text = spelling(&rest[..size]);
+    Token { offset, end: offset + size, text }
+}
+
+fn same(left: &str, right: &str) -> bool
+    ensures { result ≡ specs.same left.now right.now }
+{
+    PartialEq::eq(&left, &right)
+}
+
+fn expect(bytes: &[u8], start: usize, wanted: &str, expected: Expected) -> Result<usize, ParseError>
+    ensures { result ≡ specs.expect bytes.now start wanted.now expected }
+{
+    let word = token(bytes, start);
+    if same(word.text.as_str(), wanted) { return Ok(word.end); }
+    Err(ParseError { offset: word.offset, expected })
+}
+
+fn name(bytes: &[u8], start: usize, expected: Expected) -> Result<(String, usize), ParseError>
+    ensures { result ≡ specs.name bytes.now start expected }
+{
+    let word = token(bytes, start);
+    if word.text.is_empty() || !letter(word.text.as_bytes()[0]) {
+        return Err(ParseError { offset: word.offset, expected });
+    }
+    Ok((word.text, word.end))
+}
+
+/// Accumulate in a wider type so the next digit cannot overflow before the check.
+fn decimal(bytes: &[u8]) -> Option<i64>
+    ensures { result ≡ specs.decimal bytes.now }
+{
+    if bytes.is_empty() { return None; }
+    let mut number = 0u128;
+    for byte in bytes {
+        if !digit(*byte) { return None; }
+        number = number * 10 + (*byte - b'0') as u128;
+        if number > 9223372036854775807 { return None; }
+    }
+    Some(number as i64)
+}
+
+fn minimum(bytes: &[u8], start: usize) -> Result<(i64, usize), ParseError>
+    ensures { result ≡ specs.minimum bytes.now start }
+{
+    let word = token(bytes, start);
+    match decimal(word.text.as_bytes()) {
+        Some(number) => Ok((number, word.end)),
+        None => Err(ParseError { offset: word.offset, expected: Expected::Minimum }),
+    }
+}
+
+fn finish(bytes: &[u8], start: usize) -> Result<(), ParseError>
+    ensures { result ≡ specs.finish bytes.now start }
+{
+    let mut offset = skip(bytes, start);
+    if offset < bytes.len() && bytes[offset] == b';' {
+        offset = skip(bytes, offset + 1);
+    }
+    if offset != bytes.len() { return Err(ParseError { offset, expected: Expected::End }); }
+    Ok(())
+}
+
+/// SELECT key, SUM(value) AS alias
+#[derive(Drop)]
+struct Projection {
+    key: String,
+    value: String,
+    alias: String,
+    end: usize,
+}
+
+fn aggregate(bytes: &[u8], start: usize) -> Result<(String, usize), ParseError>
+    ensures { result ≡ specs.aggregate bytes.now start }
+{
+    let sum = expect(bytes, start, "SUM", Expected::Sum)?;
+    let open = expect(bytes, sum, "(", Expected::Open)?;
+    let (value, at) = name(bytes, open, Expected::Value)?;
+    let close = expect(bytes, at, ")", Expected::Close)?;
+    Ok((value, close))
+}
+
+fn projection(bytes: &[u8]) -> Result<Projection, ParseError>
+    ensures { result ≡ specs.projection bytes.now }
+{
+    let select = expect(bytes, 0, "SELECT", Expected::Select)?;
+    let (key, at) = name(bytes, select, Expected::Key)?;
+    let comma = expect(bytes, at, ",", Expected::Comma)?;
+    let (value, after) = aggregate(bytes, comma)?;
+    let next = expect(bytes, after, "AS", Expected::As)?;
+    let (alias, end) = name(bytes, next, Expected::Alias)?;
+    Ok(Projection { key, value, alias, end })
+}
+
+fn source(bytes: &[u8], start: usize) -> Result<(String, usize), ParseError>
+    ensures { result ≡ specs.source bytes.now start }
+{
+    let at = expect(bytes, start, "FROM", Expected::From)?;
+    name(bytes, at, Expected::Table)
+}
+
+fn predicate(bytes: &[u8], start: usize, value: &str) -> Result<(i64, usize), ParseError>
+    ensures { result ≡ specs.predicate bytes.now start value.now }
+{
+    let at = expect(bytes, start, "WHERE", Expected::Where)?;
+    let column = expect(bytes, at, value, Expected::SameValue)?;
+    let comparison = expect(bytes, column, ">=", Expected::AtLeast)?;
+    minimum(bytes, comparison)
+}
+
+fn by(bytes: &[u8], start: usize, clause: &str, kind: Expected, key: &str) -> Result<usize, ParseError>
+    ensures { result ≡ specs.by bytes.now start clause.now kind key.now }
+{
+    let at = expect(bytes, start, clause, kind)?;
+    let column = expect(bytes, at, "BY", Expected::By)?;
+    expect(bytes, column, key, Expected::SameKey)
+}
+
+fn grouping(bytes: &[u8], start: usize, key: &str) -> Result<(), ParseError>
+    ensures { result ≡ specs.grouping bytes.now start key.now }
+{
+    let grouped = by(bytes, start, "GROUP", Expected::Group, key)?;
+    let ordered = by(bytes, grouped, "ORDER", Expected::Order, key)?;
+    finish(bytes, ordered)
+}
+
+/// Parse one grouped sum. The filter must use the summed column, and both
+/// GROUP BY and ORDER BY must use the projected key.
+pub fn parse(input: &str) -> Result<Plan, ParseError>
+    ensures { result ≡ specs.query input.now }
+{
+    let bytes = input.as_bytes();
+    let selected = projection(bytes)?;
+    let (table, at) = source(bytes, selected.end)?;
+    let (minimum, next) = predicate(bytes, at, selected.value.as_str())?;
+    grouping(bytes, next, selected.key.as_str())?;
+    Ok(Plan { table, key: selected.key, value: selected.value, alias: selected.alias, minimum })
+}
