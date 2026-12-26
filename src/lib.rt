@@ -108,7 +108,9 @@ pub struct Statement {
 }
 
 impl Statement {
-    pub fn parse(sql: &str) -> Result<Statement, Error> {
+    pub fn parse(sql: &str) -> Result<Statement, Error>
+        ensures { result ≡ specs.parse_text sql.now }
+    {
         let tokens = lexer::lex(sql.as_bytes())?;
         let queries = parser::statement(&tokens)?;
         Ok(Statement { sql: String::from(sql), queries })
@@ -116,19 +118,25 @@ impl Statement {
 
     /// Run the query. The values replace each `?` in order.
     /// A join fails if it has to look at more than `max_pairs` pairs of rows.
-    pub fn run(&self, tables: &[Table], values: &[Cell], max_pairs: usize) -> Result<Table, Error> {
+    pub fn run(&self, tables: &[Table], values: &[Cell], max_pairs: usize) -> Result<Table, Error>
+        ensures { result ≡ specs.run_statement self.now tables.now values.now max_pairs }
+    {
         runner::run(self.sql.as_bytes(), &self.queries, tables, values, max_pairs)
     }
 }
 
 /// Parse and run one query. A join may look at 100 million pairs of rows.
-pub fn query(sql: &str, tables: &[Table], values: &[Cell]) -> Result<Table, Error> {
+pub fn query(sql: &str, tables: &[Table], values: &[Cell]) -> Result<Table, Error>
+    ensures { result ≡ specs.run_text sql.now tables.now values.now }
+{
     let statement = Statement::parse(sql)?;
     statement.run(tables, values, 100_000_000)
 }
 
 impl Column {
-    pub fn ints(name: &str, values: Vec<Option<i64>>) -> Column {
+    pub fn ints(name: &str, values: Vec<Option<i64>>) -> Column
+        ensures { result ≡ specs.int_column name.now values }
+    {
         let mut cells = Vec::with_capacity(values.len());
         for value in values {
             cells.push(match value { Some(it) => Cell::Int(it), None => Cell::Null });
@@ -136,7 +144,9 @@ impl Column {
         Column { name: String::from(name), kind: Kind::Int, cells }
     }
 
-    pub fn floats(name: &str, values: Vec<Option<f64>>) -> Column {
+    pub fn floats(name: &str, values: Vec<Option<f64>>) -> Column
+        ensures { result ≡ specs.float_column name.now values }
+    {
         let mut cells = Vec::with_capacity(values.len());
         for value in values {
             cells.push(match value { Some(it) => Cell::Float(it), None => Cell::Null });
@@ -144,7 +154,9 @@ impl Column {
         Column { name: String::from(name), kind: Kind::Float, cells }
     }
 
-    pub fn texts(name: &str, values: Vec<Option<String>>) -> Column {
+    pub fn texts(name: &str, values: Vec<Option<String>>) -> Column
+        ensures { result ≡ specs.text_column name.now values }
+    {
         let mut cells = Vec::with_capacity(values.len());
         for value in values {
             cells.push(match value { Some(it) => Cell::Text(it), None => Cell::Null });
@@ -152,7 +164,9 @@ impl Column {
         Column { name: String::from(name), kind: Kind::Text, cells }
     }
 
-    pub fn bools(name: &str, values: Vec<Option<bool>>) -> Column {
+    pub fn bools(name: &str, values: Vec<Option<bool>>) -> Column
+        ensures { result ≡ specs.bool_column name.now values }
+    {
         let mut cells = Vec::with_capacity(values.len());
         for value in values {
             cells.push(match value { Some(it) => Cell::Bool(it), None => Cell::Null });
@@ -162,7 +176,9 @@ impl Column {
 }
 
 impl Table {
-    pub fn new(name: &str, columns: Vec<Column>) -> Table {
+    pub fn new(name: &str, columns: Vec<Column>) -> Table
+        ensures { result ≡ specs.new_table name.now columns }
+    {
         Table { name: String::from(name), columns }
     }
 
@@ -177,7 +193,9 @@ impl Table {
     }
 
     /// The first column with this name, in any ASCII case.
-    pub fn column(&self, name: &str) -> Option<&Column> {
+    pub fn column(&self, name: &str) -> Option<&Column>
+        ensures { specs.seen result ≡ specs.column_named self.now.columns name.now }
+    {
         for column in &self.columns {
             if lexer::same_name(column.name.as_str(), name) { return Some(column); }
         }

@@ -1,10 +1,12 @@
 //! Tokens to queries. Every function takes the draft so far and gives it back with more in it.
 
-use crate::lexer::{Key, Lexeme, Mark, Token, go, raised, same, same_name, spelling};
+use crate::lexer::{Key, Lexeme, Mark, Token, go, pick, raised, same, same_name, spelling};
 use crate::syntax::{
     Binary, Body, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Select, SetOp, Source, Step, Summary, Total, Unary,
 };
 use crate::{Cell, Error, Kind, Problem, Wanted};
+
+ghost { from std.Path use ◌≡◌ };
 
 /// How deeply expressions and subqueries may nest.
 const DEPTH: usize = 100;
@@ -25,73 +27,184 @@ struct Draft {
 
 // ---- Tokens
 
-fn token(tokens: &[Lexeme], at: usize) -> &Token {
-    if at < tokens.len() { &tokens[at].token } else { &Token::End }
+fn token(tokens: &[Lexeme], at: usize) -> &Token
+    ensures { result.now ≡ specs.token_at tokens.now at }
+{
+    match pick(tokens, at) { Some(it) => &it.token, None => &Token::End }
 }
 
-fn offset(tokens: &[Lexeme], at: usize) -> usize {
-    if at < tokens.len() { tokens[at].at } else { 0 }
+fn offset(tokens: &[Lexeme], at: usize) -> usize
+    ensures { result ≡ specs.offset_at tokens.now at }
+{
+    match pick(tokens, at) { Some(it) => it.at, None => 0 }
 }
 
 /// Where the token before this place ends.
-fn end_before(tokens: &[Lexeme], at: usize) -> usize {
-    if at > 0 && at <= tokens.len() { tokens[at - 1].end } else { 0 }
+fn end_before(tokens: &[Lexeme], at: usize) -> usize
+    ensures { result ≡ specs.end_before tokens.now at }
+{
+    if at == 0 { return 0; }
+    match pick(tokens, at - 1) { Some(it) => it.end, None => 0 }
 }
 
-fn key(tokens: &[Lexeme], at: usize) -> Key {
+fn key(tokens: &[Lexeme], at: usize) -> Key
+    ensures { result ≡ specs.key_of tokens.now at }
+{
     match token(tokens, at) {
         Token::Word(key, _) => *key,
         _ => Key::Plain,
     }
 }
 
-fn mark(tokens: &[Lexeme], at: usize) -> Option<Mark> {
+fn mark(tokens: &[Lexeme], at: usize) -> Option<Mark>
+    ensures { result ≡ specs.mark_of tokens.now at }
+{
     match token(tokens, at) {
         Token::Mark(mark) => Some(*mark),
         _ => None,
     }
 }
 
-fn is_key(tokens: &[Lexeme], at: usize, wanted: Key) -> bool {
-    key(tokens, at) == wanted
+fn key_number(it: Key) -> usize
+    ensures { result ≡ specs.key_number it }
+{
+    match it {
+        Key::Plain => 0,
+        Key::Select => 1,
+        Key::Distinct => 2,
+        Key::All => 3,
+        Key::From => 4,
+        Key::As => 5,
+        Key::Where => 6,
+        Key::Group => 7,
+        Key::By => 8,
+        Key::Having => 9,
+        Key::Order => 10,
+        Key::Asc => 11,
+        Key::Desc => 12,
+        Key::Nulls => 13,
+        Key::First => 14,
+        Key::Last => 15,
+        Key::Limit => 16,
+        Key::Offset => 17,
+        Key::Join => 18,
+        Key::Inner => 19,
+        Key::Left => 20,
+        Key::Right => 21,
+        Key::Full => 22,
+        Key::Outer => 23,
+        Key::Cross => 24,
+        Key::On => 25,
+        Key::Using => 26,
+        Key::Union => 27,
+        Key::Intersect => 28,
+        Key::Except => 29,
+        Key::With => 30,
+        Key::Case => 31,
+        Key::When => 32,
+        Key::Then => 33,
+        Key::Else => 34,
+        Key::End => 35,
+        Key::And => 36,
+        Key::Or => 37,
+        Key::Not => 38,
+        Key::In => 39,
+        Key::Is => 40,
+        Key::Null => 41,
+        Key::True => 42,
+        Key::False => 43,
+        Key::Between => 44,
+        Key::Like => 45,
+        Key::ILike => 46,
+        Key::Cast => 47,
+        Key::Exists => 48,
+        Key::Filter => 49,
+    }
 }
 
-fn is_mark(tokens: &[Lexeme], at: usize, wanted: Mark) -> bool {
+fn mark_number(it: Mark) -> usize
+    ensures { result ≡ specs.mark_number it }
+{
+    match it {
+        Mark::Open => 0,
+        Mark::Close => 1,
+        Mark::Comma => 2,
+        Mark::Dot => 3,
+        Mark::Semicolon => 4,
+        Mark::Parameter => 5,
+        Mark::Star => 6,
+        Mark::Plus => 7,
+        Mark::Minus => 8,
+        Mark::Slash => 9,
+        Mark::Percent => 10,
+        Mark::Pipes => 11,
+        Mark::Equal => 12,
+        Mark::NotEqual => 13,
+        Mark::Less => 14,
+        Mark::LessEqual => 15,
+        Mark::Greater => 16,
+        Mark::GreaterEqual => 17,
+    }
+}
+
+fn is_key(tokens: &[Lexeme], at: usize, wanted: Key) -> bool
+    ensures { result ≡ specs.is_key tokens.now at wanted }
+{
+    key_number(key(tokens, at)) == key_number(wanted)
+}
+
+fn is_mark(tokens: &[Lexeme], at: usize, wanted: Mark) -> bool
+    ensures { result ≡ specs.is_mark tokens.now at wanted }
+{
     match mark(tokens, at) {
-        Some(found) => found == wanted,
+        Some(found) => mark_number(found) == mark_number(wanted),
         None => false,
     }
 }
 
-fn is_query(tokens: &[Lexeme], at: usize) -> bool {
+fn is_query(tokens: &[Lexeme], at: usize) -> bool
+    ensures { result ≡ specs.starts_query tokens.now at }
+{
     is_key(tokens, at, Key::Select) || is_key(tokens, at, Key::With)
 }
 
-fn fail(tokens: &[Lexeme], at: usize, problem: Problem) -> Error {
+fn fail(tokens: &[Lexeme], at: usize, problem: Problem) -> Error
+    ensures { result ≡ specs.mistake tokens.now at problem }
+{
     Error { at: offset(tokens, at), problem }
 }
 
-fn next(tokens: &[Lexeme], at: usize) -> usize {
+fn next(tokens: &[Lexeme], at: usize) -> usize
+    ensures { result ≡ specs.next_at tokens.now at }
+{
     go(tokens.len(), at, 1)
 }
 
-fn want_key(tokens: &[Lexeme], at: usize, wanted: Key, name: Wanted) -> Result<usize, Error> {
+fn want_key(tokens: &[Lexeme], at: usize, wanted: Key, name: Wanted) -> Result<usize, Error>
+    ensures { result ≡ specs.want_key tokens.now at wanted name }
+{
     if is_key(tokens, at, wanted) { return Ok(next(tokens, at)); }
     Err(fail(tokens, at, Problem::Expected(name)))
 }
 
-fn want_mark(tokens: &[Lexeme], at: usize, wanted: Mark, name: Wanted) -> Result<usize, Error> {
+fn want_mark(tokens: &[Lexeme], at: usize, wanted: Mark, name: Wanted) -> Result<usize, Error>
+    ensures { result ≡ specs.want_mark tokens.now at wanted name }
+{
     if is_mark(tokens, at, wanted) { return Ok(next(tokens, at)); }
     Err(fail(tokens, at, Problem::Expected(name)))
 }
 
 /// Skip a word that may be left out.
-fn skip_key(tokens: &[Lexeme], at: usize, wanted: Key) -> usize {
+fn skip_key(tokens: &[Lexeme], at: usize, wanted: Key) -> usize
+    ensures { result ≡ specs.skip_key tokens.now at wanted }
+{
     if is_key(tokens, at, wanted) { next(tokens, at) } else { at }
 }
 
 /// Words that only mean something in a few places, so they may also name things.
-fn is_free(key: Key) -> bool {
+fn is_free(key: Key) -> bool
+    ensures { result ≡ specs.is_free key }
+{
     match key {
         Key::Plain => true,
         Key::First => true,
@@ -103,7 +216,9 @@ fn is_free(key: Key) -> bool {
 }
 
 /// The name at this place.
-fn name_at(tokens: &[Lexeme], at: usize) -> Option<String> {
+fn name_at(tokens: &[Lexeme], at: usize) -> Option<String>
+    ensures { result ≡ specs.free_name tokens.now at }
+{
     match token(tokens, at) {
         Token::Word(key, text) => if is_free(*key) { Some(text.clone()) } else { None },
         Token::Quoted(text) => Some(text.clone()),
@@ -111,7 +226,9 @@ fn name_at(tokens: &[Lexeme], at: usize) -> Option<String> {
     }
 }
 
-fn want_name(tokens: &[Lexeme], at: usize) -> Result<String, Error> {
+fn want_name(tokens: &[Lexeme], at: usize) -> Result<String, Error>
+    ensures { result ≡ specs.want_name tokens.now at }
+{
     match name_at(tokens, at) {
         Some(name) => Ok(name),
         None => Err(fail(tokens, at, Problem::Expected(Wanted::Name))),
@@ -120,29 +237,39 @@ fn want_name(tokens: &[Lexeme], at: usize) -> Result<String, Error> {
 
 // ---- The draft
 
-fn moved(draft: Draft, at: usize) -> Draft {
+fn moved(draft: Draft, at: usize) -> Draft
+    ensures { result ≡ specs.moved draft at }
+{
     let Draft { at: _, steps, summaries, queries, names, parameters } = draft;
     Draft { at, steps, summaries, queries, names, parameters }
 }
 
-fn push(draft: Draft, op: Op, at: usize) -> Draft {
+fn push(draft: Draft, op: Op, at: usize) -> Draft
+    ensures { result ≡ specs.pushed draft op at }
+{
     let mut draft = draft;
     draft.steps.push(Step { op, at });
     draft
 }
 
 /// Add a step for the current token and go past it.
-fn take(tokens: &[Lexeme], draft: Draft, op: Op) -> Draft {
+fn take(tokens: &[Lexeme], draft: Draft, op: Op) -> Draft
+    ensures { result ≡ specs.taken tokens.now draft op }
+{
     let at = draft.at;
     moved(push(draft, op, offset(tokens, at)), next(tokens, at))
 }
 
-fn with_steps(draft: Draft, steps: Vec<Step>) -> (Draft, Vec<Step>) {
+fn with_steps(draft: Draft, steps: Vec<Step>) -> (Draft, Vec<Step>)
+    ensures { result ≡ specs.with_steps draft steps }
+{
     let Draft { at, steps: old, summaries, queries, names, parameters } = draft;
     (Draft { at, steps, summaries, queries, names, parameters }, old)
 }
 
-fn with_summaries(draft: Draft, summaries: Vec<Summary>) -> (Draft, Vec<Summary>) {
+fn with_summaries(draft: Draft, summaries: Vec<Summary>) -> (Draft, Vec<Summary>)
+    ensures { result ≡ specs.with_summaries draft summaries }
+{
     let Draft { at, steps, summaries: old, queries, names, parameters } = draft;
     (Draft { at, steps, summaries, queries, names, parameters }, old)
 }
@@ -160,7 +287,9 @@ enum Infix {
     Like(Binary, bool),
 }
 
-fn sign(mark: Mark) -> Infix {
+fn sign(mark: Mark) -> Infix
+    ensures { result ≡ specs.sign_of mark }
+{
     match mark {
         Mark::Plus => Infix::Binary(Binary::Add),
         Mark::Minus => Infix::Binary(Binary::Subtract),
@@ -179,7 +308,9 @@ fn sign(mark: Mark) -> Infix {
 }
 
 /// An operator that NOT may precede.
-fn test(key: Key, negated: bool) -> Infix {
+fn test(key: Key, negated: bool) -> Infix
+    ensures { result ≡ specs.test_of key negated }
+{
     match key {
         Key::In => Infix::In(negated),
         Key::Between => Infix::Between(negated),
@@ -189,7 +320,9 @@ fn test(key: Key, negated: bool) -> Infix {
     }
 }
 
-fn infix(tokens: &[Lexeme], at: usize) -> Infix {
+fn infix(tokens: &[Lexeme], at: usize) -> Infix
+    ensures { result ≡ specs.infix_at tokens.now at }
+{
     match token(tokens, at) {
         Token::Mark(mark) => sign(*mark),
         Token::Word(key, _) => match *key {
@@ -204,8 +337,10 @@ fn infix(tokens: &[Lexeme], at: usize) -> Infix {
 }
 
 /// A higher power binds tighter. Zero is no operator.
-fn power(infix: Infix) -> u8 {
-    match infix {
+fn power(found: Infix) -> u8
+    ensures { result ≡ specs.power_of found }
+{
+    match found {
         Infix::None => 0,
         Infix::Binary(op) => match op {
             Binary::Or => 1,
@@ -230,74 +365,122 @@ fn power(infix: Infix) -> u8 {
     }
 }
 
-fn negated(draft: Draft, not: bool, at: usize) -> Draft {
+fn negated(draft: Draft, not: bool, at: usize) -> Draft
+    ensures { result ≡ specs.negated draft not at }
+{
     if not { push(draft, Op::Unary(Unary::Not), at) } else { draft }
 }
 
 /// Append an expression's steps, reading only operators above the level.
-fn expression(tokens: &[Lexeme], depth: usize, level: u8, from: Draft) -> Result<Draft, Error> {
+fn expression(tokens: &[Lexeme], depth: usize, level: u8, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ (specs.readers tokens.now depth).0 level from }
+{
     if depth == 0 { return Err(fail(tokens, from.at, Problem::TooDeep)); }
-    let mut left = prefix(tokens, depth - 1, from)?;
+    operators(tokens, depth - 1, level, from)
+}
+
+/// An expression whose parts may nest this deeply.
+fn operators(tokens: &[Lexeme], depth: usize, level: u8, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_operators tokens.now (specs.readers tokens.now depth) level from }
+{
+    let mut left = prefix(tokens, depth, from)?;
     for _token in tokens {
         let found = infix(tokens, left.at);
         if power(found) <= level { return Ok(left); }
-        left = follow(tokens, depth - 1, found, left)?;
+        left = follow(tokens, depth, found, left)?;
     }
     Ok(left)
 }
 
 /// The rest of an operator whose left side is done.
-fn follow(tokens: &[Lexeme], depth: usize, found: Infix, from: Draft) -> Result<Draft, Error> {
+fn follow(tokens: &[Lexeme], depth: usize, found: Infix, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_follow tokens.now (specs.readers tokens.now depth) found from }
+{
     let place = from.at;
     let at = offset(tokens, place);
     let one = next(tokens, place);
     match found {
         Infix::None => Ok(from),
-        Infix::Binary(op) => {
-            let right = expression(tokens, depth, power(found), moved(from, one))?;
-            Ok(push(right, Op::Binary(op), at))
-        }
+        Infix::Binary(op) => compared(tokens, depth, op, power(found), false, at, moved(from, one)),
         Infix::Is => is_test(tokens, depth, at, moved(from, one)),
         Infix::In(not) => {
-            let start = if not { next(tokens, one) } else { one };
+            let start = past_not(tokens, one, not);
             let inside = among(tokens, depth, at, moved(from, start))?;
             Ok(negated(inside, not, at))
         }
         Infix::Between(not) => {
-            let start = if not { next(tokens, one) } else { one };
-            let low = expression(tokens, depth, 4, moved(from, start))?;
-            let middle = want_key(tokens, low.at, Key::And, Wanted::And)?;
-            let high = expression(tokens, depth, 4, moved(low, middle))?;
-            Ok(negated(push(high, Op::Between, at), not, at))
+            let start = past_not(tokens, one, not);
+            let inside = limits(tokens, depth, at, moved(from, start))?;
+            Ok(negated(inside, not, at))
         }
         Infix::Like(op, not) => {
-            let start = if not { next(tokens, one) } else { one };
-            let right = expression(tokens, depth, 4, moved(from, start))?;
-            Ok(negated(push(right, Op::Binary(op), at), not, at))
+            let start = past_not(tokens, one, not);
+            compared(tokens, depth, op, 4, not, at, moved(from, start))
         }
     }
 }
 
+fn past_not(tokens: &[Lexeme], at: usize, not: bool) -> usize
+    ensures { result ≡ specs.past_not tokens.now at not }
+{
+    if not { next(tokens, at) } else { at }
+}
+
+/// The right side of an operator between two values.
+fn compared(tokens: &[Lexeme], depth: usize, op: Binary, level: u8, not: bool, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_compared (specs.readers tokens.now depth) op level not at from }
+{
+    let right = expression(tokens, depth, level, from)?;
+    Ok(negated(push(right, Op::Binary(op), at), not, at))
+}
+
+/// After BETWEEN: low AND high.
+fn limits(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_limits tokens.now (specs.readers tokens.now depth) at from }
+{
+    let low = expression(tokens, depth, 4, from)?;
+    let middle = want_key(tokens, low.at, Key::And, Wanted::And)?;
+    let high = expression(tokens, depth, 4, moved(low, middle))?;
+    Ok(push(high, Op::Between, at))
+}
+
 /// After IS: an optional NOT, then DISTINCT FROM or nothing, then a value.
-fn is_test(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error> {
+fn is_test(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_is tokens.now (specs.readers tokens.now depth) at from }
+{
     let not = is_key(tokens, from.at, Key::Not);
     let start = skip_key(tokens, from.at, Key::Not);
     if is_key(tokens, start, Key::Distinct) {
         let value = want_key(tokens, next(tokens, start), Key::From, Wanted::From)?;
-        let right = expression(tokens, depth, 4, moved(from, value))?;
-        return Ok(negated(push(right, Op::Binary(Binary::Same), at), !not, at));
+        return same_test(tokens, depth, at, !not, moved(from, value));
     }
-    let right = expression(tokens, depth, 4, moved(from, start))?;
+    same_test(tokens, depth, at, not, moved(from, start))
+}
+
+fn same_test(tokens: &[Lexeme], depth: usize, at: usize, not: bool, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_same (specs.readers tokens.now depth) not at from }
+{
+    let right = expression(tokens, depth, 4, from)?;
     Ok(negated(push(right, Op::Binary(Binary::Same), at), not, at))
 }
 
+/// A query after its opening parenthesis, up to and with the closing one.
+fn nested(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
+    ensures { result ≡ specs.parse_nested tokens.now (specs.readers tokens.now depth) from }
+{
+    let (inside, index) = query(tokens, depth, from)?;
+    let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
+    Ok((moved(inside, end), index))
+}
+
 /// After IN: a list or a query in parentheses.
-fn among(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error> {
+fn among(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_among tokens.now (specs.readers tokens.now depth) at from }
+{
     let start = want_mark(tokens, from.at, Mark::Open, Wanted::Open)?;
     if is_query(tokens, start) {
-        let (inside, index) = query(tokens, depth, moved(from, start))?;
-        let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
-        return Ok(moved(push(inside, Op::Within(index), at), end));
+        let (inside, index) = nested(tokens, depth, moved(from, start))?;
+        return Ok(push(inside, Op::Within(index), at));
     }
     let (inside, count) = list(tokens, depth, moved(from, start))?;
     let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
@@ -305,20 +488,24 @@ fn among(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draf
 }
 
 /// One or more expressions with commas between them, and how many.
-fn list(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error> {
+fn list(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
+    ensures { result ≡ specs.parse_list tokens.now (specs.readers tokens.now depth) from }
+{
     let mut draft = expression(tokens, depth, 0, from)?;
     let mut count = 1usize;
     for _token in tokens {
         if !is_mark(tokens, draft.at, Mark::Comma) { return Ok((draft, count)); }
         let start = next(tokens, draft.at);
         draft = expression(tokens, depth, 0, moved(draft, start))?;
-        count = go(usize::MAX, count, 1);
+        count = next(tokens, count);
     }
     Ok((draft, count))
 }
 
 /// An expression without an operator before it, or with NOT or a sign.
-fn prefix(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error> {
+fn prefix(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_prefix tokens.now (specs.readers tokens.now depth) from }
+{
     let place = from.at;
     match token(tokens, place) {
         Token::Int(value) => Ok(take(tokens, from, Op::Literal(Cell::Int(*value)))),
@@ -331,7 +518,9 @@ fn prefix(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error> 
     }
 }
 
-fn signed(tokens: &[Lexeme], depth: usize, mark: Mark, from: Draft) -> Result<Draft, Error> {
+fn signed(tokens: &[Lexeme], depth: usize, mark: Mark, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_signed tokens.now (specs.readers tokens.now depth) mark from }
+{
     let place = from.at;
     let at = offset(tokens, place);
     let one = next(tokens, place);
@@ -340,7 +529,7 @@ fn signed(tokens: &[Lexeme], depth: usize, mark: Mark, from: Draft) -> Result<Dr
             let index = from.parameters;
             let draft = take(tokens, from, Op::Parameter(index));
             let Draft { at, steps, summaries, queries, names, parameters: _ } = draft;
-            Ok(Draft { at, steps, summaries, queries, names, parameters: go(usize::MAX, index, 1) })
+            Ok(Draft { at, steps, summaries, queries, names, parameters: next(tokens, index) })
         }
         Mark::Plus => expression(tokens, depth, 8, moved(from, one)),
         Mark::Minus => {
@@ -349,9 +538,8 @@ fn signed(tokens: &[Lexeme], depth: usize, mark: Mark, from: Draft) -> Result<Dr
         }
         Mark::Open => {
             if is_query(tokens, one) {
-                let (inside, index) = query(tokens, depth, moved(from, one))?;
-                let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
-                return Ok(moved(push(inside, Op::Scalar(index), at), end));
+                let (inside, index) = nested(tokens, depth, moved(from, one))?;
+                return Ok(push(inside, Op::Scalar(index), at));
             }
             let inside = expression(tokens, depth, 0, moved(from, one))?;
             let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
@@ -361,7 +549,9 @@ fn signed(tokens: &[Lexeme], depth: usize, mark: Mark, from: Draft) -> Result<Dr
     }
 }
 
-fn worded(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<Draft, Error> {
+fn worded(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_worded tokens.now (specs.readers tokens.now depth) key from }
+{
     let place = from.at;
     let at = offset(tokens, place);
     let one = next(tokens, place);
@@ -375,18 +565,13 @@ fn worded(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<Draf
         }
         Key::Exists => {
             let start = want_mark(tokens, one, Mark::Open, Wanted::Open)?;
-            let (inside, index) = query(tokens, depth, moved(from, start))?;
-            let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
-            Ok(moved(push(inside, Op::Exists(index), at), end))
+            let (inside, index) = nested(tokens, depth, moved(from, start))?;
+            Ok(push(inside, Op::Exists(index), at))
         }
         Key::Case => cases(tokens, depth, at, moved(from, one)),
         Key::Cast => {
             let start = want_mark(tokens, one, Mark::Open, Wanted::Open)?;
-            let value = expression(tokens, depth, 0, moved(from, start))?;
-            let place = want_key(tokens, value.at, Key::As, Wanted::As)?;
-            let kind = kind_at(tokens, place)?;
-            let end = want_mark(tokens, next(tokens, place), Mark::Close, Wanted::Close)?;
-            Ok(moved(push(value, Op::Cast(kind), at), end))
+            cast(tokens, depth, at, moved(from, start))
         }
         // LEFT and RIGHT are joins, so only free words can be functions.
         _ => {
@@ -396,14 +581,29 @@ fn worded(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<Draf
     }
 }
 
-fn word(tokens: &[Lexeme], at: usize) -> String {
+/// After CAST and its opening parenthesis.
+fn cast(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_cast tokens.now (specs.readers tokens.now depth) at from }
+{
+    let value = expression(tokens, depth, 0, from)?;
+    let place = want_key(tokens, value.at, Key::As, Wanted::As)?;
+    let kind = kind_at(tokens, place)?;
+    let end = want_mark(tokens, next(tokens, place), Mark::Close, Wanted::Close)?;
+    Ok(moved(push(value, Op::Cast(kind), at), end))
+}
+
+fn word(tokens: &[Lexeme], at: usize) -> String
+    ensures { result ≡ specs.word_at tokens.now at }
+{
     match token(tokens, at) {
         Token::Word(_, text) => spelling(&raised(text.as_bytes())),
         _ => String::new(),
     }
 }
 
-fn kind_at(tokens: &[Lexeme], at: usize) -> Result<Kind, Error> {
+fn kind_at(tokens: &[Lexeme], at: usize) -> Result<Kind, Error>
+    ensures { result ≡ specs.parse_kind tokens.now at }
+{
     let name = word(tokens, at);
     let name = name.as_str();
     if same(name, "INTEGER") || same(name, "INT") || same(name, "BIGINT") { return Ok(Kind::Int); }
@@ -414,7 +614,9 @@ fn kind_at(tokens: &[Lexeme], at: usize) -> Result<Kind, Error> {
 }
 
 /// A column, with its table's name before a dot if there is one.
-fn named(tokens: &[Lexeme], from: Draft) -> Result<Draft, Error> {
+fn named(tokens: &[Lexeme], from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_named tokens.now from }
+{
     let place = from.at;
     let at = offset(tokens, place);
     let Some(first) = name_at(tokens, place) else {
@@ -427,7 +629,9 @@ fn named(tokens: &[Lexeme], from: Draft) -> Result<Draft, Error> {
 }
 
 /// After CASE.
-fn cases(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error> {
+fn cases(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_cases tokens.now (specs.readers tokens.now depth) at from }
+{
     let plain = is_key(tokens, from.at, Key::When);
     let start = if plain { from } else { expression(tokens, depth, 0, from)? };
     let (arms, count) = arms(tokens, depth, start)?;
@@ -437,32 +641,40 @@ fn cases(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draf
     Ok(moved(push(rest, op, at), end))
 }
 
-fn otherwise(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error> {
+fn otherwise(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_otherwise tokens.now (specs.readers tokens.now depth) at from }
+{
     if !is_key(tokens, from.at, Key::Else) { return Ok(push(from, Op::Literal(Cell::Null), at)); }
     let start = next(tokens, from.at);
     expression(tokens, depth, 0, moved(from, start))
 }
 
 /// One WHEN and its THEN.
-fn arm(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error> {
+fn arm(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_arm tokens.now (specs.readers tokens.now depth) from }
+{
     let start = want_key(tokens, from.at, Key::When, Wanted::When)?;
     let test = expression(tokens, depth, 0, moved(from, start))?;
     let then = want_key(tokens, test.at, Key::Then, Wanted::Then)?;
     expression(tokens, depth, 0, moved(test, then))
 }
 
-fn arms(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error> {
+fn arms(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
+    ensures { result ≡ specs.parse_arms tokens.now (specs.readers tokens.now depth) from }
+{
     let mut draft = arm(tokens, depth, from)?;
     let mut count = 1usize;
     for _token in tokens {
         if !is_key(tokens, draft.at, Key::When) { return Ok((draft, count)); }
         draft = arm(tokens, depth, draft)?;
-        count = go(usize::MAX, count, 1);
+        count = next(tokens, count);
     }
     Ok((draft, count))
 }
 
-fn total_named(name: &str) -> Option<Total> {
+fn total_named(name: &str) -> Option<Total>
+    ensures { result ≡ specs.total_named name.now }
+{
     if same(name, "COUNT") { return Some(Total::Count); }
     if same(name, "SUM") { return Some(Total::Sum); }
     if same(name, "AVG") { return Some(Total::Avg); }
@@ -471,7 +683,9 @@ fn total_named(name: &str) -> Option<Total> {
     None
 }
 
-fn function_named(name: &str) -> Option<Function> {
+fn function_named(name: &str) -> Option<Function>
+    ensures { result ≡ specs.function_named name.now }
+{
     if same(name, "ABS") { return Some(Function::Abs); }
     if same(name, "CEIL") || same(name, "CEILING") { return Some(Function::Ceil); }
     if same(name, "COALESCE") || same(name, "IFNULL") { return Some(Function::Coalesce); }
@@ -494,31 +708,44 @@ fn function_named(name: &str) -> Option<Function> {
 }
 
 /// A function or an aggregate, at its name.
-fn call(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error> {
+fn call(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_call tokens.now (specs.readers tokens.now depth) from }
+{
     let place = from.at;
+    let at = offset(tokens, place);
     let name = word(tokens, place);
     let inside = next(tokens, next(tokens, place));
     match total_named(name.as_str()) {
-        Some(total) => return aggregate(tokens, depth, total, offset(tokens, place), moved(from, inside)),
-        None => {}
+        Some(total) => aggregate(tokens, depth, total, at, moved(from, inside)),
+        None => match function_named(name.as_str()) {
+            Some(function) => applied(tokens, depth, function, at, moved(from, inside)),
+            None => Err(fail(tokens, place, Problem::UnknownFunction)),
+        },
     }
-    let Some(function) = function_named(name.as_str()) else {
-        return Err(fail(tokens, place, Problem::UnknownFunction));
-    };
-    let (draft, count) = list(tokens, depth, moved(from, inside))?;
+}
+
+/// A function's arguments.
+fn applied(tokens: &[Lexeme], depth: usize, function: Function, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_applied tokens.now (specs.readers tokens.now depth) function at from }
+{
+    let (draft, count) = list(tokens, depth, from)?;
     let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
-    Ok(moved(push(draft, Op::Call(function, count), offset(tokens, place)), end))
+    Ok(moved(push(draft, Op::Call(function, count), at), end))
 }
 
 /// An expression on its own, which leaves the current steps alone.
-fn aside(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Step>), Error> {
+fn aside(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Step>), Error>
+    ensures { result ≡ specs.parse_aside (specs.readers tokens.now depth) from }
+{
     let (clean, outer) = with_steps(from, Vec::new());
     let done = expression(tokens, depth, 0, clean)?;
     Ok(with_steps(done, outer))
 }
 
 /// An expression on its own in which no aggregate may stand.
-fn plain(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Step>), Error> {
+fn plain(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Step>), Error>
+    ensures { result ≡ specs.parse_plain tokens.now (specs.readers tokens.now depth) from }
+{
     let at = from.at;
     let before = from.summaries.len();
     let (draft, steps) = aside(tokens, depth, from)?;
@@ -527,7 +754,9 @@ fn plain(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Ste
 }
 
 /// After an aggregate's opening parenthesis.
-fn aggregate(tokens: &[Lexeme], depth: usize, total: Total, at: usize, from: Draft) -> Result<Draft, Error> {
+fn aggregate(tokens: &[Lexeme], depth: usize, total: Total, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_aggregate tokens.now (specs.readers tokens.now depth) total at from }
+{
     if is_mark(tokens, from.at, Mark::Star) {
         let end = want_mark(tokens, next(tokens, from.at), Mark::Close, Wanted::Close)?;
         return match total {
@@ -545,6 +774,7 @@ fn aggregate(tokens: &[Lexeme], depth: usize, total: Total, at: usize, from: Dra
 /// An aggregate's optional FILTER (WHERE …).
 fn filtered(tokens: &[Lexeme], depth: usize, total: Total, distinct: bool, input: Vec<Step>, at: usize, from: Draft)
     -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_filtered tokens.now (specs.readers tokens.now depth) total distinct input at from }
 {
     let one = next(tokens, from.at);
     if !is_key(tokens, from.at, Key::Filter) || !is_mark(tokens, one, Mark::Open) {
@@ -556,7 +786,9 @@ fn filtered(tokens: &[Lexeme], depth: usize, total: Total, distinct: bool, input
     Ok(summed(moved(draft, end), Summary { total, distinct, input, filter, at }))
 }
 
-fn summed(draft: Draft, summary: Summary) -> Draft {
+fn summed(draft: Draft, summary: Summary) -> Draft
+    ensures { result ≡ specs.summed draft summary }
+{
     let mut draft = draft;
     let index = draft.summaries.len();
     let at = summary.at;
@@ -567,7 +799,9 @@ fn summed(draft: Draft, summary: Summary) -> Draft {
 // ---- Queries
 
 /// Seal a query's body with its aggregates, and give the query's number.
-fn seal(draft: Draft, body: Body, orders: Vec<Order>, limit: Vec<Step>, offset: Vec<Step>, at: usize) -> (Draft, usize) {
+fn seal(draft: Draft, body: Body, orders: Vec<Order>, limit: Vec<Step>, offset: Vec<Step>, at: usize) -> (Draft, usize)
+    ensures { result ≡ specs.sealed draft body orders limit offset at }
+{
     let (draft, summaries) = with_summaries(draft, Vec::new());
     let mut draft = draft;
     let index = draft.queries.len();
@@ -576,26 +810,43 @@ fn seal(draft: Draft, body: Body, orders: Vec<Order>, limit: Vec<Step>, offset: 
 }
 
 /// A whole query, up to a token that can't be part of it. It leaves the outer query's steps alone.
-fn query(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error> {
+fn query(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
+    ensures { result ≡ (specs.readers tokens.now depth).1 from }
+{
     if depth == 0 { return Err(fail(tokens, from.at, Problem::TooDeep)); }
+    whole(tokens, depth - 1, from)
+}
+
+fn whole(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
+    ensures { result ≡ specs.parse_whole tokens.now (specs.readers tokens.now depth) from }
+{
     let at = offset(tokens, from.at);
     let known = from.names.len();
     let (draft, steps) = with_steps(from, Vec::new());
     let (draft, summaries) = with_summaries(draft, Vec::new());
-    let draft = with(tokens, depth - 1, draft)?;
-    let (draft, body) = union(tokens, depth - 1, draft)?;
-    let (draft, orders) = ordering(tokens, depth - 1, draft)?;
-    let (draft, limit) = clause(tokens, depth - 1, Key::Limit, draft)?;
-    let (draft, skipped) = clause(tokens, depth - 1, Key::Offset, draft)?;
+    let draft = with(tokens, depth, draft)?;
+    let (draft, body) = union(tokens, depth, draft)?;
+    let (draft, orders) = ordering(tokens, depth, draft)?;
+    let (draft, limit) = clause(tokens, depth, Key::Limit, draft)?;
+    let (draft, skipped) = clause(tokens, depth, Key::Offset, draft)?;
     let (draft, index) = seal(draft, body, orders, limit, skipped, at);
-    let (draft, _) = with_steps(draft, steps);
-    let (mut draft, _) = with_summaries(draft, summaries);
-    draft.names.truncate(known);
-    Ok((draft, index))
+    Ok((restored(draft, steps, summaries, known), index))
+}
+
+/// The draft with the outer query's parts back in place.
+fn restored(draft: Draft, steps: Vec<Step>, summaries: Vec<Summary>, known: usize) -> Draft
+    ensures { result ≡ specs.restored draft steps summaries known }
+{
+    let Draft { at, steps: _, summaries: _, queries, names, parameters } = draft;
+    let mut names = names;
+    names.truncate(known);
+    Draft { at, steps, summaries, queries, names, parameters }
 }
 
 /// WITH name AS (query), …
-fn with(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error> {
+fn with(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_with tokens.now (specs.readers tokens.now depth) from }
+{
     if !is_key(tokens, from.at, Key::With) { return Ok(from); }
     let start = next(tokens, from.at);
     let mut draft = common(tokens, depth, moved(from, start))?;
@@ -607,28 +858,38 @@ fn with(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error> {
     Ok(draft)
 }
 
-fn common(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error> {
+fn common(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_common tokens.now (specs.readers tokens.now depth) from }
+{
     let name = want_name(tokens, from.at)?;
     let as_word = want_key(tokens, next(tokens, from.at), Key::As, Wanted::As)?;
     let start = want_mark(tokens, as_word, Mark::Open, Wanted::Open)?;
-    let (inside, index) = query(tokens, depth, moved(from, start))?;
-    let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
-    let mut draft = moved(inside, end);
+    let (inside, index) = nested(tokens, depth, moved(from, start))?;
+    let mut draft = inside;
     draft.names.push((name, index));
     Ok(draft)
 }
 
 /// An optional clause of one expression, such as WHERE.
-fn clause(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<(Draft, Vec<Step>), Error> {
+fn clause(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<(Draft, Vec<Step>), Error>
+    ensures { result ≡ specs.parse_clause tokens.now (specs.readers tokens.now depth) key from }
+{
     if !is_key(tokens, from.at, key) { return Ok((from, Vec::new())); }
     let start = next(tokens, from.at);
-    match key {
-        Key::Having => aside(tokens, depth, moved(from, start)),
-        _ => plain(tokens, depth, moved(from, start)),
-    }
+    plain(tokens, depth, moved(from, start))
 }
 
-fn set_at(tokens: &[Lexeme], at: usize) -> Option<SetOp> {
+fn having(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Step>), Error>
+    ensures { result ≡ specs.parse_having tokens.now (specs.readers tokens.now depth) from }
+{
+    if !is_key(tokens, from.at, Key::Having) { return Ok((from, Vec::new())); }
+    let start = next(tokens, from.at);
+    aside(tokens, depth, moved(from, start))
+}
+
+fn set_at(tokens: &[Lexeme], at: usize) -> Option<SetOp>
+    ensures { result ≡ specs.set_at tokens.now at }
+{
     match key(tokens, at) {
         Key::Union => if is_key(tokens, next(tokens, at), Key::All) { Some(SetOp::UnionAll) } else { Some(SetOp::Union) },
         Key::Except => Some(SetOp::Except),
@@ -637,26 +898,59 @@ fn set_at(tokens: &[Lexeme], at: usize) -> Option<SetOp> {
     }
 }
 
-fn combine(tokens: &[Lexeme], op: SetOp, left: (Draft, Body), depth: usize) -> Result<(Draft, Body), Error> {
+/// The body so far as a query of its own, at the operator after it.
+fn left_side(tokens: &[Lexeme], left: (Draft, Body)) -> (Draft, usize)
+    ensures { result ≡ specs.left_side tokens.now left }
+{
     let (from, body) = left;
     let at = offset(tokens, from.at);
-    let one = next(tokens, from.at);
-    let start = match op { SetOp::UnionAll => next(tokens, one), _ => skip_key(tokens, one, Key::Distinct) };
-    let (draft, first) = seal(from, body, Vec::new(), Vec::new(), Vec::new(), at);
-    let (draft, body) = match op {
-        SetOp::Intersect => core(tokens, depth, moved(draft, start))?,
-        _ => intersection(tokens, depth, moved(draft, start))?,
-    };
-    let (draft, second) = seal(draft, body, Vec::new(), Vec::new(), Vec::new(), at);
-    Ok((draft, Body::Combine(op, first, second)))
+    seal(from, body, Vec::new(), Vec::new(), Vec::new(), at)
+}
+
+/// Where a set operator's right side starts.
+fn after_set(tokens: &[Lexeme], at: usize, op: SetOp) -> usize
+    ensures { result ≡ specs.after_set tokens.now at op }
+{
+    let one = next(tokens, at);
+    match op { SetOp::UnionAll => next(tokens, one), _ => skip_key(tokens, one, Key::Distinct) }
+}
+
+fn both_sides(op: SetOp, first: usize, right: (Draft, Body), at: usize) -> (Draft, Body)
+    ensures { result ≡ specs.both_sides op first right at }
+{
+    let (from, body) = right;
+    let (draft, second) = seal(from, body, Vec::new(), Vec::new(), Vec::new(), at);
+    (draft, Body::Combine(op, first, second))
+}
+
+fn combine(tokens: &[Lexeme], depth: usize, op: SetOp, left: (Draft, Body)) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.parse_sides tokens.now (specs.parse_intersection tokens.now (specs.readers tokens.now depth)) op left }
+{
+    let at = offset(tokens, left.0.at);
+    let start = after_set(tokens, left.0.at, op);
+    let (draft, first) = left_side(tokens, left);
+    let right = intersection(tokens, depth, moved(draft, start))?;
+    Ok(both_sides(op, first, right, at))
+}
+
+fn meet(tokens: &[Lexeme], depth: usize, left: (Draft, Body)) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.parse_meet tokens.now (specs.readers tokens.now depth) left }
+{
+    let at = offset(tokens, left.0.at);
+    let start = after_set(tokens, left.0.at, SetOp::Intersect);
+    let (draft, first) = left_side(tokens, left);
+    let right = core(tokens, depth, moved(draft, start))?;
+    Ok(both_sides(SetOp::Intersect, first, right, at))
 }
 
 /// Queries with UNION or EXCEPT between them, from left to right.
-fn union(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), Error> {
+fn union(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.parse_union tokens.now (specs.readers tokens.now depth) from }
+{
     let mut left = intersection(tokens, depth, from)?;
     for _token in tokens {
         match set_at(tokens, left.0.at) {
-            Some(op) => left = combine(tokens, op, left, depth)?,
+            Some(op) => left = combine(tokens, depth, op, left)?,
             None => return Ok(left),
         }
     }
@@ -664,11 +958,13 @@ fn union(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), 
 }
 
 /// INTERSECT binds tighter than UNION and EXCEPT.
-fn intersection(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), Error> {
+fn intersection(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.parse_intersection tokens.now (specs.readers tokens.now depth) from }
+{
     let mut left = core(tokens, depth, from)?;
     for _token in tokens {
         match set_at(tokens, left.0.at) {
-            Some(SetOp::Intersect) => left = combine(tokens, SetOp::Intersect, left, depth)?,
+            Some(SetOp::Intersect) => left = meet(tokens, depth, left)?,
             _ => return Ok(left),
         }
     }
@@ -676,12 +972,13 @@ fn intersection(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, 
 }
 
 /// One SELECT, or a whole query in parentheses.
-fn core(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), Error> {
+fn core(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.parse_core tokens.now (specs.readers tokens.now depth) from }
+{
     if is_mark(tokens, from.at, Mark::Open) {
         let start = next(tokens, from.at);
-        let (inside, index) = query(tokens, depth, moved(from, start))?;
-        let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
-        return Ok((moved(inside, end), Body::Whole(index)));
+        let (inside, index) = nested(tokens, depth, moved(from, start))?;
+        return Ok((inside, Body::Whole(index)));
     }
     let one = want_key(tokens, from.at, Key::Select, Wanted::Select)?;
     let distinct = is_key(tokens, one, Key::Distinct);
@@ -690,11 +987,13 @@ fn core(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), E
     let (draft, sources) = sources(tokens, depth, draft)?;
     let (draft, filter) = clause(tokens, depth, Key::Where, draft)?;
     let (draft, groups) = grouping(tokens, depth, draft)?;
-    let (draft, having) = clause(tokens, depth, Key::Having, draft)?;
+    let (draft, having) = having(tokens, depth, draft)?;
     Ok((draft, Body::Select(Select { distinct, items, sources, filter, groups, having })))
 }
 
-fn items(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Item>), Error> {
+fn items(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Item>), Error>
+    ensures { result ≡ specs.parse_items tokens.now (specs.readers tokens.now depth) from }
+{
     let mut items = Vec::new();
     let (mut draft, first) = item(tokens, depth, from)?;
     items.push(first);
@@ -709,7 +1008,9 @@ fn items(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Ite
 }
 
 /// A star, a table's star or an expression with an optional name.
-fn item(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Item), Error> {
+fn item(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Item), Error>
+    ensures { result ≡ specs.parse_item tokens.now (specs.readers tokens.now depth) from }
+{
     let place = from.at;
     let at = offset(tokens, place);
     let one = next(tokens, place);
@@ -721,15 +1022,19 @@ fn item(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Item), E
     let (draft, steps) = aside(tokens, depth, from)?;
     let end = draft.at;
     let (draft, alias) = alias(tokens, draft)?;
-    let label = match alias {
-        Some(name) => Label::Given(name),
-        None => Label::Text(at, end_before(tokens, end)),
-    };
-    Ok((draft, Item::Value(steps, label)))
+    Ok((draft, Item::Value(steps, label(alias, at, end_before(tokens, end)))))
+}
+
+fn label(name: Option<String>, start: usize, end: usize) -> Label
+    ensures { result ≡ specs.label_of name start end }
+{
+    match name { Some(it) => Label::Given(it), None => Label::Text(start, end) }
 }
 
 /// AS name, or just a name.
-fn alias(tokens: &[Lexeme], from: Draft) -> Result<(Draft, Option<String>), Error> {
+fn alias(tokens: &[Lexeme], from: Draft) -> Result<(Draft, Option<String>), Error>
+    ensures { result ≡ specs.parse_alias tokens.now from }
+{
     if is_key(tokens, from.at, Key::As) {
         let start = next(tokens, from.at);
         let name = want_name(tokens, start)?;
@@ -745,7 +1050,9 @@ fn alias(tokens: &[Lexeme], from: Draft) -> Result<(Draft, Option<String>), Erro
 }
 
 /// How the next source joins, and where that source starts.
-fn join_at(tokens: &[Lexeme], at: usize) -> Result<Option<(JoinKind, usize)>, Error> {
+fn join_at(tokens: &[Lexeme], at: usize) -> Result<Option<(JoinKind, usize)>, Error>
+    ensures { result ≡ specs.parse_join tokens.now at }
+{
     let one = next(tokens, at);
     if is_mark(tokens, at, Mark::Comma) { return Ok(Some((JoinKind::Cross, one))); }
     let kind = match key(tokens, at) {
@@ -762,7 +1069,9 @@ fn join_at(tokens: &[Lexeme], at: usize) -> Result<Option<(JoinKind, usize)>, Er
 }
 
 /// An optional FROM with its joins.
-fn sources(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Source>), Error> {
+fn sources(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Source>), Error>
+    ensures { result ≡ specs.parse_sources tokens.now (specs.readers tokens.now depth) from }
+{
     let mut sources = Vec::new();
     if !is_key(tokens, from.at, Key::From) { return Ok((from, sources)); }
     let start = next(tokens, from.at);
@@ -782,7 +1091,9 @@ fn sources(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<S
 }
 
 /// The query that WITH gave this name, if any.
-fn lookup(names: &[(String, usize)], name: &str) -> Option<usize> {
+fn lookup(names: &[(String, usize)], name: &str) -> Option<usize>
+    ensures { result ≡ specs.common_named names.now name.now }
+{
     let mut found = None;
     for entry in names {
         if same_name(entry.0.as_str(), name) { found = Some(entry.1); }
@@ -791,12 +1102,13 @@ fn lookup(names: &[(String, usize)], name: &str) -> Option<usize> {
 }
 
 /// A table or a query in parentheses.
-fn origin(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Origin, String), Error> {
+fn origin(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, (Origin, String)), Error>
+    ensures { result ≡ specs.parse_origin tokens.now (specs.readers tokens.now depth) from }
+{
     if is_mark(tokens, from.at, Mark::Open) {
         let start = next(tokens, from.at);
-        let (inside, index) = query(tokens, depth, moved(from, start))?;
-        let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
-        return Ok((moved(inside, end), Origin::Query(index), String::new()));
+        let (inside, index) = nested(tokens, depth, moved(from, start))?;
+        return Ok((inside, (Origin::Query(index), String::new())));
     }
     let name = want_name(tokens, from.at)?;
     let end = next(tokens, from.at);
@@ -804,48 +1116,63 @@ fn origin(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Origin
         Some(index) => Origin::Query(index),
         None => Origin::Named(name.clone()),
     };
-    Ok((moved(from, end), origin, name))
+    Ok((moved(from, end), (origin, name)))
 }
 
-fn source(tokens: &[Lexeme], depth: usize, join: JoinKind, from: Draft) -> Result<(Draft, Source), Error> {
+fn source(tokens: &[Lexeme], depth: usize, join: JoinKind, from: Draft) -> Result<(Draft, Source), Error>
+    ensures { result ≡ specs.parse_source tokens.now (specs.readers tokens.now depth) join from }
+{
     let at = offset(tokens, from.at);
-    let (draft, origin, name) = origin(tokens, depth, from)?;
+    let (draft, (origin, name)) = origin(tokens, depth, from)?;
     let (draft, given) = alias(tokens, draft)?;
     let alias = match given { Some(it) => it, None => name };
-    let (draft, on, using) = condition(tokens, depth, join, draft)?;
+    let (draft, (on, using)) = condition(tokens, depth, join, draft)?;
     Ok((draft, Source { origin, alias, join, on, using, at }))
 }
 
 /// ON or USING, which every join but a cross join needs.
-fn condition(tokens: &[Lexeme], depth: usize, join: JoinKind, from: Draft) -> Result<(Draft, Vec<Step>, Vec<String>), Error> {
-    if let JoinKind::Cross = join { return Ok((from, Vec::new(), Vec::new())); }
+fn condition(tokens: &[Lexeme], depth: usize, join: JoinKind, from: Draft) -> Result<(Draft, (Vec<Step>, Vec<String>)), Error>
+    ensures { result ≡ specs.parse_on tokens.now (specs.readers tokens.now depth) join from }
+{
+    if let JoinKind::Cross = join { return Ok((from, (Vec::new(), Vec::new()))); }
     let one = next(tokens, from.at);
     if is_key(tokens, from.at, Key::Using) {
         let start = want_mark(tokens, one, Mark::Open, Wanted::Open)?;
         let (end, using) = columns(tokens, start)?;
-        return Ok((moved(from, end), Vec::new(), using));
+        return Ok((moved(from, end), (Vec::new(), using)));
     }
     let start = want_key(tokens, from.at, Key::On, Wanted::On)?;
     let (draft, on) = plain(tokens, depth, moved(from, start))?;
-    Ok((draft, on, Vec::new()))
+    Ok((draft, (on, Vec::new())))
 }
 
 /// Names with commas between them, and the place after the closing parenthesis.
-fn columns(tokens: &[Lexeme], start: usize) -> Result<(usize, Vec<String>), Error> {
-    let mut names = Vec::new();
-    names.push(want_name(tokens, start)?);
-    let mut at = next(tokens, start);
-    for _token in tokens {
-        if !is_mark(tokens, at, Mark::Comma) { break; }
-        names.push(want_name(tokens, next(tokens, at))?);
-        at = next(tokens, next(tokens, at));
-    }
+fn columns(tokens: &[Lexeme], start: usize) -> Result<(usize, Vec<String>), Error>
+    ensures { result ≡ specs.parse_columns tokens.now start }
+{
+    let (at, names) = column_names(tokens, start)?;
     let end = want_mark(tokens, at, Mark::Close, Wanted::Close)?;
     Ok((end, names))
 }
 
+fn column_names(tokens: &[Lexeme], start: usize) -> Result<(usize, Vec<String>), Error>
+    ensures { result ≡ specs.parse_names tokens.now start }
+{
+    let mut names = Vec::new();
+    names.push(want_name(tokens, start)?);
+    let mut at = next(tokens, start);
+    for _token in tokens {
+        if !is_mark(tokens, at, Mark::Comma) { return Ok((at, names)); }
+        names.push(want_name(tokens, next(tokens, at))?);
+        at = next(tokens, next(tokens, at));
+    }
+    Ok((at, names))
+}
+
 /// An optional GROUP BY.
-fn grouping(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Vec<Step>>), Error> {
+fn grouping(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Vec<Step>>), Error>
+    ensures { result ≡ specs.parse_grouping tokens.now (specs.readers tokens.now depth) from }
+{
     let mut groups = Vec::new();
     if !is_key(tokens, from.at, Key::Group) { return Ok((from, groups)); }
     let start = want_key(tokens, next(tokens, from.at), Key::By, Wanted::By)?;
@@ -862,7 +1189,9 @@ fn grouping(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<
 }
 
 /// An optional ORDER BY.
-fn ordering(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Order>), Error> {
+fn ordering(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Order>), Error>
+    ensures { result ≡ specs.parse_ordering tokens.now (specs.readers tokens.now depth) from }
+{
     let mut orders = Vec::new();
     if !is_key(tokens, from.at, Key::Order) { return Ok((from, orders)); }
     let start = want_key(tokens, next(tokens, from.at), Key::By, Wanted::By)?;
@@ -879,7 +1208,9 @@ fn ordering(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<
 }
 
 /// Nulls come first when ascending and last when descending, unless the query says otherwise.
-fn order(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Order), Error> {
+fn order(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Order), Error>
+    ensures { result ≡ specs.parse_order tokens.now (specs.readers tokens.now depth) from }
+{
     let (draft, steps) = aside(tokens, depth, from)?;
     let descending = is_key(tokens, draft.at, Key::Desc);
     let place = skip_key(tokens, skip_key(tokens, draft.at, Key::Desc), Key::Asc);
@@ -893,7 +1224,9 @@ fn order(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Order),
 }
 
 /// One query with an optional semicolon. The last query in the list is the whole.
-pub(crate) fn statement(tokens: &[Lexeme]) -> Result<Vec<Query>, Error> {
+pub(crate) fn statement(tokens: &[Lexeme]) -> Result<Vec<Query>, Error>
+    ensures { result ≡ specs.parse tokens.now }
+{
     let start = Draft {
         at: 0, steps: Vec::new(), summaries: Vec::new(), queries: Vec::new(), names: Vec::new(), parameters: 0,
     };

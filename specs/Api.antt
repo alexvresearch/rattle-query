@@ -1,0 +1,46 @@
+-- The public functions.
+from Rattle.query.types use Cell, Column-Type, Kind, Statement, Table
+from Rattle.query.specs.Lexing use Parsed, Text, lex, same_name, then_ok
+from Rattle.query.specs.Parsing use parse
+from Rattle.query.specs.Runner use run
+from RattleGenerated.Prelude use Ok, Some, None, Option
+from RattleIeee.Float use Float
+from RattleIntegers.Integer use ℤ
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌, map
+
+abbrev pub parse_text : Text → Parsed Statement
+parse_text sql = then_ok (lex sql) (λ tokens. then_ok (parse tokens) (λ queries. Ok (record { sql = sql; queries = queries })))
+
+abbrev pub run_statement : Statement → List Table → List Cell → ℕ → Parsed Table
+run_statement statement tables values limit = run statement.sql statement.queries tables values limit
+
+abbrev pub run_text : Text → List Table → List Cell → Parsed Table
+run_text sql tables values = then_ok (parse_text sql) (λ statement. run_statement statement tables values 100000000)
+
+-- A cell for each value, with null for none.
+abbrev pub optional_cells : {A : Type 0} → (A → Cell) → List (Option A) → List Cell
+optional_cells make values = map (λ value. elim value [ Some it ↦ make it | None ↦ Cell.Null ]) values
+
+abbrev pub new_column : Text → Kind → List Cell → Column-Type
+new_column name kind cells = record { name = name; kind = kind; cells = cells }
+
+abbrev pub int_column : Text → List (Option ℤ) → Column-Type
+int_column name values = new_column name Kind.Int (optional_cells Cell.Int values)
+
+abbrev pub float_column : Text → List (Option Float) → Column-Type
+float_column name values = new_column name Kind.Float (optional_cells Cell.Float values)
+
+abbrev pub text_column : Text → List (Option Text) → Column-Type
+text_column name values = new_column name Kind.Text (optional_cells Cell.Text values)
+
+abbrev pub bool_column : Text → List (Option Bool) → Column-Type
+bool_column name values = new_column name Kind.Bool (optional_cells Cell.Bool values)
+
+abbrev pub new_table : Text → List Column-Type → Table
+new_table name columns = record { name = name; columns = columns }
+
+abbrev pub column_named : List Column-Type → Text → Option Column-Type
+column_named [] _ = None
+column_named (column ∷ rest) name = cond (same_name column.name name) (Some column) (column_named rest name)

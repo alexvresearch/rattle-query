@@ -1,0 +1,58 @@
+-- One level of nesting reads the level below it.
+from RattleGenerated.Prelude use ThisTarget
+mod Depth {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, suc, zero, ◌-◌
+from Rattle.query.crate.needs use
+    parser-expression-returns-goal, parser-expression-returns-then-depth-eq0-goal, parser-query-returns-goal,
+    parser-query-returns-then-depth-eq0-goal
+from Rattle.query.specs.Parsing use Draft, Tokens, mistake, parse_operators, parse_whole, readers
+from Rattle.query.types use Problem
+from RattleGenerated.Prelude use Err
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+one_less : (depth : ℕ) → depth ≡ suc depth - 1
+one_less depth = omega only
+
+no_expression : (tokens : Tokens) (depth level : ℕ) (draft : Draft) → depth ≡ 0
+  → (readers tokens depth).0 level draft ≡ Err (mistake tokens draft.at Problem.TooDeep)
+unfolding readers
+no_expression tokens zero level draft _ = refl
+no_expression tokens (suc depth) level draft none = absurd (omega only none)
+
+no_query : (tokens : Tokens) (depth : ℕ) (draft : Draft) → depth ≡ 0
+  → (readers tokens depth).1 draft ≡ Err (mistake tokens draft.at Problem.TooDeep)
+unfolding readers
+no_query tokens zero draft _ = refl
+no_query tokens (suc depth) draft none = absurd (omega only none)
+
+inner_expression : (tokens : Tokens) (depth level : ℕ) (draft : Draft) → ¬ (depth ≡ 0)
+  → (readers tokens depth).0 level draft ≡ parse_operators tokens (readers tokens (depth - 1)) level draft
+unfolding readers
+inner_expression tokens zero level draft some = absurd (some refl)
+inner_expression tokens (suc depth) level draft _ = ap (λ below. parse_operators tokens (readers tokens below) level draft) (one_less depth)
+
+inner_query : (tokens : Tokens) (depth : ℕ) (draft : Draft) → ¬ (depth ≡ 0)
+  → (readers tokens depth).1 draft ≡ parse_whole tokens (readers tokens (depth - 1)) draft
+unfolding readers
+inner_query tokens zero draft some = absurd (some refl)
+inner_query tokens (suc depth) draft _ = ap (λ below. parse_whole tokens (readers tokens below) draft) (one_less depth)
+
+pub parser-expression-returns-then-depth-eq0 : parser-expression-returns-then-depth-eq0-goal {𝓁}
+parser-expression-returns-then-depth-eq0 known =
+  ap (λ it. Err it) known.fail.ensures.value
+    ∙ sym (no_expression known.args.tokens.now known.args.depth known.args.level known.args.from known.if-depth-eq0.is)
+
+pub parser-query-returns-then-depth-eq0 : parser-query-returns-then-depth-eq0-goal {𝓁}
+parser-query-returns-then-depth-eq0 known =
+  ap (λ it. Err it) known.fail.ensures.value
+    ∙ sym (no_query known.args.tokens.now known.args.depth known.args.from known.if-depth-eq0.is)
+
+pub parser-expression-returns : parser-expression-returns-goal {𝓁}
+parser-expression-returns known =
+  known.operators.ensures.value
+    ∙ sym (inner_expression known.args.tokens.now known.args.depth known.args.level known.args.from known.if-depth-eq0.is)
+
+pub parser-query-returns : parser-query-returns-goal {𝓁}
+parser-query-returns known =
+  known.whole.ensures.value
+    ∙ sym (inner_query known.args.tokens.now known.args.depth known.args.from known.if-depth-eq0.is)
