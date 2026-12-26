@@ -1,0 +1,125 @@
+-- Rows in order.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.F64 use to_bits, zero as float_zero
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.query.types use Cell
+from Rattle.query.types use keys-Direction, keys-Rank, keys-Value
+from Rattle.query.specs.Lexing use Text
+from Rattle.std.specs.Collections.BTree use altered, has, lookup
+from RattleGenerated.Prelude use Some, None, Option, ⊤
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ
+from RattleOwnership.References use RefValue
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true, not
+from std.List use List, [], ◌∷◌, ◌++◌, map
+
+abbrev pub float_place : Float → ℤ
+float_place x = cond (eq x float_zero) (pos 0)
+  (cond (ltb (to_bits x) 9223372036854775808) (pos (to_bits x)) (neg_ℤ (pos (to_bits x - 9223372036854775808))))
+
+abbrev pub ranked : keys-Value → Bool → keys-Rank
+ranked value descending = cond descending (keys-Rank.Down (record { field-0 = value })) (keys-Rank.Up value)
+
+abbrev pub rank : Cell → keys-Direction → keys-Rank
+rank Cell.Null order = cond order.nulls_first keys-Rank.NullFirst keys-Rank.NullLast
+rank (Cell.Bool it) order = ranked (keys-Value.Bool it) order.descending
+rank (Cell.Int it) order = ranked (keys-Value.Int it) order.descending
+rank (Cell.Float it) order = ranked (keys-Value.Float (float_place it)) order.descending
+rank (Cell.Text it) order = ranked (keys-Value.Text (record { now = it })) order.descending
+
+abbrev pub order_at : List keys-Direction → ℕ → keys-Direction
+order_at orders place = elim (get_elem? orders place) [
+    Some it ↦ it | None ↦ record { descending = false; nulls_first = true } ]
+
+abbrev pub Key : Type 0
+Key = List keys-Rank
+
+abbrev pub row_key_from : List keys-Direction → ℕ → ℕ → List (List Cell) → Key
+row_key_from _ _ _ [] = []
+row_key_from orders row place (cells ∷ rest) =
+  elim (get_elem? cells row) [ Some cell ↦ rank cell (order_at orders place) | None ↦ keys-Rank.NullFirst ]
+    ∷ row_key_from orders row (place + 1) rest
+
+abbrev pub row_key : List (List Cell) → List keys-Direction → ℕ → Key
+row_key columns orders row = row_key_from orders row 0 columns
+
+-- This many numbers in a row.
+abbrev pub count_from : ℕ → ℕ → List ℕ
+count_from _ zero = []
+count_from start (suc n) = start ∷ count_from (start + 1) n
+
+abbrev pub row_keys : List (List Cell) → List keys-Direction → ℕ → List Key
+row_keys columns orders size = map (row_key columns orders) (count_from 0 size)
+
+abbrev pub all : {K : Type 0} → List K → List (Option K)
+all = map (λ key. Some key)
+
+-- Each key with its rows, in the keys' order.
+abbrev pub Index : Type 0 → Type 0
+Index K = List (RefValue K × List ℕ)
+
+abbrev pub Seen : Type 0 → Type 0
+Seen K = List (RefValue K × ⊤)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) where
+  abbrev pub against : K → RefValue K → Ordering
+  against key other = cmp key other.now
+
+  abbrev pub filed : K → ℕ → Index K → Index K
+  filed key row index = elim (lookup (against key) index) [
+      None ↦ altered (against key) (Some (record { now = key }, [ row ])) (Some [ row ]) index
+    | Some rows ↦ altered (against key) None (Some (rows ++ [ row ])) index ]
+
+  abbrev pub buckets_from : List (Option K) → ℕ → Index K → Index K
+  buckets_from [] _ index = index
+  buckets_from (None ∷ rest) row index = buckets_from rest (row + 1) index
+  buckets_from (Some key ∷ rest) row index = buckets_from rest (row + 1) (filed key row index)
+
+  abbrev pub buckets : List (Option K) → Index K
+  buckets keys = buckets_from keys 0 []
+
+  abbrev pub rows_of : Index K → List (List ℕ)
+  rows_of = map (λ entry. entry.1)
+
+  abbrev pub grouped : List K → List (List ℕ)
+  grouped keys = rows_of (buckets (all keys))
+
+  abbrev pub joined_rows : List (List ℕ) → List ℕ
+  joined_rows [] = []
+  joined_rows (rows ∷ rest) = rows ++ joined_rows rest
+
+  abbrev pub sorted : List K → List ℕ
+  sorted keys = joined_rows (grouped keys)
+
+  abbrev pub is_seen : K → Seen K → Bool
+  is_seen key = has (against key)
+
+  abbrev pub noted : K → Seen K → Seen K
+  noted key = altered (against key) (Some (record { now = key }, tt)) (Some tt)
+
+  abbrev pub firsts_from : List K → ℕ → Seen K → List ℕ
+  firsts_from [] _ _ = []
+  firsts_from (key ∷ rest) row seen =
+    cond (is_seen key seen) (firsts_from rest (row + 1) (noted key seen)) (row ∷ firsts_from rest (row + 1) (noted key seen))
+
+  abbrev pub firsts : List K → List ℕ
+  firsts keys = firsts_from keys 0 []
+
+  abbrev pub noted_all : List K → Seen K → Seen K
+  noted_all [] seen = seen
+  noted_all (key ∷ rest) seen = noted_all rest (noted key seen)
+
+  abbrev pub is_wanted : List K → Seen K → Bool → ℕ → Bool
+  is_wanted keys seen wanted row = elim (get_elem? keys row) [
+      Some key ↦ cond wanted (is_seen key seen) (not (is_seen key seen)) | None ↦ false ]
+
+  abbrev pub filtered_from : List K → Seen K → Bool → List ℕ → List ℕ
+  filtered_from _ _ _ [] = []
+  filtered_from keys seen wanted (row ∷ rest) =
+    cond (is_wanted keys seen wanted row) (row ∷ filtered_from keys seen wanted rest) (filtered_from keys seen wanted rest)
+
+  abbrev pub filtered : List K → List K → Bool → List ℕ
+  filtered keys others wanted = filtered_from keys (noted_all others []) wanted (firsts keys)

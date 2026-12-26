@@ -1,4 +1,8 @@
 pub mod Cells
+pub mod Functions
+pub mod Keys
 pub mod Lexing
 pub from Rattle.query.specs.Cells use *
+pub from Rattle.query.specs.Functions use *
+pub from Rattle.query.specs.Keys use *
 pub from Rattle.query.specs.Lexing use *

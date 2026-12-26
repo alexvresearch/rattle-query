@@ -1,7 +1,9 @@
-from RattleGenerated.Prelude use ThisTarget, None, Some, ⊤
+from RattleGenerated.Prelude use ThisTarget, None, Ok, Some, ⊤
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 use Rattle.query.crate.given {𝓁} as goal
 use Rattle.query.specs as specs
+from Rattle.core.specs.Traits.Iterator.Counted use IsExact
+from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌, ◌-◌
 from native.List use length
 from std.Bool use false
@@ -97,4 +99,126 @@ abbrev pub cells-like : goal.cells-like-given {0}
 cells-like = record {
   loop-byte = λ now. specs.pattern_steps now.text.now now.reached now.skip now.byte-iterator
     ≡ specs.pattern_steps now.text.now (specs.first_reached (length now.text.now)) 0 now.pattern.now;
+}
+
+abbrev pub functions-lowered : goal.functions-lowered-given {0}
+functions-lowered = record {
+  loop-byte = λ now. now.output ++ map specs.lower now.byte-iterator ≡ specs.lowered now.bytes.now;
+}
+
+abbrev pub functions-characters : goal.functions-characters-given {0}
+functions-characters = record {
+  loop-byte = λ now. record {
+    size : now.count + length now.byte-iterator ≤ length now.text.now;
+    value : now.count + specs.characters now.byte-iterator ≡ specs.characters now.text.now;
+  };
+}
+
+abbrev pub functions-slice : goal.functions-slice-given {0}
+functions-slice = record {
+  loop-byte = λ now. record {
+    size : now.count + length now.byte-iterator ≤ length now.text.now;
+    value : now.output ++ specs.slice_from now.first now.last now.count now.byte-iterator ≡ specs.slice now.text.now now.first now.last;
+  };
+}
+
+abbrev pub functions-replaced : goal.functions-replaced-given {0}
+functions-replaced = record {
+  loop-byte = λ now. record {
+    size : now.place + length now.byte-iterator ≡ length now.text.now;
+    some : 0 < length now.old.now;
+    value : now.output ++ specs.replaced_from now.text.now now.old.now now.new.now now.skip now.place now.byte-iterator
+      ≡ specs.replaced_from now.text.now now.old.now now.new.now 0 0 now.text.now;
+  };
+}
+
+abbrev pub functions-all_known : goal.functions-all_known-given {0}
+functions-all_known = record {
+  loop-item = λ now. specs.then_ok (specs.all_known now.item-iterator) (λ rest. Ok (now.cells ++ rest)) ≡ specs.all_known now.items.now;
+}
+
+abbrev pub functions-any_null : goal.functions-any_null-given {0}
+functions-any_null = record {
+  loop-cell = λ now. specs.any_null now.cell-iterator ≡ specs.any_null now.cells.now;
+}
+
+abbrev pub functions-coalesce : goal.functions-coalesce-given {0}
+functions-coalesce = record {
+  loop-item = λ now. specs.coalesce now.item-iterator ≡ specs.coalesce now.items.now;
+}
+
+abbrev pub functions-extreme : goal.functions-extreme-given {0}
+functions-extreme = record {
+  loop-cell = λ now. specs.extreme_from now.wanted now.best.now now.cell-iterator ≡ specs.extreme now.cells.now now.wanted;
+}
+
+abbrev pub functions-concatenated : goal.functions-concatenated-given {0}
+functions-concatenated = record {
+  loop-cell = λ now. specs.concat_from now.text now.cell-iterator ≡ specs.concatenated now.cells.now;
+}
+
+abbrev pub functions-all_are : goal.functions-all_are-given {0}
+functions-all_are = record {
+  loop-kind = λ now. specs.all_are now.kind-iterator now.wanted ≡ specs.all_are now.kinds.now now.wanted;
+}
+
+abbrev pub functions-shared : goal.functions-shared-given {0}
+functions-shared = record {
+  loop-kind = λ now. specs.shared_from now.found now.kind-iterator ≡ specs.shared now.kinds.now;
+}
+
+abbrev pub keys-row_keys : goal.keys-row_keys-given {0}
+keys-row_keys = record {
+  loop-row = λ now. now.keys ++ map (specs.row_key now.columns.now now.orders.now) (specs.count_from now.row (now.args.size - now.row))
+    ≡ specs.row_keys now.columns.now now.orders.now now.args.size;
+}
+
+abbrev pub keys-row_key : goal.keys-row_key-given {0}
+keys-row_key = record {
+  loop-cells = λ now. record {
+    size : now.place + length now.cells-iterator ≡ length now.columns.now;
+    value : now.key ++ specs.row_key_from now.orders.now now.row now.place now.cells-iterator ≡ specs.row_key now.columns.now now.orders.now now.row;
+  };
+}
+
+abbrev pub keys-buckets :
+  ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+  ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+  → (generics : _) → goal.keys-buckets-given {0} generics
+keys-buckets generics = record {
+  loop-cell = λ now. record {
+    size : now.row + length now.cell-iterator ≡ length now.keys.now;
+    value : specs.buckets_from generics.K-Ord.cmp now.cell-iterator now.row now.index ≡ specs.buckets generics.K-Ord.cmp now.keys.now;
+  };
+}
+
+abbrev pub keys-all : (generics : _) → goal.keys-all-given {0} generics
+keys-all generics = record {
+  loop-key = λ now. now.output ++ specs.all now.key-iterator ≡ specs.all now.args.keys;
+}
+
+abbrev pub keys-grouped : (generics : _) → goal.keys-grouped-given {0} generics
+keys-grouped generics = record {
+  loop-entry = λ now. IsExact now.entry-iterator ×
+    (now.groups ++ specs.rows_of generics.K-Ord.cmp now.entry-iterator.left ≡ specs.rows_of generics.K-Ord.cmp now.entry-iterator-initial.left);
+}
+
+abbrev pub keys-sorted : (generics : _) → goal.keys-sorted-given {0} generics
+keys-sorted generics = record {
+  loop-group = λ now. now.rows ++ specs.joined_rows generics.K-Ord.cmp now.group-iterator ≡ specs.sorted generics.K-Ord.cmp now.args.keys;
+}
+
+abbrev pub keys-firsts : (generics : _) → goal.keys-firsts-given {0} generics
+keys-firsts generics = record {
+  loop-key = λ now. record {
+    size : now.row + length now.key-iterator ≡ length now.keys.now;
+    value : now.rows ++ specs.firsts_from generics.K-Ord.cmp now.key-iterator now.row now.seen ≡ specs.firsts generics.K-Ord.cmp now.keys.now;
+  };
+}
+
+abbrev pub keys-filtered : (generics : _) → goal.keys-filtered-given {0} generics
+keys-filtered generics = record {
+  loop-key = λ now. specs.noted_all generics.K-Ord.cmp now.key-iterator now.known ≡ specs.noted_all generics.K-Ord.cmp now.others.now [];
+  loop-row = λ now. now.rows ++ specs.filtered_from generics.K-Ord.cmp now.keys.now now.known now.wanted now.row-iterator
+    ≡ specs.filtered generics.K-Ord.cmp now.keys.now now.others.now now.wanted;
 }

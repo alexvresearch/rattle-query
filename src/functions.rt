@@ -6,8 +6,14 @@ use crate::syntax::Function;
 use crate::{Cell, Error, Kind, Problem};
 use std::cmp::Ordering;
 
+ghost { from std.Path use ◌≡◌ };
+ghost { from Prim.Native.Nat use ◌≤◌ };
+ghost { from native.List use drop, get_elem?, length };
+
 /// Whether a function takes this many arguments.
-pub(crate) fn accepts(function: Function, count: usize) -> bool {
+pub(crate) fn accepts(function: Function, count: usize) -> bool
+    ensures { result ≡ specs.accepts function count }
+{
     match function {
         Function::Coalesce => count >= 1,
         Function::Concat => count >= 1,
@@ -21,22 +27,31 @@ pub(crate) fn accepts(function: Function, count: usize) -> bool {
     }
 }
 
-fn lower(byte: u8) -> u8 {
+fn lower(byte: u8) -> u8
+    ensures { result ≡ specs.lower byte }
+{
     if byte >= b'A' && byte <= b'Z' { byte + 32 } else { byte }
 }
 
-fn lowered(bytes: &[u8]) -> Vec<u8> {
+fn lowered(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.lowered bytes.now }
+{
     let mut output = Vec::with_capacity(bytes.len());
     for byte in bytes { output.push(lower(*byte)); }
     output
 }
 
-fn starts(byte: u8) -> bool {
+fn starts(byte: u8) -> bool
+    ensures { result ≡ specs.starts byte }
+{
     byte < 128 || byte >= 192
 }
 
 /// The number of characters.
-fn characters(text: &[u8]) -> usize {
+fn characters(text: &[u8]) -> usize
+    ensures value { result ≡ specs.characters text.now }
+    ensures fits { result ≤ length text.now }
+{
     let mut count = 0usize;
     for byte in text {
         if starts(*byte) { count += 1; }
@@ -44,13 +59,15 @@ fn characters(text: &[u8]) -> usize {
     count
 }
 
-/// The characters from number `first` up to number `last`, counted from zero.
-fn slice(text: &[u8], first: i128, last: i128) -> Vec<u8> {
+/// The characters after the first `first`, up to number `last`.
+fn slice(text: &[u8], first: i128, last: i128) -> Vec<u8>
+    ensures { result ≡ specs.slice text.now first last }
+{
     let mut output = Vec::new();
-    let mut place = -1i128;
+    let mut count = 0usize;
     for byte in text {
-        if starts(*byte) { place += 1; }
-        if place >= first && place < last { output.push(*byte); }
+        if starts(*byte) { count += 1; }
+        if count as i128 > first && count as i128 <= last { output.push(*byte); }
     }
     output
 }
@@ -58,6 +75,7 @@ fn slice(text: &[u8], first: i128, last: i128) -> Vec<u8> {
 /// The first character and the one after the last. Positions start at 1, a negative one counts
 /// from the end, and a negative length takes the characters before the position, as in SQLite.
 fn window(size: usize, start: i64, length: Option<i64>) -> (i128, i128)
+    ensures { result ≡ specs.window size start length }
 {
     let first = if start < 0 { size as i128 + start as i128 } else if start == 0 { 0 } else { start as i128 - 1 };
     match length {
@@ -71,7 +89,9 @@ fn window(size: usize, start: i64, length: Option<i64>) -> (i128, i128)
 }
 
 /// Replace each part that equals `old`, from left to right. An empty `old` changes nothing.
-fn replaced(text: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
+fn replaced(text: &[u8], old: &[u8], new: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.replaced text.now old.now new.now }
+{
     let mut output = Vec::new();
     if old.is_empty() {
         output.extend_from_slice(text);
@@ -93,15 +113,21 @@ fn replaced(text: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
     output
 }
 
-fn begins(text: &[u8], start: &[u8]) -> bool {
-    start.len() <= text.len() && same_bytes(&text[..start.len()], start)
+fn begins(text: &[u8], start: &[u8]) -> bool
+    ensures { result ≡ specs.begins text.now start.now }
+{
+    start.len() <= text.len() && same_bytes(between(text, 0, start.len()), start)
 }
 
-fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+fn same_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.same_bytes a.now b.now }
+{
     a == b
 }
 
-fn on_text(function: Function, text: &[u8]) -> Result<Cell, Problem> {
+fn on_text(function: Function, text: &[u8]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.on_text function text.now }
+{
     match function {
         Function::Length => Ok(Cell::Int(characters(text) as i64)),
         Function::Lower => Ok(Cell::Text(spelling(&lowered(text)))),
@@ -113,7 +139,9 @@ fn on_text(function: Function, text: &[u8]) -> Result<Cell, Problem> {
     }
 }
 
-fn on_float(function: Function, value: f64) -> Result<Cell, Problem> {
+fn on_float(function: Function, value: f64) -> Result<Cell, Problem>
+    ensures { result ≡ specs.on_float function value }
+{
     match function {
         Function::Abs => Ok(Cell::Float(if value < 0.0 { -value } else { value })),
         Function::Ceil => Ok(real(maybe(value.ceil()))),
@@ -124,7 +152,9 @@ fn on_float(function: Function, value: f64) -> Result<Cell, Problem> {
     }
 }
 
-fn on_int(function: Function, value: i64) -> Result<Cell, Problem> {
+fn on_int(function: Function, value: i64) -> Result<Cell, Problem>
+    ensures { result ≡ specs.on_int function value }
+{
     match function {
         Function::Abs => match value.checked_abs() { Some(it) => Ok(Cell::Int(it)), None => Err(Problem::Overflow) },
         Function::Sqrt => on_float(function, crate::cells::rounded(value)),
@@ -136,7 +166,9 @@ fn on_int(function: Function, value: i64) -> Result<Cell, Problem> {
 }
 
 /// A function of one value, which gives null for null.
-fn single(function: Function, cell: &Cell) -> Result<Cell, Problem> {
+fn single(function: Function, cell: &Cell) -> Result<Cell, Problem>
+    ensures { result ≡ specs.single function cell.now }
+{
     match cell {
         Cell::Null => Ok(Cell::Null),
         Cell::Int(it) => on_int(function, *it),
@@ -146,7 +178,9 @@ fn single(function: Function, cell: &Cell) -> Result<Cell, Problem> {
     }
 }
 
-fn substr(cells: &[&Cell]) -> Result<Cell, Problem> {
+fn substr(cells: &[&Cell]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.substr cells.now }
+{
     let (Some(Cell::Text(text)), Some(Cell::Int(start))) = (cell_of(cells, 0), cell_of(cells, 1)) else { return Err(Problem::WrongKind); };
     let length = match cell_of(cells, 2) {
         Some(Cell::Int(it)) => Some(*it),
@@ -158,24 +192,32 @@ fn substr(cells: &[&Cell]) -> Result<Cell, Problem> {
     Ok(Cell::Text(spelling(&slice(bytes, first, last))))
 }
 
-fn replace(cells: &[&Cell]) -> Result<Cell, Problem> {
+fn replace(cells: &[&Cell]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.replace cells.now }
+{
     let (Some(Cell::Text(text)), Some(Cell::Text(old)), Some(Cell::Text(new))) = (cell_of(cells, 0), cell_of(cells, 1), cell_of(cells, 2))
         else { return Err(Problem::WrongKind); };
     Ok(Cell::Text(spelling(&replaced(text.as_bytes(), old.as_bytes(), new.as_bytes()))))
 }
 
-fn cell_of<'a>(cells: &[&'a Cell], place: usize) -> Option<&'a Cell> {
+fn cell_of<'a>(cells: &[&'a Cell], place: usize) -> Option<&'a Cell>
+    ensures { result ≡ get_elem? cells.now place }
+{
     match pick(cells, place) { Some(it) => Some(*it), None => None }
 }
 
 /// Every argument, or the first error among them.
-fn all_known<'b>(items: &'b [Item<'_>]) -> Result<Vec<&'b Cell>, Error> {
+fn all_known<'b>(items: &'b [Item<'_>]) -> Result<Vec<&'b Cell>, Error>
+    ensures { result ≡ specs.all_known items.now }
+{
     let mut cells = Vec::with_capacity(items.len());
     for item in items { cells.push(known(item)?); }
     Ok(cells)
 }
 
-fn any_null(cells: &[&Cell]) -> bool {
+fn any_null(cells: &[&Cell]) -> bool
+    ensures { result ≡ specs.any_null cells.now }
+{
     for cell in cells {
         if is_null(*cell) { return true; }
     }
@@ -183,7 +225,9 @@ fn any_null(cells: &[&Cell]) -> bool {
 }
 
 /// The first value that isn't null. Errors after it don't matter.
-fn coalesce(items: &[Item<'_>]) -> Result<Cell, Error> {
+fn coalesce(items: &[Item<'_>]) -> Result<Cell, Error>
+    ensures { result ≡ specs.coalesce items.now }
+{
     for item in items {
         let cell = known(item)?;
         if !is_null(cell) { return Ok(cell.clone()); }
@@ -192,7 +236,9 @@ fn coalesce(items: &[Item<'_>]) -> Result<Cell, Error> {
 }
 
 /// The greatest or least value that isn't null, and the first of equals.
-pub(crate) fn extreme(cells: &[&Cell], wanted: Ordering) -> Cell {
+pub(crate) fn extreme(cells: &[&Cell], wanted: Ordering) -> Cell
+    ensures { result ≡ specs.extreme cells.now wanted }
+{
     let mut best = &Cell::Null;
     for cell in cells {
         if is_null(best) || is_beyond(*cell, best, wanted) { best = *cell; }
@@ -200,7 +246,9 @@ pub(crate) fn extreme(cells: &[&Cell], wanted: Ordering) -> Cell {
     best.clone()
 }
 
-pub(crate) fn is_beyond(cell: &Cell, best: &Cell, wanted: Ordering) -> bool {
+pub(crate) fn is_beyond(cell: &Cell, best: &Cell, wanted: Ordering) -> bool
+    ensures { result ≡ specs.is_beyond cell.now best.now wanted }
+{
     match (compare(cell, best), wanted) {
         (Some(Ordering::Less), Ordering::Less) => true,
         (Some(Ordering::Greater), Ordering::Greater) => true,
@@ -208,13 +256,17 @@ pub(crate) fn is_beyond(cell: &Cell, best: &Cell, wanted: Ordering) -> bool {
     }
 }
 
-fn concatenated(cells: &[&Cell]) -> Cell {
+fn concatenated(cells: &[&Cell]) -> Cell
+    ensures { result ≡ specs.concatenated cells.now }
+{
     let mut text = Cell::Text(String::new());
     for cell in cells { text = concat(&text, *cell); }
     text
 }
 
-fn null_if(cells: &[&Cell]) -> Cell {
+fn null_if(cells: &[&Cell]) -> Cell
+    ensures { result ≡ specs.null_if cells.now }
+{
     let (Some(first), Some(second)) = (cell_of(cells, 0), cell_of(cells, 1)) else { return Cell::Null; };
     match compare(first, second) {
         Some(Ordering::Equal) => Cell::Null,
@@ -222,7 +274,9 @@ fn null_if(cells: &[&Cell]) -> Cell {
     }
 }
 
-fn on_cells(function: Function, cells: &[&Cell]) -> Result<Cell, Problem> {
+fn on_arguments(function: Function, cells: &[&Cell]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.on_arguments function cells.now }
+{
     match function {
         Function::Concat => return Ok(concatenated(cells)),
         Function::Greatest => return Ok(extreme(cells, Ordering::Greater)),
@@ -241,18 +295,22 @@ fn on_cells(function: Function, cells: &[&Cell]) -> Result<Cell, Problem> {
     }
 }
 
-pub(crate) fn call<'a>(function: Function, items: &[Item<'_>], at: usize) -> Item<'a> {
+pub(crate) fn call<'a>(function: Function, items: &[Item<'_>], at: usize) -> Item<'a>
+    ensures { result ≡ specs.call function items.now at }
+{
     if let Function::Coalesce = function {
         return match coalesce(items) { Ok(cell) => Item::Own(cell), Err(error) => Item::Fault(error) };
     }
     match all_known(items) {
-        Ok(cells) => give(on_cells(function, &cells), at),
+        Ok(cells) => give(on_arguments(function, &cells), at),
         Err(error) => Item::Fault(error),
     }
 }
 
 /// What a function returns for arguments of these kinds. None stands for a null whose kind is open.
-pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem> {
+pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.answer function kinds.now }
+{
     match function {
         Function::Concat => Ok(Some(Kind::Text)),
         Function::Coalesce => shared(kinds),
@@ -282,36 +340,50 @@ pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Optio
     }
 }
 
-pub(crate) fn tail(kinds: &[Option<Kind>]) -> &[Option<Kind>] {
+pub(crate) fn tail(kinds: &[Option<Kind>]) -> &[Option<Kind>]
+    ensures { result.now ≡ drop 1 kinds.now }
+{
     if kinds.is_empty() { kinds } else { &kinds[1..] }
 }
 
-pub(crate) fn kind_at(kinds: &[Option<Kind>], place: usize) -> Option<Kind> {
+pub(crate) fn kind_at(kinds: &[Option<Kind>], place: usize) -> Option<Kind>
+    ensures { result ≡ specs.kind_at kinds.now place }
+{
     match pick(kinds, place) { Some(it) => *it, None => None }
 }
 
-fn texts(kinds: &[Option<Kind>], result: Kind) -> Result<Option<Kind>, Problem> {
+fn texts(kinds: &[Option<Kind>], gives: Kind) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.texts kinds.now gives }
+{
     all_are(kinds, Kind::Text)?;
-    Ok(Some(result))
+    Ok(Some(gives))
 }
 
-pub(crate) fn same_kind(a: Kind, b: Kind) -> bool {
+pub(crate) fn same_kind(a: Kind, b: Kind) -> bool
+    ensures { result ≡ specs.same_kind a b }
+{
     a == b
 }
 
-fn all_are(kinds: &[Option<Kind>], wanted: Kind) -> Result<(), Problem> {
+fn all_are(kinds: &[Option<Kind>], wanted: Kind) -> Result<(), Problem>
+    ensures { result ≡ specs.all_are kinds.now wanted }
+{
     for kind in kinds { is_or_null(*kind, wanted)?; }
     Ok(())
 }
 
-pub(crate) fn is_or_null(kind: Option<Kind>, wanted: Kind) -> Result<(), Problem> {
+pub(crate) fn is_or_null(kind: Option<Kind>, wanted: Kind) -> Result<(), Problem>
+    ensures { result ≡ specs.is_or_null kind wanted }
+{
     match kind {
         Some(it) => if same_kind(it, wanted) { Ok(()) } else { Err(Problem::WrongKind) },
         None => Ok(()),
     }
 }
 
-pub(crate) fn numeric(kind: Option<Kind>) -> Result<Option<Kind>, Problem> {
+pub(crate) fn numeric(kind: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.numeric kind }
+{
     match kind {
         Some(Kind::Bool) => Err(Problem::WrongKind),
         Some(Kind::Text) => Err(Problem::WrongKind),
@@ -320,7 +392,9 @@ pub(crate) fn numeric(kind: Option<Kind>) -> Result<Option<Kind>, Problem> {
 }
 
 /// The kind that holds both. An integer fits in a float.
-pub(crate) fn join_kinds(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+pub(crate) fn join_kinds(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.join_kinds a b }
+{
     let (Some(x), Some(y)) = (a, b) else { return Ok(if a.is_none() { b } else { a }); };
     if same_kind(x, y) { return Ok(a); }
     match (x, y) {
@@ -330,7 +404,9 @@ pub(crate) fn join_kinds(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind
     }
 }
 
-pub(crate) fn shared(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem> {
+pub(crate) fn shared(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.shared kinds.now }
+{
     let mut found = None;
     for kind in kinds { found = join_kinds(found, *kind)?; }
     Ok(found)

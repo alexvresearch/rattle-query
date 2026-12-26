@@ -1,0 +1,274 @@
+-- The named functions.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.F64 use sqrt as float_sqrt
+from Rattle.core.specs.Numbers.F64.Plain use ties_away, to_whole, toward_negative, toward_positive
+from Rattle.core.specs.Numbers.Int use least
+from Rattle.core.specs.Traits.Cmp use Ordering, list_eq
+from Rattle.query.types use Cell, Error, Kind, Problem
+from Rattle.query.types use cells-Item, syntax-Function
+from Rattle.query.specs.Cells use Answer, Outcome, compare, concat, give, is_null, known, maybe, real, rounded, starts
+from Rattle.query.specs.Lexing use Text, between, raised, spelling, strip, then_ok
+from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, neg
+from Rattle.core.specs.Numbers.F64 use zero as float_zero
+from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ, neg_ℤ, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌, map
+
+abbrev pub Cells : Type 0
+Cells = List (RefValue Cell)
+
+abbrev pub accepts : syntax-Function → ℕ → Bool
+accepts syntax-Function.Coalesce n = leb 1 n
+accepts syntax-Function.Concat n = leb 1 n
+accepts syntax-Function.Greatest n = leb 1 n
+accepts syntax-Function.Least n = leb 1 n
+accepts syntax-Function.NullIf n = eqb n 2
+accepts syntax-Function.Replace n = eqb n 3
+accepts syntax-Function.Substr n = eqb n 2 || eqb n 3
+accepts _ n = eqb n 1
+
+abbrev pub lower : ℕ → ℕ
+lower b = cond (leb 65 b && leb b 90) (b + 32) b
+
+abbrev pub lowered : Text → Text
+lowered = map lower
+
+abbrev pub characters : Text → ℕ
+characters [] = 0
+characters (b ∷ rest) = cond (starts b) (1 + characters rest) (characters rest)
+
+-- The bytes of the characters after the first `first`, up to number `last`.
+abbrev pub slice_from : ℤ → ℤ → ℕ → Text → Text
+slice_from _ _ _ [] = []
+slice_from first last count (b ∷ rest) =
+  let now = cond (starts b) (count + 1) count in
+  cond (ltb_ℤ first (pos now) && leb_ℤ (pos now) last) (b ∷ slice_from first last now rest) (slice_from first last now rest)
+
+abbrev pub slice : Text → ℤ → ℤ → Text
+slice text first last = slice_from first last 0 text
+
+abbrev pub window_start : ℕ → ℤ → ℤ
+window_start size start = cond (ltb_ℤ start (pos 0)) (pos size +ℤ start) (cond (eqb_ℤ start (pos 0)) (pos 0) (start -ℤ pos 1))
+
+abbrev pub window : ℕ → ℤ → Option ℤ → ℤ × ℤ
+window size start None = (window_start size start, pos size)
+window size start (Some length) =
+  let first = window_start size start in
+  let count = cond (eqb_ℤ start (pos 0) && ltb_ℤ (pos 0) length) (length -ℤ pos 1) length in
+  cond (ltb_ℤ count (pos 0)) (first +ℤ count, first) (first, first +ℤ count)
+
+abbrev pub same_bytes : Text → Text → Bool
+same_bytes = list_eq eqb
+
+abbrev pub begins : Text → Text → Bool
+begins text start = leb (length start) (length text) && same_bytes (between text 0 (length start)) start
+
+-- `skip` counts the bytes left of a part that has been replaced.
+abbrev pub replaced_from : Text → Text → Text → ℕ → ℕ → Text → Text
+replaced_from _ _ _ _ _ [] = []
+replaced_from text old new skip place (b ∷ rest) =
+  cond (ltb 0 skip) (replaced_from text old new (skip - 1) (place + 1) rest)
+    (cond (begins (between text place (length text)) old)
+      (new ++ replaced_from text old new (length old - 1) (place + 1) rest)
+      (b ∷ replaced_from text old new skip (place + 1) rest))
+
+abbrev pub replaced : Text → Text → Text → Text
+replaced text old new = cond (eqb (length old) 0) text (replaced_from text old new 0 0 text)
+
+abbrev pub on_text : syntax-Function → Text → Outcome
+on_text syntax-Function.Length text = Ok (Cell.Int (pos (characters text)))
+on_text syntax-Function.Lower text = Ok (Cell.Text (spelling (lowered text)))
+on_text syntax-Function.Upper text = Ok (Cell.Text (spelling (raised text)))
+on_text syntax-Function.Trim text = Ok (Cell.Text (spelling (strip true true text)))
+on_text syntax-Function.LTrim text = Ok (Cell.Text (spelling (strip true false text)))
+on_text syntax-Function.RTrim text = Ok (Cell.Text (spelling (strip false true text)))
+on_text _ _ = Err Problem.WrongKind
+
+abbrev pub on_float : syntax-Function → Float → Outcome
+on_float syntax-Function.Abs x = Ok (Cell.Float (cond (lt x float_zero) (neg x) x))
+on_float syntax-Function.Ceil x = Ok (real (to_whole toward_positive binary64 x))
+on_float syntax-Function.Floor x = Ok (real (to_whole toward_negative binary64 x))
+on_float syntax-Function.Round x = Ok (real (to_whole ties_away binary64 x))
+on_float syntax-Function.Sqrt x = Ok (real (float_sqrt (maybe x)))
+on_float _ _ = Err Problem.WrongKind
+
+abbrev pub on_int : syntax-Function → ℤ → Outcome
+on_int syntax-Function.Abs n = cond (eqb_ℤ n (least 64)) (Err Problem.Overflow) (Ok (Cell.Int (cond (ltb_ℤ n (pos 0)) (neg_ℤ n) n)))
+on_int syntax-Function.Sqrt n = on_float syntax-Function.Sqrt (rounded n)
+on_int syntax-Function.Ceil n = Ok (Cell.Int n)
+on_int syntax-Function.Floor n = Ok (Cell.Int n)
+on_int syntax-Function.Round n = Ok (Cell.Int n)
+on_int _ _ = Err Problem.WrongKind
+
+abbrev pub single : syntax-Function → Cell → Outcome
+single _ Cell.Null = Ok Cell.Null
+single f (Cell.Int it) = on_int f it
+single f (Cell.Float it) = on_float f it
+single f (Cell.Text it) = on_text f it
+single _ (Cell.Bool _) = Err Problem.WrongKind
+
+abbrev pub cut : Text → ℤ → Option ℤ → Outcome
+cut text start size =
+  let part = window (characters text) start size in
+  Ok (Cell.Text (spelling (slice text part.0 part.1)))
+
+abbrev pub cut_cells : Cell → Cell → Option (RefValue Cell) → Outcome
+cut_cells (Cell.Text text) (Cell.Int start) None = cut text start None
+cut_cells (Cell.Text text) (Cell.Int start) (Some size) = elim size.now [
+    Cell.Int it ↦ cut text start (Some it) | _ ↦ Err Problem.WrongKind ]
+cut_cells _ _ _ = Err Problem.WrongKind
+
+abbrev pub substr : Cells → Outcome
+substr cells = elim (get_elem? cells 0) [
+    None ↦ Err Problem.WrongKind
+  | Some text ↦ elim (get_elem? cells 1) [
+      None ↦ Err Problem.WrongKind
+    | Some start ↦ cut_cells text.now start.now (get_elem? cells 2) ] ]
+
+abbrev pub replace_cells : Cell → Cell → Cell → Outcome
+replace_cells (Cell.Text text) (Cell.Text old) (Cell.Text new) = Ok (Cell.Text (spelling (replaced text old new)))
+replace_cells _ _ _ = Err Problem.WrongKind
+
+abbrev pub replace : Cells → Outcome
+replace cells = elim (get_elem? cells 0) [
+    None ↦ Err Problem.WrongKind
+  | Some text ↦ elim (get_elem? cells 1) [
+      None ↦ Err Problem.WrongKind
+    | Some old ↦ elim (get_elem? cells 2) [
+        None ↦ Err Problem.WrongKind
+      | Some new ↦ replace_cells text.now old.now new.now ] ] ]
+
+-- Every argument, or the first error among them.
+abbrev pub all_known : List cells-Item → Result Cells Error
+all_known [] = Ok []
+all_known (item ∷ rest) = then_ok (known item) (λ cell. then_ok (all_known rest) (λ cells. Ok (record { now = cell } ∷ cells)))
+
+abbrev pub any_null : Cells → Bool
+any_null [] = false
+any_null (cell ∷ rest) = is_null cell.now || any_null rest
+
+-- The first value that isn't null. Errors after it don't matter.
+abbrev pub coalesce : List cells-Item → Answer
+coalesce [] = Ok Cell.Null
+coalesce (item ∷ rest) = then_ok (known item) (λ cell. cond (is_null cell) (coalesce rest) (Ok cell))
+
+abbrev pub is_beyond : Cell → Cell → Ordering → Bool
+is_beyond cell best wanted = elim (compare cell best) [
+    None ↦ false
+  | Some Ordering.Less ↦ elim wanted [ Ordering.Less ↦ true | _ ↦ false ]
+  | Some Ordering.Equal ↦ false
+  | Some Ordering.Greater ↦ elim wanted [ Ordering.Greater ↦ true | _ ↦ false ] ]
+
+abbrev pub extreme_from : Ordering → Cell → Cells → Cell
+extreme_from _ best [] = best
+extreme_from wanted best (cell ∷ rest) =
+  extreme_from wanted (cond (is_null best || is_beyond cell.now best wanted) cell.now best) rest
+
+abbrev pub extreme : Cells → Ordering → Cell
+extreme cells wanted = extreme_from wanted Cell.Null cells
+
+abbrev pub concat_from : Cell → Cells → Cell
+concat_from text [] = text
+concat_from text (cell ∷ rest) = concat_from (concat text cell.now) rest
+
+abbrev pub concatenated : Cells → Cell
+concatenated = concat_from (Cell.Text [])
+
+abbrev pub null_if : Cells → Cell
+null_if cells = elim (get_elem? cells 0) [
+    None ↦ Cell.Null
+  | Some first ↦ elim (get_elem? cells 1) [
+      None ↦ Cell.Null
+    | Some second ↦ elim (compare first.now second.now) [ Some Ordering.Equal ↦ Cell.Null | _ ↦ first.now ] ] ]
+
+abbrev pub on_first : syntax-Function → Cells → Outcome
+on_first f cells = elim (get_elem? cells 0) [ Some cell ↦ single f cell.now | None ↦ Err Problem.Arguments ]
+
+abbrev pub on_arguments : syntax-Function → Cells → Outcome
+on_arguments syntax-Function.Concat cells = Ok (concatenated cells)
+on_arguments syntax-Function.Greatest cells = Ok (extreme cells Ordering.Greater)
+on_arguments syntax-Function.Least cells = Ok (extreme cells Ordering.Less)
+on_arguments syntax-Function.NullIf cells = Ok (null_if cells)
+on_arguments syntax-Function.Substr cells = cond (any_null cells) (Ok Cell.Null) (substr cells)
+on_arguments syntax-Function.Replace cells = cond (any_null cells) (Ok Cell.Null) (replace cells)
+on_arguments f cells = cond (any_null cells) (Ok Cell.Null) (on_first f cells)
+
+abbrev pub settled : Answer → cells-Item
+settled (Ok cell) = cells-Item.Own cell
+settled (Err error) = cells-Item.Fault error
+
+abbrev pub call : syntax-Function → List cells-Item → ℕ → cells-Item
+call syntax-Function.Coalesce items _ = settled (coalesce items)
+call f items at = elim (all_known items) [ Err error ↦ cells-Item.Fault error | Ok cells ↦ give (on_arguments f cells) at ]
+
+-- Kinds. None stands for a null whose kind is open.
+
+abbrev pub Kinds : Type 0
+Kinds = List (Option Kind)
+
+abbrev pub Wide : Type 0
+Wide = Result (Option Kind) Problem
+
+abbrev pub kind_at : Kinds → ℕ → Option Kind
+kind_at kinds place = elim (get_elem? kinds place) [ Some it ↦ it | None ↦ None ]
+
+abbrev pub same_kind : Kind → Kind → Bool
+same_kind Kind.Bool Kind.Bool = true
+same_kind Kind.Int Kind.Int = true
+same_kind Kind.Float Kind.Float = true
+same_kind Kind.Text Kind.Text = true
+same_kind _ _ = false
+
+abbrev pub is_or_null : Option Kind → Kind → Result ⊤ Problem
+is_or_null None _ = Ok tt
+is_or_null (Some it) wanted = cond (same_kind it wanted) (Ok tt) (Err Problem.WrongKind)
+
+abbrev pub all_are : Kinds → Kind → Result ⊤ Problem
+all_are [] _ = Ok tt
+all_are (kind ∷ rest) wanted = then_ok (is_or_null kind wanted) (λ _. all_are rest wanted)
+
+abbrev pub texts : Kinds → Kind → Wide
+texts kinds result = then_ok (all_are kinds Kind.Text) (λ _. Ok (Some result))
+
+abbrev pub numeric : Option Kind → Wide
+numeric (Some Kind.Bool) = Err Problem.WrongKind
+numeric (Some Kind.Text) = Err Problem.WrongKind
+numeric other = Ok other
+
+-- The kind that holds both. An integer fits in a float.
+abbrev pub join_kinds : Option Kind → Option Kind → Wide
+join_kinds None b = Ok b
+join_kinds a None = Ok a
+join_kinds (Some x) (Some y) = cond (same_kind x y) (Ok (Some x))
+  (cond (same_kind x Kind.Int && same_kind y Kind.Float || same_kind x Kind.Float && same_kind y Kind.Int)
+    (Ok (Some Kind.Float)) (Err Problem.WrongKind))
+
+abbrev pub shared_from : Option Kind → Kinds → Wide
+shared_from found [] = Ok found
+shared_from found (kind ∷ rest) = then_ok (join_kinds found kind) (λ next. shared_from next rest)
+
+abbrev pub shared : Kinds → Wide
+shared = shared_from None
+
+abbrev pub answer : syntax-Function → Kinds → Wide
+answer syntax-Function.Concat _ = Ok (Some Kind.Text)
+answer syntax-Function.Coalesce kinds = shared kinds
+answer syntax-Function.Greatest kinds = shared kinds
+answer syntax-Function.Least kinds = shared kinds
+answer syntax-Function.NullIf kinds = then_ok (shared kinds) (λ _. Ok (kind_at kinds 0))
+answer syntax-Function.Substr kinds =
+  then_ok (is_or_null (kind_at kinds 0) Kind.Text) (λ _. then_ok (all_are (drop 1 kinds) Kind.Int) (λ _. Ok (Some Kind.Text)))
+answer syntax-Function.Replace kinds = texts kinds Kind.Text
+answer syntax-Function.Length kinds = texts kinds Kind.Int
+answer syntax-Function.Lower kinds = texts kinds Kind.Text
+answer syntax-Function.Upper kinds = texts kinds Kind.Text
+answer syntax-Function.Trim kinds = texts kinds Kind.Text
+answer syntax-Function.LTrim kinds = texts kinds Kind.Text
+answer syntax-Function.RTrim kinds = texts kinds Kind.Text
+answer syntax-Function.Sqrt kinds = then_ok (numeric (kind_at kinds 0)) (λ _. Ok (Some Kind.Float))
+answer _ kinds = numeric (kind_at kinds 0)

@@ -1,8 +1,12 @@
 //! Rows in order. Grouping, DISTINCT, ORDER BY and joins all use the same ordered index.
 
 use crate::Cell;
+use crate::lexer::pick;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+
+ghost { from std.Path use ◌≡◌ };
+ghost { from Rattle.std.specs.Collections.BTree use entries };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Drop)]
 pub(crate) enum Value<'a> {
@@ -29,17 +33,23 @@ pub(crate) struct Direction {
 }
 
 /// A number that rises with the float. Both zeros have 0.
-fn float_place(value: f64) -> i64 {
+fn float_place(value: f64) -> i64
+    ensures { result ≡ specs.float_place value }
+{
     if value == 0.0 { return 0; }
     let bits = value.to_bits();
     if bits < 9223372036854775808 { bits as i64 } else { -((bits - 9223372036854775808) as i64) }
 }
 
-fn ranked<'a>(value: Value<'a>, descending: bool) -> Rank<'a> {
+fn ranked<'a>(value: Value<'a>, descending: bool) -> Rank<'a>
+    ensures { result ≡ specs.ranked value descending }
+{
     if descending { Rank::Down(Reverse(value)) } else { Rank::Up(value) }
 }
 
-pub(crate) fn rank<'a>(cell: &'a Cell, order: Direction) -> Rank<'a> {
+pub(crate) fn rank<'a>(cell: &'a Cell, order: Direction) -> Rank<'a>
+    ensures { result ≡ specs.rank cell.now order }
+{
     match cell {
         Cell::Null => if order.nulls_first { Rank::NullFirst } else { Rank::NullLast },
         Cell::Bool(it) => ranked(Value::Bool(*it), order.descending),
@@ -50,32 +60,39 @@ pub(crate) fn rank<'a>(cell: &'a Cell, order: Direction) -> Rank<'a> {
 }
 
 /// Every row's ranks, one for each column. Columns without a direction rise with nulls first.
-pub(crate) fn row_keys<'a>(columns: &'a [Vec<Cell>], orders: &[Direction], size: usize) -> Vec<Vec<Rank<'a>>> {
+pub(crate) fn row_keys<'a>(columns: &'a [Vec<Cell>], orders: &[Direction], size: usize) -> Vec<Vec<Rank<'a>>>
+    ensures { result ≡ specs.row_keys columns.now orders.now size }
+{
     let mut keys = Vec::with_capacity(size);
-    let mut row = 0usize;
-    while row < size {
-        keys.push(row_key(columns, orders, row));
-        row += 1;
-    }
+    for row in 0..size { keys.push(row_key(columns, orders, row)); }
     keys
 }
 
-fn row_key<'a>(columns: &'a [Vec<Cell>], orders: &[Direction], row: usize) -> Vec<Rank<'a>> {
+fn order_at(orders: &[Direction], place: usize) -> Direction
+    ensures { result ≡ specs.order_at orders.now place }
+{
+    match pick(orders, place) {
+        Some(it) => *it,
+        None => Direction { descending: false, nulls_first: true },
+    }
+}
+
+fn row_key<'a>(columns: &'a [Vec<Cell>], orders: &[Direction], row: usize) -> Vec<Rank<'a>>
+    ensures { result ≡ specs.row_key columns.now orders.now row }
+{
     let mut key = Vec::with_capacity(columns.len());
     let mut place = 0usize;
     for cells in columns {
-        let order = match orders.get(place) {
-            Some(it) => *it,
-            None => Direction { descending: false, nulls_first: true },
-        };
-        key.push(if row < cells.len() { rank(&cells[row], order) } else { Rank::NullFirst });
+        key.push(match pick(cells, row) { Some(cell) => rank(cell, order_at(orders, place)), None => Rank::NullFirst });
         place += 1;
     }
     key
 }
 
 /// Each key with its rows from first to last, in the keys' order. Rows without a key are left out.
-pub(crate) fn buckets<'a, K: Ord + Drop>(keys: &'a [Option<K>]) -> BTreeMap<&'a K, Vec<usize>> {
+pub(crate) fn buckets<'a, K: Ord + Drop>(keys: &'a [Option<K>]) -> BTreeMap<&'a K, Vec<usize>>
+    ensures { entries result ≡ specs.buckets K-Ord.cmp keys.now }
+{
     let mut index: BTreeMap<&K, Vec<usize>> = BTreeMap::new();
     let mut row = 0usize;
     for cell in keys {
@@ -91,14 +108,18 @@ pub(crate) fn buckets<'a, K: Ord + Drop>(keys: &'a [Option<K>]) -> BTreeMap<&'a 
     index
 }
 
-fn all<K: Drop>(keys: Vec<K>) -> Vec<Option<K>> {
+fn all<K: Drop>(keys: Vec<K>) -> Vec<Option<K>>
+    ensures { result ≡ specs.all keys }
+{
     let mut output = Vec::with_capacity(keys.len());
     for key in keys { output.push(Some(key)); }
     output
 }
 
 /// The rows of each distinct key, in the keys' order.
-pub(crate) fn grouped<K: Ord + Drop>(keys: Vec<K>) -> Vec<Vec<usize>> {
+pub(crate) fn grouped<K: Ord + Drop>(keys: Vec<K>) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.grouped K-Ord.cmp keys }
+{
     let keys = all(keys);
     let mut groups = Vec::new();
     for entry in buckets(&keys) { groups.push(entry.1); }
@@ -106,14 +127,18 @@ pub(crate) fn grouped<K: Ord + Drop>(keys: Vec<K>) -> Vec<Vec<usize>> {
 }
 
 /// All rows in the keys' order. Rows with equal keys stay in their order.
-pub(crate) fn sorted<K: Ord + Drop>(keys: Vec<K>) -> Vec<usize> {
+pub(crate) fn sorted<K: Ord + Drop>(keys: Vec<K>) -> Vec<usize>
+    ensures { result ≡ specs.sorted K-Ord.cmp keys }
+{
     let mut rows = Vec::with_capacity(keys.len());
     for group in &grouped(keys) { rows.extend_from_slice(group); }
     rows
 }
 
 /// The first row of each distinct key, in row order.
-pub(crate) fn firsts<K: Ord + Drop>(keys: &[K]) -> Vec<usize> {
+pub(crate) fn firsts<K: Ord + Drop>(keys: &[K]) -> Vec<usize>
+    ensures { result ≡ specs.firsts K-Ord.cmp keys.now }
+{
     let mut seen: BTreeSet<&K> = BTreeSet::new();
     let mut rows = Vec::new();
     let mut row = 0usize;
@@ -125,12 +150,17 @@ pub(crate) fn firsts<K: Ord + Drop>(keys: &[K]) -> Vec<usize> {
 }
 
 /// The first row of each distinct key that is among the others, or that isn't.
-pub(crate) fn filtered<K: Ord + Drop>(keys: &[K], others: &[K], wanted: bool) -> Vec<usize> {
+pub(crate) fn filtered<K: Ord + Drop>(keys: &[K], others: &[K], wanted: bool) -> Vec<usize>
+    ensures { result ≡ specs.filtered K-Ord.cmp keys.now others.now wanted }
+{
     let mut known: BTreeSet<&K> = BTreeSet::new();
     for key in others { let _ = known.insert(key); }
     let mut rows = Vec::new();
     for row in &firsts(keys) {
-        if *row < keys.len() && known.contains(&keys[*row]) == wanted { rows.push(*row); }
+        if let Some(key) = pick(keys, *row) {
+            let found = known.contains(key);
+            if if wanted { found } else { !found } { rows.push(*row); }
+        }
     }
     rows
 }
