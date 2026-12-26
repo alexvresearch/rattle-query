@@ -1,0 +1,525 @@
+-- Names to columns, and the kinds of expressions.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table
+from Rattle.query.types use
+    binder-Clue, binder-Output, binder-Pair, binder-Place, binder-Scope, syntax-Binary, syntax-Function,
+    syntax-Item, syntax-Label, syntax-Op, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary
+from Rattle.query.specs.Functions use Kinds, Wide, accepts, answer, is_or_null, join_kinds, kind_at, numeric, same_kind, shared
+from Rattle.query.specs.Lexing use Parsed, Text, between, fault, same, same_name, spelling, then_ok
+from Rattle.query.specs.Rows use Steps, column_at, plus, split_last, takes
+from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
+from RattleIeee.Compare use eq
+from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ, pos, positive_part, ℤ
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌, map
+
+abbrev pub located : {T : Type 0} → Result T Problem → ℕ → Parsed T
+located (Ok it) _ = Ok it
+located (Err problem) at = fault at problem
+
+abbrev pub is_empty : {T : Type 0} → List T → Bool
+is_empty items = eqb (length items) 0
+
+abbrev pub has_name : List Text → Text → Bool
+has_name [] _ = false
+has_name (other ∷ rest) name = same_name other name || has_name rest name
+
+-- The column with this name in one table. A second one is an error.
+abbrev pub in_table_from : Text → ℕ → ℕ → Option ℕ → List Column-Type → Parsed (Option ℕ)
+in_table_from _ _ _ found [] = Ok found
+in_table_from name at index found (column ∷ rest) =
+  cond (same_name column.name name)
+    (elim found [ Some _ ↦ fault at Problem.AmbiguousColumn | None ↦ in_table_from name at (index + 1) (Some index) rest ])
+    (in_table_from name at (index + 1) found rest)
+
+abbrev pub in_table : Table → Text → ℕ → Parsed (Option ℕ)
+in_table table name at = in_table_from name at 0 None table.columns
+
+abbrev pub Written : Type 0
+Written = Option (RefValue Text)
+
+abbrev pub allows : binder-Place → Written → Bool
+allows _ None = true
+allows place (Some name) = same_name place.alias.now name.now
+
+abbrev pub is_written : Written → Bool
+is_written None = false
+is_written (Some _) = true
+
+-- Every column that a name stands for. Several do after a join with USING, and only then.
+abbrev pub resolve_from : Written → Text → ℕ → ℕ → List (ℕ × ℕ) → List binder-Place → Parsed (List (ℕ × ℕ))
+resolve_from _ _ at _ found [] = cond (is_empty found) (fault at Problem.UnknownColumn) (Ok found)
+resolve_from table name at source found (place ∷ rest) =
+  cond (allows place table)
+    (then_ok (in_table place.table.now name at) (λ it. elim it [
+        None ↦ resolve_from table name at (source + 1) found rest
+      | Some column ↦ cond (not (is_empty found) && (is_written table || not (has_name place.using.now name)))
+          (fault at Problem.AmbiguousColumn)
+          (resolve_from table name at (source + 1) (found ++ [ (source, column) ]) rest) ]))
+    (resolve_from table name at (source + 1) found rest)
+
+abbrev pub resolve : List binder-Place → Written → Text → ℕ → Parsed (List (ℕ × ℕ))
+resolve places table name at = resolve_from table name at 0 [] places
+
+abbrev pub step : syntax-Op → ℕ → syntax-Step
+step op at = record { op = op; at = at }
+
+abbrev pub column_steps : ℕ → List (ℕ × ℕ) → Steps
+column_steps at = map (λ it. step (syntax-Op.Column it.0 it.1) at)
+
+abbrev pub columns_of : List (ℕ × ℕ) → ℕ → Steps
+columns_of found at = column_steps at found
+  ++ cond (ltb 1 (length found)) [ step (syntax-Op.Call syntax-Function.Coalesce (length found)) at ] []
+
+abbrev pub only_column : List Table → ℕ → ℕ → Parsed (List Cell)
+only_column done index at = elim (get_elem? done index) [
+    None ↦ fault at Problem.UnknownTable
+  | Some table ↦ cond (eqb (length table.columns) 1) (Ok (column_at table 0)) (fault at Problem.ColumnCount) ]
+
+-- The value of a query that is used as one.
+abbrev pub scalar : List Table → ℕ → ℕ → Parsed Cell
+scalar done index at = then_ok (only_column done index at) (λ column.
+  cond (ltb 1 (length column)) (fault at Problem.RowCount)
+    (Ok (elim (get_elem? column 0) [ Some cell ↦ cell | None ↦ Cell.Null ])))
+
+abbrev pub table_size : Table → ℕ
+table_size table = elim (get_elem? table.columns 0) [ Some column ↦ length column.cells | None ↦ 0 ]
+
+abbrev pub has_rows : List Table → ℕ → Bool
+has_rows done index = elim (get_elem? done index) [ Some table ↦ ltb 0 (table_size table) | None ↦ false ]
+
+abbrev pub only : syntax-Op → ℕ → Steps
+only op at = [ step op at ]
+
+abbrev pub written : Option Text → Written
+written None = None
+written (Some it) = Some (record { now = it })
+
+abbrev pub bind_step : syntax-Step → binder-Scope → Parsed Steps
+bind_step it scope = elim it.op [
+    syntax-Op.Name table name ↦ then_ok (resolve scope.places.now (written table) name it.at) (λ found. Ok (columns_of found it.at))
+  | syntax-Op.Parameter index ↦ elim (get_elem? scope.values.now index) [
+        Some cell ↦ Ok (only (syntax-Op.Literal cell) it.at) | None ↦ fault it.at Problem.MissingParameter ]
+  | syntax-Op.Scalar index ↦ then_ok (scalar scope.done.now index it.at) (λ cell. Ok (only (syntax-Op.Literal cell) it.at))
+  | syntax-Op.Exists index ↦ Ok (only (syntax-Op.Literal (Cell.Bool (has_rows scope.done.now index))) it.at)
+  | _ ↦ Ok [ it ] ]
+
+-- One list for each item, joined in order.
+abbrev pub joined_each : {A B : Type 0} → (A → Parsed (List B)) → List A → Parsed (List B)
+joined_each _ [] = Ok []
+joined_each make (it ∷ rest) = then_ok (make it) (λ first. then_ok (joined_each make rest) (λ more. Ok (first ++ more)))
+
+-- One answer for each item, or the first error.
+abbrev pub each : {A B : Type 0} → (A → Parsed B) → List A → Parsed (List B)
+each _ [] = Ok []
+each make (it ∷ rest) = then_ok (make it) (λ first. then_ok (each make rest) (λ more. Ok (first ∷ more)))
+
+abbrev pub bind : Steps → binder-Scope → Parsed Steps
+bind steps scope = joined_each (λ it. bind_step it scope) steps
+
+-- Kinds
+
+abbrev pub kind_of : Cell → Option Kind
+kind_of Cell.Null = None
+kind_of (Cell.Bool _) = Some Kind.Bool
+kind_of (Cell.Int _) = Some Kind.Int
+kind_of (Cell.Float _) = Some Kind.Float
+kind_of (Cell.Text _) = Some Kind.Text
+
+abbrev pub column_kind : List binder-Place → ℕ → ℕ → Option Kind
+column_kind places source column = elim (get_elem? places source) [
+    None ↦ None
+  | Some place ↦ elim (get_elem? place.table.now.columns column) [ Some it ↦ Some it.kind | None ↦ None ] ]
+
+abbrev pub within_kind : List Table → ℕ → ℕ → Parsed (Option Kind)
+within_kind done index at = then_ok (only_column done index at) (λ _. Ok (elim (get_elem? done index) [
+    None ↦ None
+  | Some table ↦ elim (get_elem? table.columns 0) [ Some column ↦ Some column.kind | None ↦ None ] ]))
+
+abbrev pub both_are : Kind → Kind → Option Kind → Option Kind → Wide
+both_are wanted gives a b = then_ok (is_or_null a wanted) (λ _. then_ok (is_or_null b wanted) (λ _. Ok (Some gives)))
+
+abbrev pub logical : Option Kind → Option Kind → Wide
+logical = both_are Kind.Bool Kind.Bool
+
+abbrev pub matching : Option Kind → Option Kind → Wide
+matching = both_are Kind.Text Kind.Bool
+
+abbrev pub arithmetic : Option Kind → Option Kind → Wide
+arithmetic a b = then_ok (numeric a) (λ x. then_ok (numeric b) (λ y. join_kinds x y))
+
+abbrev pub binary_kind : syntax-Binary → Option Kind → Option Kind → Wide
+binary_kind syntax-Binary.And a b = logical a b
+binary_kind syntax-Binary.Or a b = logical a b
+binary_kind syntax-Binary.Like a b = matching a b
+binary_kind syntax-Binary.ILike a b = matching a b
+binary_kind syntax-Binary.Concat _ _ = Ok (Some Kind.Text)
+binary_kind syntax-Binary.Add a b = arithmetic a b
+binary_kind syntax-Binary.Subtract a b = arithmetic a b
+binary_kind syntax-Binary.Multiply a b = arithmetic a b
+binary_kind syntax-Binary.Divide a b = arithmetic a b
+binary_kind syntax-Binary.Remainder a b = both_are Kind.Int Kind.Int a b
+binary_kind _ a b = then_ok (join_kinds a b) (λ _. Ok (Some Kind.Bool))
+
+abbrev pub unary_kind : syntax-Unary → Option Kind → Wide
+unary_kind syntax-Unary.Negate a = numeric a
+unary_kind syntax-Unary.Not a = logical a a
+
+-- The kinds of the answers in WHEN a THEN b … ELSE z, whose conditions fit the wanted kind.
+abbrev pub arms_from : Option Kind → Bool → Option Kind → Kinds → Wide
+arms_from _ _ found [] = Ok found
+arms_from wanted is_test found (kind ∷ rest) =
+  cond (is_test && ltb 0 (length rest))
+    (then_ok (join_kinds wanted kind) (λ _. arms_from wanted (not is_test) found rest))
+    (then_ok (join_kinds found kind) (λ next. arms_from wanted (not is_test) next rest))
+
+abbrev pub arms_kind : Kinds → Option Kind → Wide
+arms_kind kinds wanted = arms_from wanted true None kinds
+
+abbrev pub same_group : Kinds → Wide
+same_group kinds = then_ok (shared kinds) (λ _. Ok (Some Kind.Bool))
+
+abbrev pub call_kind : syntax-Function → ℕ → Kinds → Wide
+call_kind function count kinds = cond (accepts function count) (answer function kinds) (Err Problem.Arguments)
+
+abbrev pub step_kind : syntax-Step → binder-Scope → Kinds → Parsed (Option Kind)
+step_kind it scope kinds = elim it.op [
+    syntax-Op.Column source column ↦ Ok (column_kind scope.places.now source column)
+  | syntax-Op.Literal cell ↦ Ok (kind_of cell)
+  | syntax-Op.Unary op ↦ located (unary_kind op (kind_at kinds 0)) it.at
+  | syntax-Op.Binary op ↦ located (binary_kind op (kind_at kinds 0) (kind_at kinds 1)) it.at
+  | syntax-Op.Between ↦ located (same_group kinds) it.at
+  | syntax-Op.In _ ↦ located (same_group kinds) it.at
+  | syntax-Op.Case _ ↦ located (arms_kind kinds (Some Kind.Bool)) it.at
+  | syntax-Op.Match _ ↦ located (arms_kind (drop 1 kinds) (kind_at kinds 0)) it.at
+  | syntax-Op.Cast kind ↦ Ok (Some kind)
+  | syntax-Op.Call function count ↦ located (call_kind function count kinds) it.at
+  | syntax-Op.Within index ↦ then_ok (within_kind scope.done.now index it.at) (λ other.
+      then_ok (located (join_kinds (kind_at kinds 0) other) it.at) (λ _. Ok (Some Kind.Bool)))
+  | syntax-Op.Summary _ ↦ fault it.at Problem.MisplacedAggregate
+  | _ ↦ fault it.at Problem.UnknownColumn ]
+
+-- The kinds on the stack after these steps.
+abbrev pub infer_from : binder-Scope → Kinds → Steps → Parsed Kinds
+infer_from _ stack [] = Ok stack
+infer_from scope stack (it ∷ rest) =
+  let parts = split_last stack (takes it.op) in
+  then_ok (step_kind it scope parts.1) (λ kind. infer_from scope (parts.0 ++ [ kind ]) rest)
+
+abbrev pub infer : Steps → binder-Scope → Parsed (Option Kind)
+infer steps scope = then_ok (infer_from scope [] steps) (λ stack. Ok (kind_at stack 0))
+
+abbrev pub place_of : Steps → ℕ
+place_of steps = elim (get_elem? steps (length steps - 1)) [ Some it ↦ it.at | None ↦ 0 ]
+
+abbrev pub is_condition : Steps → binder-Scope → Parsed ⊤
+is_condition steps scope = cond (is_empty steps) (Ok tt)
+  (then_ok (infer steps scope) (λ kind. located (is_or_null kind Kind.Bool) (place_of steps)))
+
+abbrev pub condition : Steps → binder-Scope → Parsed Steps
+condition steps scope = then_ok (bind steps scope) (λ bound. then_ok (is_condition bound scope) (λ _. Ok bound))
+
+abbrev pub or_text : Option Kind → Kind
+or_text (Some it) = it
+or_text None = Kind.Text
+
+abbrev pub total_kind : syntax-Summary → Option Kind → Parsed Kind
+total_kind summary input = elim summary.total [
+    syntax-Total.Rows ↦ Ok Kind.Int
+  | syntax-Total.Count ↦ Ok Kind.Int
+  | syntax-Total.Sum ↦ then_ok (located (numeric input) summary.at) (λ kind. Ok (elim kind [ Some it ↦ it | None ↦ Kind.Int ]))
+  | syntax-Total.Avg ↦ then_ok (located (numeric input) summary.at) (λ _. Ok Kind.Float)
+  | _ ↦ Ok (or_text input) ]
+
+-- Outputs
+
+abbrev pub sole : Steps → Option (RefValue syntax-Op)
+sole steps = cond (eqb (length steps) 1) (elim (get_elem? steps 0) [ Some it ↦ Some (record { now = it.op }) | None ↦ None ]) None
+
+abbrev pub name_or : Text → Option (RefValue syntax-Op) → Text
+name_or other None = other
+name_or other (Some op) = elim op.now [ syntax-Op.Name _ name ↦ name | _ ↦ other ]
+
+abbrev pub label : Text → syntax-Label → Steps → Text
+label _ (syntax-Label.Given name) _ = name
+label sql (syntax-Label.Text start end) steps = name_or (spelling (between sql start end)) (sole steps)
+
+-- Whether a later source shares this column through USING.
+abbrev pub shared_from_place : ℕ → Text → ℕ → List binder-Place → Bool
+shared_from_place _ _ _ [] = false
+shared_from_place source name index (place ∷ rest) =
+  ltb source index && has_name place.using.now name || shared_from_place source name (index + 1) rest
+
+abbrev pub shared_later : List binder-Place → ℕ → Text → Bool
+shared_later places source name = shared_from_place source name 0 places
+
+abbrev pub output : Steps → Text → binder-Output
+output steps name = record { steps = steps; name = name }
+
+-- In a whole star, a column shared by USING comes once, from the first source.
+abbrev pub star_from : List binder-Place → ℕ → List Text → Bool → ℕ → ℕ → List Column-Type → List binder-Output
+star_from _ _ _ _ _ _ [] = []
+star_from places source using whole at index (column ∷ rest) =
+  let name = column.name in
+  let op = cond (whole && shared_later places source name) (syntax-Op.Name None name) (syntax-Op.Column source index) in
+  let more = star_from places source using whole at (index + 1) rest in
+  cond (not whole || not (has_name using name)) (output (only op at) name ∷ more) more
+
+abbrev pub star : List binder-Place → ℕ → binder-Place → Bool → ℕ → List binder-Output
+star places source place whole at = star_from places source place.using.now whole at 0 place.table.now.columns
+
+abbrev pub stars_from : List binder-Place → Written → ℕ → ℕ → List binder-Place → List binder-Output
+stars_from _ _ _ _ [] = []
+stars_from places table at source (place ∷ rest) =
+  let more = stars_from places table at (source + 1) rest in
+  cond (allows place table) (star places source place (not (is_written table)) at ++ more) more
+
+abbrev pub any_allows : Written → List binder-Place → Bool
+any_allows _ [] = false
+any_allows table (place ∷ rest) = allows place table || any_allows table rest
+
+abbrev pub stars : List binder-Place → Written → ℕ → Parsed (List binder-Output)
+stars places table at = cond (any_allows table places) (Ok (stars_from places table at 0 places)) (fault at Problem.UnknownTable)
+
+abbrev pub covers : Text → syntax-Item → List binder-Place → Parsed (List binder-Output)
+covers _ (syntax-Item.All at) places = stars places None at
+covers _ (syntax-Item.AllOf table at) places = stars places (Some (record { now = table })) at
+covers sql (syntax-Item.Value steps given) _ = Ok [ output steps (label sql given steps) ]
+
+abbrev pub covered : Text → List syntax-Item → List binder-Place → Parsed (List binder-Output)
+covered sql items places = joined_each (λ item. covers sql item places) items
+
+abbrev pub bind_output : binder-Scope → binder-Output → Parsed binder-Output
+bind_output scope it = then_ok (bind it.steps scope) (λ steps. Ok (output steps it.name))
+
+abbrev pub bind_outputs : List binder-Output → binder-Scope → Parsed (List binder-Output)
+bind_outputs found scope = each (bind_output scope) found
+
+abbrev pub outputs : Text → List syntax-Item → binder-Scope → Parsed (List binder-Output)
+outputs sql items scope = then_ok (covered sql items scope.places.now) (λ found. bind_outputs found scope)
+
+abbrev pub output_named : List binder-Output → Text → Option Steps
+output_named [] _ = None
+output_named (it ∷ rest) name = cond (same_name it.name name) (Some it.steps) (output_named rest name)
+
+abbrev pub output_at : List binder-Output → ℤ → ℕ → Parsed Steps
+output_at outputs position at = cond (ltb_ℤ position (pos 1)) (fault at Problem.Position)
+  (elim (get_elem? outputs (positive_part position - 1)) [ Some it ↦ Ok it.steps | None ↦ fault at Problem.Position ])
+
+-- A position in the list of outputs, an output's name or anything else.
+pub data Target : Type 0 where
+  Position : ℤ → Target
+  Bare : Text → Target
+  Other : Target
+
+abbrev pub target_of_op : syntax-Op → Target
+target_of_op (syntax-Op.Literal cell) = elim cell [ Cell.Int position ↦ Position position | _ ↦ Other ]
+target_of_op (syntax-Op.Name table name) = elim table [ None ↦ Bare name | Some _ ↦ Other ]
+target_of_op _ = Other
+
+abbrev pub target_of : Option (RefValue syntax-Op) → Target
+target_of None = Other
+target_of (Some op) = target_of_op op.now
+
+abbrev pub bind_order : Steps → List binder-Output → binder-Scope → Parsed Steps
+bind_order steps outputs scope = elim (target_of (sole steps)) [
+    Position position ↦ output_at outputs position (place_of steps)
+  | Bare name ↦ elim (output_named outputs name) [ Some found ↦ Ok found | None ↦ bind steps scope ]
+  | Other ↦ bind steps scope ]
+
+-- A column comes before an output's name.
+abbrev pub bind_group : Steps → List binder-Output → binder-Scope → Parsed Steps
+bind_group steps outputs scope = elim (target_of (sole steps)) [
+    Position position ↦ output_at outputs position (place_of steps)
+  | Bare name ↦ elim (bind steps scope) [
+        Ok bound ↦ Ok bound
+      | Err error ↦ elim (output_named outputs name) [ Some found ↦ Ok found | None ↦ Err error ] ]
+  | Other ↦ bind steps scope ]
+
+abbrev pub bind_groups : List Steps → List binder-Output → binder-Scope → Parsed (List Steps)
+bind_groups groups outputs scope = each (λ steps. bind_group steps outputs scope) groups
+
+-- Grouping
+
+abbrev pub unary_number : syntax-Unary → ℕ
+unary_number syntax-Unary.Not = 0
+unary_number syntax-Unary.Negate = 1
+
+abbrev pub binary_number : syntax-Binary → ℕ
+binary_number syntax-Binary.Or = 0
+binary_number syntax-Binary.And = 1
+binary_number syntax-Binary.Equal = 2
+binary_number syntax-Binary.NotEqual = 3
+binary_number syntax-Binary.Same = 4
+binary_number syntax-Binary.Like = 5
+binary_number syntax-Binary.ILike = 6
+binary_number syntax-Binary.Less = 7
+binary_number syntax-Binary.LessEqual = 8
+binary_number syntax-Binary.Greater = 9
+binary_number syntax-Binary.GreaterEqual = 10
+binary_number syntax-Binary.Add = 11
+binary_number syntax-Binary.Subtract = 12
+binary_number syntax-Binary.Multiply = 13
+binary_number syntax-Binary.Divide = 14
+binary_number syntax-Binary.Remainder = 15
+binary_number syntax-Binary.Concat = 16
+
+abbrev pub function_number : syntax-Function → ℕ
+function_number syntax-Function.Abs = 0
+function_number syntax-Function.Ceil = 1
+function_number syntax-Function.Coalesce = 2
+function_number syntax-Function.Concat = 3
+function_number syntax-Function.Floor = 4
+function_number syntax-Function.Greatest = 5
+function_number syntax-Function.Least = 6
+function_number syntax-Function.Length = 7
+function_number syntax-Function.Lower = 8
+function_number syntax-Function.LTrim = 9
+function_number syntax-Function.NullIf = 10
+function_number syntax-Function.Replace = 11
+function_number syntax-Function.Round = 12
+function_number syntax-Function.RTrim = 13
+function_number syntax-Function.Sqrt = 14
+function_number syntax-Function.Substr = 15
+function_number syntax-Function.Trim = 16
+function_number syntax-Function.Upper = 17
+
+abbrev pub same_text : Option Text → Option Text → Bool
+same_text (Some a) (Some b) = same a b
+same_text None None = true
+same_text _ _ = false
+
+abbrev pub same_bool : Bool → Bool → Bool
+same_bool a b = cond a b (not b)
+
+abbrev pub same_cell : Cell → Cell → Bool
+same_cell Cell.Null Cell.Null = true
+same_cell (Cell.Bool a) (Cell.Bool b) = same_bool a b
+same_cell (Cell.Int a) (Cell.Int b) = eqb_ℤ a b
+same_cell (Cell.Float a) (Cell.Float b) = eq a b
+same_cell (Cell.Text a) (Cell.Text b) = same a b
+same_cell _ _ = false
+
+abbrev pub same_op : syntax-Op → syntax-Op → Bool
+same_op (syntax-Op.Name x i) (syntax-Op.Name y j) = same_text x y && same i j
+same_op (syntax-Op.Column x i) (syntax-Op.Column y j) = eqb x y && eqb i j
+same_op (syntax-Op.Literal x) (syntax-Op.Literal y) = same_cell x y
+same_op (syntax-Op.Parameter x) (syntax-Op.Parameter y) = eqb x y
+same_op (syntax-Op.Unary x) (syntax-Op.Unary y) = eqb (unary_number x) (unary_number y)
+same_op (syntax-Op.Binary x) (syntax-Op.Binary y) = eqb (binary_number x) (binary_number y)
+same_op syntax-Op.Between syntax-Op.Between = true
+same_op (syntax-Op.In x) (syntax-Op.In y) = eqb x y
+same_op (syntax-Op.Case x) (syntax-Op.Case y) = eqb x y
+same_op (syntax-Op.Match x) (syntax-Op.Match y) = eqb x y
+same_op (syntax-Op.Cast x) (syntax-Op.Cast y) = same_kind x y
+same_op (syntax-Op.Call x i) (syntax-Op.Call y j) = eqb (function_number x) (function_number y) && eqb i j
+same_op (syntax-Op.Summary x) (syntax-Op.Summary y) = eqb x y
+same_op (syntax-Op.Scalar x) (syntax-Op.Scalar y) = eqb x y
+same_op (syntax-Op.Exists x) (syntax-Op.Exists y) = eqb x y
+same_op (syntax-Op.Within x) (syntax-Op.Within y) = eqb x y
+same_op _ _ = false
+
+abbrev pub begins_from : Steps → ℕ → Steps → Bool
+begins_from _ _ [] = true
+begins_from steps place (it ∷ rest) = elim (get_elem? steps place) [
+    Some other ↦ same_op other.op it.op && begins_from steps (place + 1) rest | None ↦ false ]
+
+-- Whether the steps start with these, wherever both are written.
+abbrev pub starts_with : Steps → Steps → Bool
+starts_with steps key = begins_from steps 0 key
+
+abbrev pub key_from : Steps → Option (ℕ × ℕ) → ℕ → ℕ → List Steps → Option (ℕ × ℕ)
+key_from _ best _ _ [] = best
+key_from steps best size index (key ∷ rest) =
+  cond (ltb size (length key) && starts_with steps key)
+    (key_from steps (Some (index, length key)) (length key) (index + 1) rest)
+    (key_from steps best size (index + 1) rest)
+
+-- The longest key that the steps start with, and its length.
+abbrev pub key_at : Steps → List Steps → Option (ℕ × ℕ)
+key_at steps keys = key_from steps None 0 0 keys
+
+abbrev pub regroup_op : List Steps → syntax-Step → Parsed syntax-Step
+regroup_op keys it = elim it.op [
+    syntax-Op.Column _ _ ↦ fault it.at Problem.NotGrouped
+  | syntax-Op.Summary index ↦ Ok (step (syntax-Op.Column 0 (plus (length keys) index)) it.at)
+  | _ ↦ Ok it ]
+
+-- `skip` counts the steps left of a key that has been replaced.
+abbrev pub regroup_from : Steps → List Steps → ℕ → ℕ → Steps → Parsed Steps
+regroup_from _ _ _ _ [] = Ok []
+regroup_from steps keys skip place (it ∷ rest) =
+  cond (ltb 0 skip) (regroup_from steps keys (skip - 1) (place + 1) rest)
+    (elim (key_at (drop place steps) keys) [
+        Some key ↦ then_ok (regroup_from steps keys (key.1 - 1) (place + 1) rest) (λ more.
+          Ok (step (syntax-Op.Column 0 key.0) it.at ∷ more))
+      | None ↦ then_ok (regroup_op keys it) (λ first.
+          then_ok (regroup_from steps keys skip (place + 1) rest) (λ more. Ok (first ∷ more))) ])
+
+abbrev pub regroup : Steps → List Steps → Parsed Steps
+regroup steps keys = regroup_from steps keys 0 0 steps
+
+-- Join keys
+
+abbrev pub alike_kinds : Option Kind → Option Kind → Bool
+alike_kinds (Some a) (Some b) = same_kind a b
+alike_kinds _ _ = false
+
+abbrev pub Pairs : Type 0
+Pairs = List binder-Pair
+
+abbrev pub equal_pair : binder-Clue → binder-Clue → List binder-Place → ℕ → Pairs
+equal_pair (binder-Clue.Column x i) (binder-Clue.Column y j) places right =
+  cond (alike_kinds (column_kind places x i) (column_kind places y j))
+    (cond (eqb y right && ltb x right) [ record { source = x; left = i; right = j } ]
+      (cond (eqb x right && ltb y right) [ record { source = y; left = j; right = i } ] []))
+    []
+equal_pair _ _ _ _ = []
+
+abbrev pub pairs_of : binder-Clue → Pairs
+pairs_of (binder-Clue.Pairs pairs) = pairs
+pairs_of (binder-Clue.Column _ _) = []
+
+abbrev pub two_clues : List binder-Clue → (binder-Clue → binder-Clue → Pairs) → binder-Clue
+two_clues parts make = binder-Clue.Pairs (elim (get_elem? parts 0) [
+    None ↦ []
+  | Some a ↦ elim (get_elem? parts 1) [ None ↦ [] | Some b ↦ make a b ] ])
+
+abbrev pub clue_of_binary : syntax-Binary → List binder-Clue → List binder-Place → ℕ → binder-Clue
+clue_of_binary syntax-Binary.Equal parts places right = two_clues parts (λ a b. equal_pair a b places right)
+clue_of_binary syntax-Binary.And parts _ _ = two_clues parts (λ a b. pairs_of a ++ pairs_of b)
+clue_of_binary _ _ _ _ = binder-Clue.Pairs []
+
+abbrev pub clue : syntax-Op → List binder-Clue → List binder-Place → ℕ → binder-Clue
+clue (syntax-Op.Column source column) _ _ _ = binder-Clue.Column source column
+clue (syntax-Op.Binary op) parts places right = clue_of_binary op parts places right
+clue _ _ _ _ = binder-Clue.Pairs []
+
+abbrev pub clues_from : List binder-Place → ℕ → List binder-Clue → Steps → List binder-Clue
+clues_from _ _ stack [] = stack
+clues_from places right stack (it ∷ rest) =
+  let parts = split_last stack (takes it.op) in
+  clues_from places right (parts.0 ++ [ clue it.op parts.1 places right ]) rest
+
+-- Pairs of columns that are equal wherever the condition holds.
+abbrev pub equal_columns : Steps → List binder-Place → ℕ → Pairs
+equal_columns steps places right = elim (get_elem? (clues_from places right [] steps) 0) [ Some it ↦ pairs_of it | None ↦ [] ]
+
+abbrev pub equal_names : Text → List binder-Place → binder-Place → ℕ → Parsed Steps
+equal_names name before place at = then_ok (resolve before None name at) (λ found.
+  then_ok (in_table place.table.now name at) (λ it. elim it [
+      Some column ↦ Ok (columns_of found at ++ [ step (syntax-Op.Column (length before) column) at ] ++ [ step (syntax-Op.Binary syntax-Binary.Equal) at ])
+    | None ↦ fault at Problem.UnknownColumn ]))
+
+abbrev pub using_from : List binder-Place → binder-Place → ℕ → Bool → List Text → Parsed Steps
+using_from _ _ _ _ [] = Ok []
+using_from before place at is_first (name ∷ rest) =
+  then_ok (equal_names name before place at) (λ first.
+  then_ok (using_from before place at false rest) (λ more.
+    Ok (first ++ cond is_first [] [ step (syntax-Op.Binary syntax-Binary.And) at ] ++ more)))
+
+abbrev pub using_condition : List Text → List binder-Place → binder-Place → ℕ → Parsed Steps
+using_condition names before place at = using_from before place at true names

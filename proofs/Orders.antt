@@ -1,0 +1,62 @@
+-- The derived order of ranks is the one that the specification spells out.
+from RattleGenerated.Prelude use ThisTarget
+mod Orders {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use Ordering, and_then
+from Rattle.query.contracts {𝓁} use keys-Rank-impl-Ord-members, keys-Value-impl-Ord-members
+from Rattle.query.crate.needs use summary-distinct-loop-place-init-goal
+from Rattle.query.specs use firsts, items_at, rank_cmp, value_cmp
+from Rattle.query.types use keys-Rank, keys-Value
+from std.List use append-nil, append_assoc, ◌++◌
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+ends-there : (order : Ordering) → and_then order Ordering.Equal ≡ order
+ends-there Ordering.Less = refl
+ends-there Ordering.Equal = refl
+ends-there Ordering.Greater = refl
+
+value-order : (a b : keys-Value) → keys-Value-impl-Ord-members.cmp a b ≡ value_cmp a b
+value-order (keys-Value.Bool x) (keys-Value.Bool y) = ends-there (value_cmp (keys-Value.Bool x) (keys-Value.Bool y))
+value-order (keys-Value.Bool x) (keys-Value.Int y) = refl
+value-order (keys-Value.Bool x) (keys-Value.Float y) = refl
+value-order (keys-Value.Bool x) (keys-Value.Text y) = refl
+value-order (keys-Value.Int x) (keys-Value.Bool y) = refl
+value-order (keys-Value.Int x) (keys-Value.Int y) = ends-there (value_cmp (keys-Value.Int x) (keys-Value.Int y))
+value-order (keys-Value.Int x) (keys-Value.Float y) = refl
+value-order (keys-Value.Int x) (keys-Value.Text y) = refl
+value-order (keys-Value.Float x) (keys-Value.Bool y) = refl
+value-order (keys-Value.Float x) (keys-Value.Int y) = refl
+value-order (keys-Value.Float x) (keys-Value.Float y) = ends-there (value_cmp (keys-Value.Float x) (keys-Value.Float y))
+value-order (keys-Value.Float x) (keys-Value.Text y) = refl
+value-order (keys-Value.Text x) (keys-Value.Bool y) = refl
+value-order (keys-Value.Text x) (keys-Value.Int y) = refl
+value-order (keys-Value.Text x) (keys-Value.Float y) = refl
+value-order (keys-Value.Text x) (keys-Value.Text y) = ends-there (value_cmp (keys-Value.Text x) (keys-Value.Text y))
+
+rank-order : (a b : keys-Rank) → keys-Rank-impl-Ord-members.cmp a b ≡ rank_cmp a b
+rank-order keys-Rank.NullFirst keys-Rank.NullFirst = refl
+rank-order keys-Rank.NullFirst (keys-Rank.Up y) = refl
+rank-order keys-Rank.NullFirst (keys-Rank.Down y) = refl
+rank-order keys-Rank.NullFirst keys-Rank.NullLast = refl
+rank-order (keys-Rank.Up x) keys-Rank.NullFirst = refl
+rank-order (keys-Rank.Up x) (keys-Rank.Up y) = ends-there (keys-Value-impl-Ord-members.cmp x y) ∙ value-order x y
+rank-order (keys-Rank.Up x) (keys-Rank.Down y) = refl
+rank-order (keys-Rank.Up x) keys-Rank.NullLast = refl
+rank-order (keys-Rank.Down x) keys-Rank.NullFirst = refl
+rank-order (keys-Rank.Down x) (keys-Rank.Up y) = refl
+rank-order (keys-Rank.Down x) (keys-Rank.Down y) = ends-there (keys-Value-impl-Ord-members.cmp y.field-0 x.field-0) ∙ value-order y.field-0 x.field-0
+rank-order (keys-Rank.Down x) keys-Rank.NullLast = refl
+rank-order keys-Rank.NullLast keys-Rank.NullFirst = refl
+rank-order keys-Rank.NullLast (keys-Rank.Up y) = refl
+rank-order keys-Rank.NullLast (keys-Rank.Down y) = refl
+rank-order keys-Rank.NullLast keys-Rank.NullLast = refl
+
+same-order : keys-Rank-impl-Ord-members.cmp ≡ rank_cmp
+same-order = fun_ext (λ a. fun_ext (λ b. rank-order a b))
+
+pub summary-distinct-loop-place-init : summary-distinct-loop-place-init-goal {𝓁}
+summary-distinct-loop-place-init known =
+  let keys = known.in_ok-keys.field-0 in
+  let found : known.new-kept.result ++ items_at known.args.items known.into_iter.result
+      ≡ items_at known.args.items (firsts keys-Rank-impl-Ord-members.cmp keys) = grind auto in
+  found ∙ ap (λ cmp. items_at known.args.items (firsts cmp keys)) same-order

@@ -2,6 +2,8 @@
 #![targets("x86_64-linux")]
 #![total]
 
+ghost { from std.Path use ◌≡◌ };
+
 mod binder;
 mod cells;
 mod functions;
@@ -165,8 +167,10 @@ impl Table {
     }
 
     /// The number of rows, which is the length of the first column.
-    pub fn len(&self) -> usize {
-        match self.columns.first() {
+    pub fn len(&self) -> usize
+        ensures { result ≡ specs.table_size self.now }
+    {
+        match lexer::pick(&self.columns, 0) {
             Some(column) => column.cells.len(),
             None => 0,
         }

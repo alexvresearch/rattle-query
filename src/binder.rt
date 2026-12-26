@@ -1,9 +1,14 @@
 //! Names to columns, and the kinds of expressions.
 
 use crate::functions::{accepts, answer, is_or_null, join_kinds, kind_at, numeric, tail};
-use crate::lexer::{between, same_name, spelling};
+use crate::lexer::{after, between, pick, same, same_name, spelling};
+use crate::rows::column_at;
 use crate::syntax::{Binary, Function, Item, Label, Op, Step, Summary, Total, Unary};
 use crate::{Cell, Error, Kind, Problem, Table};
+
+ghost { from std.Path use ◌≡◌ };
+ghost { from std.List use ◌++◌ };
+ghost { from RattleGenerated.Prelude use Err };
 
 /// A table that a query reads, by its name there.
 #[derive(Clone, Copy, Drop)]
@@ -23,18 +28,24 @@ pub(crate) struct Scope<'a> {
     pub values: &'a [Cell],
 }
 
-pub(crate) fn fault<T>(at: usize, problem: Problem) -> Result<T, Error> {
+pub(crate) fn fault<T>(at: usize, problem: Problem) -> Result<T, Error>
+    ensures { result ≡ Err (record { at = at; problem = problem }) }
+{
     Err(Error { at, problem })
 }
 
-fn located<T: Drop>(answer: Result<T, Problem>, at: usize) -> Result<T, Error> {
+fn located<T: Drop>(answer: Result<T, Problem>, at: usize) -> Result<T, Error>
+    ensures { result ≡ specs.located answer at }
+{
     match answer {
         Ok(it) => Ok(it),
         Err(problem) => Err(Error { at, problem }),
     }
 }
 
-pub(crate) fn has_name(names: &[String], name: &str) -> bool {
+pub(crate) fn has_name(names: &[String], name: &str) -> bool
+    ensures { result ≡ specs.has_name names.now name.now }
+{
     for other in names {
         if same_name(other.as_str(), name) { return true; }
     }
@@ -42,7 +53,9 @@ pub(crate) fn has_name(names: &[String], name: &str) -> bool {
 }
 
 /// The column with this name in one table. A second one is an error.
-fn in_table(table: &Table, name: &str, at: usize) -> Result<Option<usize>, Error> {
+fn in_table(table: &Table, name: &str, at: usize) -> Result<Option<usize>, Error>
+    ensures { result ≡ specs.in_table table.now name.now at }
+{
     let mut found = None;
     let mut index = 0usize;
     for column in &table.columns {
@@ -56,7 +69,9 @@ fn in_table(table: &Table, name: &str, at: usize) -> Result<Option<usize>, Error
 }
 
 /// Whether a source counts for a column that may be written with a table's name.
-fn allows(place: &Place<'_>, table: Option<&String>) -> bool {
+fn allows(place: &Place<'_>, table: Option<&String>) -> bool
+    ensures { result ≡ specs.allows place.now table }
+{
     match table {
         Some(name) => same_name(place.alias, name.as_str()),
         None => true,
@@ -64,7 +79,9 @@ fn allows(place: &Place<'_>, table: Option<&String>) -> bool {
 }
 
 /// Every column that a name stands for. Several do after a join with USING, and only then.
-fn resolve(places: &[Place<'_>], table: Option<&String>, name: &str, at: usize) -> Result<Vec<(usize, usize)>, Error> {
+fn resolve(places: &[Place<'_>], table: Option<&String>, name: &str, at: usize) -> Result<Vec<(usize, usize)>, Error>
+    ensures { result ≡ specs.resolve places.now table name.now at }
+{
     let mut found = Vec::new();
     let mut source = 0usize;
     for place in places {
@@ -86,71 +103,93 @@ fn resolve(places: &[Place<'_>], table: Option<&String>, name: &str, at: usize) 
 }
 
 /// The steps for a name: its column, or the first of several that isn't null.
-fn columns_of(steps: Vec<Step>, found: &[(usize, usize)], at: usize) -> Vec<Step> {
-    let mut steps = steps;
+fn columns_of(found: &[(usize, usize)], at: usize) -> Vec<Step>
+    ensures { result ≡ specs.columns_of found.now at }
+{
+    let mut steps = Vec::with_capacity(found.len());
     for column in found { steps.push(Step { op: Op::Column(column.0, column.1), at }); }
     if found.len() > 1 { steps.push(Step { op: Op::Call(Function::Coalesce, found.len()), at }); }
     steps
 }
 
 /// The value of a query that is used as one.
-fn scalar(done: &[Table], index: usize, at: usize) -> Result<Cell, Error> {
+fn scalar(done: &[Table], index: usize, at: usize) -> Result<Cell, Error>
+    ensures { result ≡ specs.scalar done.now index at }
+{
     let column = only_column(done, index, at)?;
     if column.len() > 1 { return fault(at, Problem::RowCount); }
-    match column.first() {
+    match pick(column, 0) {
         Some(cell) => Ok(cell.clone()),
         None => Ok(Cell::Null),
     }
 }
 
-fn only_column<'a>(done: &'a [Table], index: usize, at: usize) -> Result<&'a Vec<Cell>, Error> {
-    match done.get(index) {
-        Some(table) => match table.columns.first() {
-            Some(column) => if table.columns.len() == 1 { Ok(&column.cells) } else { fault(at, Problem::ColumnCount) },
-            None => fault(at, Problem::ColumnCount),
-        },
+fn only_column<'a>(done: &'a [Table], index: usize, at: usize) -> Result<&'a [Cell], Error>
+    ensures { specs.seen_ok result ≡ specs.only_column done.now index at }
+{
+    match pick(done, index) {
+        Some(table) => if table.columns.len() == 1 { Ok(column_at(table, 0)) } else { fault(at, Problem::ColumnCount) },
         None => fault(at, Problem::UnknownTable),
     }
 }
 
-fn has_rows(done: &[Table], index: usize) -> bool {
-    match done.get(index) {
+fn has_rows(done: &[Table], index: usize) -> bool
+    ensures { result ≡ specs.has_rows done.now index }
+{
+    match pick(done, index) {
         Some(table) => table.len() > 0,
         None => false,
     }
 }
 
+pub(crate) fn copied(steps: &[Step]) -> Vec<Step>
+    ensures { result ≡ steps.now }
+{
+    let mut output = Vec::with_capacity(steps.len());
+    for step in steps { output.push(step.clone()); }
+    output
+}
+
+fn only(op: Op, at: usize) -> Vec<Step>
+    ensures { result ≡ specs.only op at }
+{
+    vec![Step { op, at }]
+}
+
+/// The steps that replace one step.
+fn bind_step(step: &Step, scope: Scope<'_>) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.bind_step step.now scope }
+{
+    let at = step.at;
+    match &step.op {
+        Op::Name(table, name) => Ok(columns_of(&resolve(scope.places, table.as_ref(), name.as_str(), at)?, at)),
+        Op::Parameter(index) => match pick(scope.values, *index) {
+            Some(cell) => Ok(only(Op::Literal(cell.clone()), at)),
+            None => fault(at, Problem::MissingParameter),
+        },
+        Op::Scalar(index) => Ok(only(Op::Literal(scalar(scope.done, *index, at)?), at)),
+        Op::Exists(index) => Ok(only(Op::Literal(Cell::Bool(has_rows(scope.done, *index))), at)),
+        _ => Ok(vec![step.clone()]),
+    }
+}
+
 /// Replace names, parameters and finished queries by columns and values.
-pub(crate) fn bind(steps: &[Step], scope: Scope<'_>) -> Result<Vec<Step>, Error> {
+pub(crate) fn bind(steps: &[Step], scope: Scope<'_>) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.bind steps.now scope }
+{
     let mut bound = Vec::with_capacity(steps.len());
     for step in steps {
-        let at = step.at;
-        match &step.op {
-            Op::Name(table, name) => {
-                let found = resolve(scope.places, table.as_ref(), name.as_str(), at)?;
-                bound = columns_of(bound, &found, at);
-            }
-            Op::Parameter(index) => match scope.values.get(*index) {
-                Some(cell) => bound.push(Step { op: Op::Literal(cell.clone()), at }),
-                None => return fault(at, Problem::MissingParameter),
-            },
-            Op::Scalar(index) => {
-                let cell = scalar(scope.done, *index, at)?;
-                bound.push(Step { op: Op::Literal(cell), at });
-            }
-            Op::Exists(index) => {
-                let cell = Cell::Bool(has_rows(scope.done, *index));
-                bound.push(Step { op: Op::Literal(cell), at });
-            }
-            _ => bound.push(step.clone()),
-        }
+        let mut more = bind_step(step, scope)?;
+        bound.append(&mut more);
     }
     Ok(bound)
 }
 
 // ---- Kinds
 
-pub(crate) fn kind_of(cell: &Cell) -> Option<Kind> {
+pub(crate) fn kind_of(cell: &Cell) -> Option<Kind>
+    ensures { result ≡ specs.kind_of cell.now }
+{
     match cell {
         Cell::Null => None,
         Cell::Bool(_) => Some(Kind::Bool),
@@ -160,9 +199,11 @@ pub(crate) fn kind_of(cell: &Cell) -> Option<Kind> {
     }
 }
 
-pub(crate) fn column_kind(places: &[Place<'_>], source: usize, column: usize) -> Option<Kind> {
-    match places.get(source) {
-        Some(place) => match place.table.columns.get(column) {
+pub(crate) fn column_kind(places: &[Place<'_>], source: usize, column: usize) -> Option<Kind>
+    ensures { result ≡ specs.column_kind places.now source column }
+{
+    match pick(places, source) {
+        Some(place) => match pick(&place.table.columns, column) {
             Some(it) => Some(it.kind),
             None => None,
         },
@@ -170,10 +211,12 @@ pub(crate) fn column_kind(places: &[Place<'_>], source: usize, column: usize) ->
     }
 }
 
-fn within_kind(done: &[Table], index: usize, at: usize) -> Result<Option<Kind>, Error> {
+fn within_kind(done: &[Table], index: usize, at: usize) -> Result<Option<Kind>, Error>
+    ensures { result ≡ specs.within_kind done.now index at }
+{
     let _ = only_column(done, index, at)?;
-    match done.get(index) {
-        Some(table) => match table.columns.first() {
+    match pick(done, index) {
+        Some(table) => match pick(&table.columns, 0) {
             Some(column) => Ok(Some(column.kind)),
             None => Ok(None),
         },
@@ -181,25 +224,33 @@ fn within_kind(done: &[Table], index: usize, at: usize) -> Result<Option<Kind>, 
     }
 }
 
-fn logical(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+fn logical(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.logical a b }
+{
     is_or_null(a, Kind::Bool)?;
     is_or_null(b, Kind::Bool)?;
     Ok(Some(Kind::Bool))
 }
 
-fn arithmetic(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+fn arithmetic(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.arithmetic a b }
+{
     let left = numeric(a)?;
     let right = numeric(b)?;
     join_kinds(left, right)
 }
 
-fn matching(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+fn matching(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.matching a b }
+{
     is_or_null(a, Kind::Text)?;
     is_or_null(b, Kind::Text)?;
     Ok(Some(Kind::Bool))
 }
 
-fn binary_kind(op: Binary, a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+fn binary_kind(op: Binary, a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.binary_kind op a b }
+{
     match op {
         Binary::And => logical(a, b),
         Binary::Or => logical(a, b),
@@ -222,7 +273,9 @@ fn binary_kind(op: Binary, a: Option<Kind>, b: Option<Kind>) -> Result<Option<Ki
     }
 }
 
-fn unary_kind(op: Unary, a: Option<Kind>) -> Result<Option<Kind>, Problem> {
+fn unary_kind(op: Unary, a: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.unary_kind op a }
+{
     match op {
         Unary::Negate => numeric(a),
         Unary::Not => logical(a, a),
@@ -230,7 +283,9 @@ fn unary_kind(op: Unary, a: Option<Kind>) -> Result<Option<Kind>, Problem> {
 }
 
 /// The kinds of the answers in WHEN a THEN b … ELSE z, whose conditions fit the wanted kind.
-fn arms_kind(kinds: &[Option<Kind>], wanted: Option<Kind>) -> Result<Option<Kind>, Problem> {
+fn arms_kind(kinds: &[Option<Kind>], wanted: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.arms_kind kinds.now wanted }
+{
     let mut found = None;
     let mut is_test = true;
     let mut left = kinds.len();
@@ -247,26 +302,33 @@ fn arms_kind(kinds: &[Option<Kind>], wanted: Option<Kind>) -> Result<Option<Kind
 }
 
 /// The last `count` entries and the ones before them.
-pub(crate) fn last<T: Drop>(stack: Vec<T>, count: usize) -> (Vec<T>, Vec<T>) {
+pub(crate) fn last<T: Drop>(stack: Vec<T>, count: usize) -> (Vec<T>, Vec<T>)
+    ensures { result ≡ specs.split_last stack count }
+{
     let mut stack = stack;
     let place = if count <= stack.len() { stack.len() - count } else { 0 };
     let tail = stack.split_off(place);
     (stack, tail)
 }
 
-fn twice(count: usize) -> usize {
-    if count < 1000000000 { count * 2 } else { 0 }
+/// The sum of two counts. A query never has a billion of anything.
+fn plus(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.plus a b }
+{
+    if a < 1000000000 && b < 1000000000 { a + b } else { 0 }
 }
 
 /// How many values a step takes from the stack.
-pub(crate) fn takes(op: &Op) -> usize {
+pub(crate) fn takes(op: &Op) -> usize
+    ensures { result ≡ specs.takes op.now }
+{
     match op {
         Op::Unary(_) => 1,
         Op::Binary(_) => 2,
         Op::Between => 3,
-        Op::In(count) => crate::lexer::go(usize::MAX, *count, 1),
-        Op::Case(count) => twice(*count) + 1,
-        Op::Match(count) => twice(*count) + 2,
+        Op::In(count) => plus(*count, 1),
+        Op::Case(count) => plus(*count, *count) + 1,
+        Op::Match(count) => plus(*count, *count) + 2,
         Op::Cast(_) => 1,
         Op::Call(_, count) => *count,
         Op::Within(_) => 1,
@@ -274,18 +336,24 @@ pub(crate) fn takes(op: &Op) -> usize {
     }
 }
 
-fn same_group(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem> {
+fn same_group(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.same_group kinds.now }
+{
     let _ = crate::functions::shared(kinds)?;
     Ok(Some(Kind::Bool))
 }
 
-fn call_kind(function: Function, count: usize, kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem> {
+fn call_kind(function: Function, count: usize, kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.call_kind function count kinds.now }
+{
     if !accepts(function, count) { return Err(Problem::Arguments); }
     answer(function, kinds)
 }
 
 /// The kind that a step gives for arguments of these kinds.
-fn step_kind(step: &Step, scope: Scope<'_>, kinds: &[Option<Kind>]) -> Result<Option<Kind>, Error> {
+fn step_kind(step: &Step, scope: Scope<'_>, kinds: &[Option<Kind>]) -> Result<Option<Kind>, Error>
+    ensures { result ≡ specs.step_kind step.now scope kinds.now }
+{
     let at = step.at;
     let first = kind_at(kinds, 0);
     match &step.op {
@@ -310,7 +378,9 @@ fn step_kind(step: &Step, scope: Scope<'_>, kinds: &[Option<Kind>]) -> Result<Op
 }
 
 /// The kind of a bound expression. None means that it is always null.
-pub(crate) fn infer(steps: &[Step], scope: Scope<'_>) -> Result<Option<Kind>, Error> {
+pub(crate) fn infer(steps: &[Step], scope: Scope<'_>) -> Result<Option<Kind>, Error>
+    ensures { result ≡ specs.infer steps.now scope }
+{
     let mut stack: Vec<Option<Kind>> = Vec::new();
     for step in steps {
         let (rest, kinds) = last(stack, takes(&step.op));
@@ -322,27 +392,36 @@ pub(crate) fn infer(steps: &[Step], scope: Scope<'_>) -> Result<Option<Kind>, Er
 }
 
 /// Bind a condition and check that it is one.
-pub(crate) fn condition(steps: &[Step], scope: Scope<'_>) -> Result<Vec<Step>, Error> {
+pub(crate) fn condition(steps: &[Step], scope: Scope<'_>) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.condition steps.now scope }
+{
     let bound = bind(steps, scope)?;
     is_condition(&bound, scope)?;
     Ok(bound)
 }
 
-pub(crate) fn is_condition(steps: &[Step], scope: Scope<'_>) -> Result<(), Error> {
+pub(crate) fn is_condition(steps: &[Step], scope: Scope<'_>) -> Result<(), Error>
+    ensures { result ≡ specs.is_condition steps.now scope }
+{
     if steps.is_empty() { return Ok(()); }
     let kind = infer(steps, scope)?;
     located(is_or_null(kind, Kind::Bool), place_of(steps))
 }
 
 /// Where an expression's last operator is.
-pub(crate) fn place_of(steps: &[Step]) -> usize {
-    match steps.last() {
+pub(crate) fn place_of(steps: &[Step]) -> usize
+    ensures { result ≡ specs.place_of steps.now }
+{
+    if steps.is_empty() { return 0; }
+    match pick(steps, steps.len() - 1) {
         Some(step) => step.at,
         None => 0,
     }
 }
 
-pub(crate) fn or_text(kind: Option<Kind>) -> Kind {
+pub(crate) fn or_text(kind: Option<Kind>) -> Kind
+    ensures { result ≡ specs.or_text kind }
+{
     match kind {
         Some(it) => it,
         None => Kind::Text,
@@ -350,7 +429,9 @@ pub(crate) fn or_text(kind: Option<Kind>) -> Kind {
 }
 
 /// The kind of an aggregate's answer.
-pub(crate) fn total_kind(summary: &Summary, input: Option<Kind>) -> Result<Kind, Error> {
+pub(crate) fn total_kind(summary: &Summary, input: Option<Kind>) -> Result<Kind, Error>
+    ensures { result ≡ specs.total_kind summary.now input }
+{
     match summary.total {
         Total::Rows => Ok(Kind::Int),
         Total::Count => Ok(Kind::Int),
@@ -372,18 +453,32 @@ pub(crate) struct Output {
     pub name: String,
 }
 
-fn label(sql: &[u8], label: &Label, steps: &[Step]) -> String {
+/// The only step's operator, or None if there are several.
+fn sole(steps: &[Step]) -> Option<&Op>
+    ensures { result ≡ specs.sole steps.now }
+{
+    if steps.len() != 1 { return None; }
+    match pick(steps, 0) { Some(step) => Some(&step.op), None => None }
+}
+
+fn label(sql: &[u8], label: &Label, steps: &[Step]) -> String
+    ensures { result ≡ specs.label sql.now label.now steps.now }
+{
     match label {
         Label::Given(name) => name.clone(),
         Label::Text(start, end) => {
-            if let [Step { op: Op::Name(_, name), at: _ }] = steps { return name.clone(); }
-            spelling(between(sql, *start, *end))
+            match sole(steps) {
+                Some(Op::Name(_, name)) => name.clone(),
+                _ => spelling(between(sql, *start, *end)),
+            }
         }
     }
 }
 
 /// Whether a later source shares this column through USING.
-fn shared_later(places: &[Place<'_>], source: usize, name: &str) -> bool {
+fn shared_later(places: &[Place<'_>], source: usize, name: &str) -> bool
+    ensures { result ≡ specs.shared_later places.now source name.now }
+{
     let mut index = 0usize;
     for place in places {
         if index > source && has_name(place.using, name) { return true; }
@@ -393,17 +488,17 @@ fn shared_later(places: &[Place<'_>], source: usize, name: &str) -> bool {
 }
 
 /// Every column of a source. In a whole star, a column shared by USING comes once, from the first source.
-fn star(outputs: Vec<Output>, places: &[Place<'_>], source: usize, place: &Place<'_>, whole: bool, at: usize)
-    -> Vec<Output>
+fn star(places: &[Place<'_>], source: usize, place: &Place<'_>, whole: bool, at: usize) -> Vec<Output>
+    ensures { result ≡ specs.star places.now source place.now whole at }
 {
-    let mut outputs = outputs;
+    let mut outputs = Vec::with_capacity(place.table.columns.len());
     let mut index = 0usize;
     for column in &place.table.columns {
         let name = column.name.as_str();
         if !whole || !has_name(place.using, name) {
             let is_shared = whole && shared_later(places, source, name);
             let op = if is_shared { Op::Name(None, column.name.clone()) } else { Op::Column(source, index) };
-            outputs.push(Output { steps: vec![Step { op, at }], name: column.name.clone() });
+            outputs.push(Output { steps: only(op, at), name: column.name.clone() });
         }
         index += 1;
     }
@@ -411,13 +506,16 @@ fn star(outputs: Vec<Output>, places: &[Place<'_>], source: usize, place: &Place
 }
 
 /// The columns of the sources that a star covers.
-fn stars(outputs: Vec<Output>, places: &[Place<'_>], table: Option<&String>, at: usize) -> Result<Vec<Output>, Error> {
-    let mut outputs = outputs;
+fn stars(places: &[Place<'_>], table: Option<&String>, at: usize) -> Result<Vec<Output>, Error>
+    ensures { result ≡ specs.stars places.now table at }
+{
+    let mut outputs = Vec::new();
     let mut source = 0usize;
     let mut any = false;
     for place in places {
         if allows(place, table) {
-            outputs = star(outputs, places, source, place, table.is_none(), at);
+            let mut more = star(places, source, place, table.is_none(), at);
+            outputs.append(&mut more);
             any = true;
         }
         source += 1;
@@ -426,72 +524,95 @@ fn stars(outputs: Vec<Output>, places: &[Place<'_>], table: Option<&String>, at:
 }
 
 /// The output columns, bound, with each star replaced by what it covers.
-pub(crate) fn outputs(sql: &[u8], items: &[Item], scope: Scope<'_>) -> Result<Vec<Output>, Error> {
+pub(crate) fn outputs(sql: &[u8], items: &[Item], scope: Scope<'_>) -> Result<Vec<Output>, Error>
+    ensures { result ≡ specs.outputs sql.now items.now scope }
+{
+    bind_outputs(&covered(sql, items, scope.places)?, scope)
+}
+
+/// What one item of the list after SELECT covers.
+fn covers(sql: &[u8], item: &Item, places: &[Place<'_>]) -> Result<Vec<Output>, Error>
+    ensures { result ≡ specs.covers sql.now item.now places.now }
+{
+    match item {
+        Item::All(at) => stars(places, None, *at),
+        Item::AllOf(table, at) => stars(places, Some(table), *at),
+        Item::Value(steps, given) => Ok(vec![Output { steps: copied(steps), name: label(sql, given, steps) }]),
+    }
+}
+
+fn covered(sql: &[u8], items: &[Item], places: &[Place<'_>]) -> Result<Vec<Output>, Error>
+    ensures { result ≡ specs.covered sql.now items.now places.now }
+{
     let mut found = Vec::new();
     for item in items {
-        match item {
-            Item::All(at) => found = stars(found, scope.places, None, *at)?,
-            Item::AllOf(table, at) => found = stars(found, scope.places, Some(table), *at)?,
-            Item::Value(steps, given) => found.push(Output { steps: steps.clone(), name: label(sql, given, steps) }),
-        }
+        let mut more = covers(sql, item, places)?;
+        found.append(&mut more);
     }
+    Ok(found)
+}
+
+fn bind_outputs(found: &[Output], scope: Scope<'_>) -> Result<Vec<Output>, Error>
+    ensures { result ≡ specs.bind_outputs found.now scope }
+{
     let mut bound = Vec::with_capacity(found.len());
-    for output in &found {
-        bound.push(Output { steps: bind(&output.steps, scope)?, name: output.name.clone() });
-    }
+    for output in found { bound.push(Output { steps: bind(&output.steps, scope)?, name: output.name.clone() }); }
     Ok(bound)
 }
 
-fn output_named(outputs: &[Output], name: &str) -> Option<Vec<Step>> {
+fn output_named(outputs: &[Output], name: &str) -> Option<Vec<Step>>
+    ensures { result ≡ specs.output_named outputs.now name.now }
+{
     for output in outputs {
-        if same_name(output.name.as_str(), name) { return Some(output.steps.clone()); }
+        if same_name(output.name.as_str(), name) { return Some(copied(&output.steps)); }
     }
     None
 }
 
-fn output_at(outputs: &[Output], position: i64, at: usize) -> Result<Vec<Step>, Error> {
-    let mut index = 0i64;
-    for output in outputs {
-        index += 1;
-        if index == position { return Ok(output.steps.clone()); }
+fn output_at(outputs: &[Output], position: i64, at: usize) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.output_at outputs.now position at }
+{
+    if position < 1 { return fault(at, Problem::Position); }
+    match pick(outputs, position as usize - 1) {
+        Some(output) => Ok(copied(&output.steps)),
+        None => fault(at, Problem::Position),
     }
-    fault(at, Problem::Position)
 }
 
 /// Bind an expression of ORDER BY: a position, an output's name or anything else.
-pub(crate) fn bind_order(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Step>, Error> {
-    if let [step] = steps {
-        match &step.op {
-            Op::Literal(Cell::Int(position)) => return output_at(outputs, *position, step.at),
-            Op::Name(None, name) => match output_named(outputs, name.as_str()) {
-                Some(found) => return Ok(found),
-                None => {}
-            },
-            _ => {}
-        }
+pub(crate) fn bind_order(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.bind_order steps.now outputs.now scope }
+{
+    match sole(steps) {
+        Some(Op::Literal(Cell::Int(position))) => output_at(outputs, *position, place_of(steps)),
+        Some(Op::Name(None, name)) => match output_named(outputs, name.as_str()) {
+            Some(found) => Ok(found),
+            None => bind(steps, scope),
+        },
+        _ => bind(steps, scope),
     }
-    bind(steps, scope)
 }
 
 /// Bind an expression of GROUP BY: a position, or a column before an output's name.
-fn bind_group(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Step>, Error> {
+fn bind_group(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.bind_group steps.now outputs.now scope }
+{
+    if let Some(Op::Literal(Cell::Int(position))) = sole(steps) { return output_at(outputs, *position, place_of(steps)); }
     match bind(steps, scope) {
-        Ok(bound) => {
-            if let [Step { op: Op::Literal(Cell::Int(position)), at }] = steps {
-                return output_at(outputs, *position, *at);
-            }
-            Ok(bound)
-        }
-        Err(error) => {
-            if let [Step { op: Op::Name(None, name), at: _ }] = steps {
-                if let Some(found) = output_named(outputs, name.as_str()) { return Ok(found); }
-            }
-            Err(error)
-        }
+        Ok(bound) => Ok(bound),
+        Err(error) => match sole(steps) {
+            Some(Op::Name(None, name)) => match output_named(outputs, name.as_str()) {
+                Some(found) => Ok(found),
+                None => Err(error),
+            },
+            _ => Err(error),
+        },
     }
 }
 
-pub(crate) fn bind_groups(groups: &[Vec<Step>], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Vec<Step>>, Error> {
+pub(crate) fn bind_groups(groups: &[Vec<Step>], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Vec<Step>>, Error>
+    ensures { result ≡ specs.bind_groups groups.now outputs.now scope }
+{
     let mut bound = Vec::with_capacity(groups.len());
     for steps in groups { bound.push(bind_group(steps, outputs, scope)?); }
     Ok(bound)
@@ -499,19 +620,131 @@ pub(crate) fn bind_groups(groups: &[Vec<Step>], outputs: &[Output], scope: Scope
 
 // ---- Grouping
 
+fn unary_number(it: Unary) -> usize
+    ensures { result ≡ specs.unary_number it }
+{
+    match it {
+        Unary::Not => 0,
+        Unary::Negate => 1,
+    }
+}
+
+fn binary_number(it: Binary) -> usize
+    ensures { result ≡ specs.binary_number it }
+{
+    match it {
+        Binary::Or => 0,
+        Binary::And => 1,
+        Binary::Equal => 2,
+        Binary::NotEqual => 3,
+        Binary::Same => 4,
+        Binary::Like => 5,
+        Binary::ILike => 6,
+        Binary::Less => 7,
+        Binary::LessEqual => 8,
+        Binary::Greater => 9,
+        Binary::GreaterEqual => 10,
+        Binary::Add => 11,
+        Binary::Subtract => 12,
+        Binary::Multiply => 13,
+        Binary::Divide => 14,
+        Binary::Remainder => 15,
+        Binary::Concat => 16,
+    }
+}
+
+fn function_number(it: Function) -> usize
+    ensures { result ≡ specs.function_number it }
+{
+    match it {
+        Function::Abs => 0,
+        Function::Ceil => 1,
+        Function::Coalesce => 2,
+        Function::Concat => 3,
+        Function::Floor => 4,
+        Function::Greatest => 5,
+        Function::Least => 6,
+        Function::Length => 7,
+        Function::Lower => 8,
+        Function::LTrim => 9,
+        Function::NullIf => 10,
+        Function::Replace => 11,
+        Function::Round => 12,
+        Function::RTrim => 13,
+        Function::Sqrt => 14,
+        Function::Substr => 15,
+        Function::Trim => 16,
+        Function::Upper => 17,
+    }
+}
+
+fn same_text(a: &Option<String>, b: &Option<String>) -> bool
+    ensures { result ≡ specs.same_text a.now b.now }
+{
+    match (a, b) {
+        (Some(x), Some(y)) => same(x.as_str(), y.as_str()),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same_cell(a: &Cell, b: &Cell) -> bool
+    ensures { result ≡ specs.same_cell a.now b.now }
+{
+    match (a, b) {
+        (Cell::Null, Cell::Null) => true,
+        (Cell::Bool(x), Cell::Bool(y)) => *x == *y,
+        (Cell::Int(x), Cell::Int(y)) => *x == *y,
+        (Cell::Float(x), Cell::Float(y)) => *x == *y,
+        (Cell::Text(x), Cell::Text(y)) => same(x.as_str(), y.as_str()),
+        _ => false,
+    }
+}
+
+/// Whether two steps do the same, wherever they are written.
+fn same_op(a: &Op, b: &Op) -> bool
+    ensures { result ≡ specs.same_op a.now b.now }
+{
+    match (a, b) {
+        (Op::Name(x, i), Op::Name(y, j)) => same_text(x, y) && same(i.as_str(), j.as_str()),
+        (Op::Column(x, i), Op::Column(y, j)) => *x == *y && *i == *j,
+        (Op::Literal(x), Op::Literal(y)) => same_cell(x, y),
+        (Op::Parameter(x), Op::Parameter(y)) => *x == *y,
+        (Op::Unary(x), Op::Unary(y)) => unary_number(*x) == unary_number(*y),
+        (Op::Binary(x), Op::Binary(y)) => binary_number(*x) == binary_number(*y),
+        (Op::Between, Op::Between) => true,
+        (Op::In(x), Op::In(y)) => *x == *y,
+        (Op::Case(x), Op::Case(y)) => *x == *y,
+        (Op::Match(x), Op::Match(y)) => *x == *y,
+        (Op::Cast(x), Op::Cast(y)) => crate::functions::same_kind(*x, *y),
+        (Op::Call(x, i), Op::Call(y, j)) => function_number(*x) == function_number(*y) && *i == *j,
+        (Op::Summary(x), Op::Summary(y)) => *x == *y,
+        (Op::Scalar(x), Op::Scalar(y)) => *x == *y,
+        (Op::Exists(x), Op::Exists(y)) => *x == *y,
+        (Op::Within(x), Op::Within(y)) => *x == *y,
+        _ => false,
+    }
+}
+
 /// Whether the steps start with these, wherever both are written.
-fn begins(steps: &[Step], key: &[Step]) -> bool {
-    if key.len() > steps.len() { return false; }
+fn begins(steps: &[Step], key: &[Step]) -> bool
+    ensures { result ≡ specs.starts_with steps.now key.now }
+{
     let mut place = 0usize;
     for step in key {
-        if place >= steps.len() || steps[place].op != step.op { return false; }
+        match pick(steps, place) {
+            Some(other) => if !same_op(&other.op, &step.op) { return false; },
+            None => return false,
+        }
         place += 1;
     }
     true
 }
 
 /// The longest key that the steps start with, and its length.
-fn key_at(steps: &[Step], keys: &[Vec<Step>]) -> Option<(usize, usize)> {
+fn key_at(steps: &[Step], keys: &[Vec<Step>]) -> Option<(usize, usize)>
+    ensures { result ≡ specs.key_at steps.now keys.now }
+{
     let mut best = None;
     let mut size = 0usize;
     let mut index = 0usize;
@@ -526,7 +759,9 @@ fn key_at(steps: &[Step], keys: &[Vec<Step>]) -> Option<(usize, usize)> {
 }
 
 /// Rewrite an expression to read the table of groups: first its keys, then its aggregates.
-pub(crate) fn regroup(steps: &[Step], keys: &[Vec<Step>]) -> Result<Vec<Step>, Error> {
+pub(crate) fn regroup(steps: &[Step], keys: &[Vec<Step>]) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.regroup steps.now keys.now }
+{
     let mut output = Vec::with_capacity(steps.len());
     let mut skip = 0usize;
     let mut place = 0usize;
@@ -534,7 +769,7 @@ pub(crate) fn regroup(steps: &[Step], keys: &[Vec<Step>]) -> Result<Vec<Step>, E
         if skip > 0 {
             skip -= 1;
         } else {
-            match key_at(&steps[place..], keys) {
+            match key_at(after(steps, place), keys) {
                 Some((index, size)) => {
                     output.push(Step { op: Op::Column(0, index), at: step.at });
                     skip = if size > 0 { size - 1 } else { 0 };
@@ -542,7 +777,7 @@ pub(crate) fn regroup(steps: &[Step], keys: &[Vec<Step>]) -> Result<Vec<Step>, E
                 None => match &step.op {
                     Op::Column(_, _) => return fault(step.at, Problem::NotGrouped),
                     Op::Summary(index) => {
-                        let column = crate::lexer::go(usize::MAX, keys.len(), *index);
+                        let column = plus(keys.len(), *index);
                         output.push(Step { op: Op::Column(0, column), at: step.at });
                     }
                     _ => output.push(step.clone()),
@@ -571,36 +806,58 @@ enum Clue {
     Pairs(Vec<Pair>),
 }
 
-fn equal_pair(a: &Clue, b: &Clue, places: &[Place<'_>], right: usize) -> Vec<Pair> {
-    let (Clue::Column(x, i), Clue::Column(y, j)) = (a, b) else { return Vec::new(); };
-    let (Some(first), Some(second)) = (column_kind(places, *x, *i), column_kind(places, *y, *j)) else { return Vec::new(); };
-    if !crate::functions::same_kind(first, second) { return Vec::new(); }
-    if *y == right && *x < right { return vec![Pair { source: *x, left: *i, right: *j }]; }
-    if *x == right && *y < right { return vec![Pair { source: *y, left: *j, right: *i }]; }
-    Vec::new()
+fn alike(a: Option<Kind>, b: Option<Kind>) -> bool
+    ensures { result ≡ specs.alike_kinds a b }
+{
+    match (a, b) {
+        (Some(first), Some(second)) => crate::functions::same_kind(first, second),
+        _ => false,
+    }
 }
 
-fn pairs_of(clue: &Clue) -> Vec<Pair> {
+fn equal_pair(a: &Clue, b: &Clue, places: &[Place<'_>], right: usize) -> Vec<Pair>
+    ensures { result ≡ specs.equal_pair a.now b.now places.now right }
+{
+    match (a, b) {
+        (Clue::Column(x, i), Clue::Column(y, j)) => {
+            if !alike(column_kind(places, *x, *i), column_kind(places, *y, *j)) { return Vec::new(); }
+            if *y == right && *x < right { return vec![Pair { source: *x, left: *i, right: *j }]; }
+            if *x == right && *y < right { return vec![Pair { source: *y, left: *j, right: *i }]; }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn pairs_of(clue: &Clue) -> Vec<Pair>
+    ensures { result ≡ specs.pairs_of clue.now }
+{
     match clue {
         Clue::Pairs(pairs) => pairs.clone(),
         Clue::Column(_, _) => Vec::new(),
     }
 }
 
-fn clue(op: &Op, parts: &[Clue], places: &[Place<'_>], right: usize) -> Clue {
+fn both_pairs(first: Vec<Pair>, second: Vec<Pair>) -> Vec<Pair>
+    ensures { result ≡ first ++ second }
+{
+    let mut pairs = first;
+    let mut more = second;
+    pairs.append(&mut more);
+    pairs
+}
+
+fn clue(op: &Op, parts: &[Clue], places: &[Place<'_>], right: usize) -> Clue
+    ensures { result ≡ specs.clue op.now parts.now places.now right }
+{
     match op {
         Op::Column(source, column) => Clue::Column(*source, *column),
-        Op::Binary(Binary::Equal) => match parts {
-            [a, b] => Clue::Pairs(equal_pair(a, b, places, right)),
+        Op::Binary(Binary::Equal) => match (pick(parts, 0), pick(parts, 1)) {
+            (Some(a), Some(b)) => Clue::Pairs(equal_pair(a, b, places, right)),
             _ => Clue::Pairs(Vec::new()),
         },
-        Op::Binary(Binary::And) => match parts {
-            [a, b] => {
-                let mut pairs = pairs_of(a);
-                let mut more = pairs_of(b);
-                pairs.append(&mut more);
-                Clue::Pairs(pairs)
-            }
+        Op::Binary(Binary::And) => match (pick(parts, 0), pick(parts, 1)) {
+            (Some(a), Some(b)) => Clue::Pairs(both_pairs(pairs_of(a), pairs_of(b))),
             _ => Clue::Pairs(Vec::new()),
         },
         _ => Clue::Pairs(Vec::new()),
@@ -608,7 +865,9 @@ fn clue(op: &Op, parts: &[Clue], places: &[Place<'_>], right: usize) -> Clue {
 }
 
 /// Pairs of columns that are equal wherever the condition holds. An index on them finds every match.
-pub(crate) fn equal_columns(steps: &[Step], places: &[Place<'_>], right: usize) -> Vec<Pair> {
+pub(crate) fn equal_columns(steps: &[Step], places: &[Place<'_>], right: usize) -> Vec<Pair>
+    ensures { result ≡ specs.equal_columns steps.now places.now right }
+{
     let mut stack: Vec<Clue> = Vec::new();
     for step in steps {
         let (rest, parts) = last(stack, takes(&step.op));
@@ -616,22 +875,37 @@ pub(crate) fn equal_columns(steps: &[Step], places: &[Place<'_>], right: usize) 
         stack = rest;
         stack.push(found);
     }
-    match stack.first() { Some(it) => pairs_of(it), None => Vec::new() }
+    match pick(&stack, 0) { Some(it) => pairs_of(it), None => Vec::new() }
 }
 
 /// The condition that USING stands for.
 pub(crate) fn using_condition(names: &[String], before: &[Place<'_>], place: &Place<'_>, at: usize)
     -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.using_condition names.now before.now place.now at }
 {
     let mut steps = Vec::new();
+    let mut is_first = true;
     for name in names {
-        let found = resolve(before, None, name.as_str(), at)?;
-        let Some(column) = in_table(place.table, name.as_str(), at)? else { return fault(at, Problem::UnknownColumn); };
-        let is_first = steps.is_empty();
-        steps = columns_of(steps, &found, at);
-        steps.push(Step { op: Op::Column(before.len(), column), at });
-        steps.push(Step { op: Op::Binary(Binary::Equal), at });
+        let mut more = equal_names(name, before, place, at)?;
+        steps.append(&mut more);
         if !is_first { steps.push(Step { op: Op::Binary(Binary::And), at }); }
+        is_first = false;
     }
     Ok(steps)
+}
+
+/// The column with this name on the left equals the one on the right.
+fn equal_names(name: &String, before: &[Place<'_>], place: &Place<'_>, at: usize) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.equal_names name.now before.now place.now at }
+{
+    let found = resolve(before, None, name.as_str(), at)?;
+    match in_table(place.table, name.as_str(), at)? {
+        Some(column) => {
+            let mut steps = columns_of(&found, at);
+            steps.push(Step { op: Op::Column(before.len(), column), at });
+            steps.push(Step { op: Op::Binary(Binary::Equal), at });
+            Ok(steps)
+        }
+        None => fault(at, Problem::UnknownColumn),
+    }
 }

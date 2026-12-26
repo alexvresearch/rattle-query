@@ -3,8 +3,11 @@
 use crate::binder::{Place, last, takes};
 use crate::cells::{Item, Truth, binary, casted, is_null, known, owned, ranged, truth, unary};
 use crate::functions::call;
+use crate::lexer::{after, pick};
 use crate::syntax::{Binary, Op, Step};
 use crate::{Cell, Error, Table};
+
+ghost { from std.Path use ◌≡◌ };
 
 /// For each source, the row that each joined row takes from it. None is a row of nulls.
 pub(crate) type Picks = Vec<Vec<Option<usize>>>;
@@ -18,23 +21,51 @@ pub(crate) struct Env<'a> {
     pub done: &'a [Table],
 }
 
-fn row_of(env: Env<'_>, source: usize, row: usize) -> Option<usize> {
-    if source >= env.picks.len() { return env.right; }
-    let rows = &env.picks[source];
-    if row < rows.len() { rows[row] } else { None }
+fn row_of(env: Env<'_>, source: usize, row: usize) -> Option<usize>
+    ensures { result ≡ specs.row_of env source row }
+{
+    match pick(env.picks, source) {
+        Some(rows) => held(rows, row),
+        None => env.right,
+    }
 }
 
-pub(crate) fn cell_at<'a>(places: &'a [Place<'a>], source: usize, column: usize, row: Option<usize>) -> Item<'a> {
+/// The row that a joined row takes from a source, by that source's list.
+pub(crate) fn held(rows: &[Option<usize>], row: usize) -> Option<usize>
+    ensures { result ≡ specs.held rows.now row }
+{
+    match pick(rows, row) { Some(it) => *it, None => None }
+}
+
+pub(crate) fn column_at<'a>(table: &'a Table, column: usize) -> &'a [Cell]
+    ensures { result.now ≡ specs.column_at table.now column }
+{
+    match pick(&table.columns, column) {
+        Some(it) => &it.cells,
+        None => &[],
+    }
+}
+
+fn item_at<'a>(cells: &'a [Cell], row: usize) -> Item<'a>
+    ensures { result ≡ specs.item_at cells.now row }
+{
+    match pick(cells, row) { Some(cell) => Item::View(cell), None => Item::Own(Cell::Null) }
+}
+
+pub(crate) fn cell_at<'a>(places: &'a [Place<'a>], source: usize, column: usize, row: Option<usize>) -> Item<'a>
+    ensures { result ≡ specs.cell_at places.now source column row }
+{
     let Some(row) = row else { return Item::Own(Cell::Null); };
-    if source >= places.len() { return Item::Own(Cell::Null); }
-    let columns = &places[source].table.columns;
-    if column >= columns.len() { return Item::Own(Cell::Null); }
-    let cells = &columns[column].cells;
-    if row < cells.len() { Item::View(&cells[row]) } else { Item::Own(Cell::Null) }
+    match pick(places, source) {
+        Some(place) => item_at(column_at(place.table, column), row),
+        None => Item::Own(Cell::Null),
+    }
 }
 
 /// Whether a value equals one of the choices. Null means that a null leaves it open.
-fn among<'a>(value: &Item<'_>, choices: &[Item<'_>], at: usize) -> Item<'a> {
+fn among<'a>(value: &Item<'_>, choices: &[Item<'_>], at: usize) -> Item<'a>
+    ensures { result ≡ specs.among value.now choices.now at }
+{
     let mut open = false;
     for choice in choices {
         let same: Item<'a> = binary(Binary::Equal, value, choice, at);
@@ -48,7 +79,9 @@ fn among<'a>(value: &Item<'_>, choices: &[Item<'_>], at: usize) -> Item<'a> {
     Item::Own(if open { Cell::Null } else { Cell::Bool(false) })
 }
 
-fn among_cells<'a>(value: &Item<'_>, choices: &[Cell], at: usize) -> Item<'a> {
+fn among_cells<'a>(value: &Item<'_>, choices: &[Cell], at: usize) -> Item<'a>
+    ensures { result ≡ specs.among_cells value.now choices.now at }
+{
     let mut open = false;
     for choice in choices {
         let same: Item<'a> = binary(Binary::Equal, value, &Item::View(choice), at);
@@ -62,18 +95,19 @@ fn among_cells<'a>(value: &Item<'_>, choices: &[Cell], at: usize) -> Item<'a> {
     Item::Own(if open { Cell::Null } else { Cell::Bool(false) })
 }
 
-fn first_cells(done: &[Table], index: usize) -> &[Cell] {
-    match done.get(index) {
-        Some(table) => match table.columns.first() {
-            Some(column) => &column.cells,
-            None => &[],
-        },
+fn first_cells(done: &[Table], index: usize) -> &[Cell]
+    ensures { result.now ≡ specs.first_cells done.now index }
+{
+    match pick(done, index) {
+        Some(table) => column_at(table, 0),
         None => &[],
     }
 }
 
 /// Whether a WHEN applies: its condition holds, or it equals the value after CASE.
-fn applies(value: Option<&Item<'_>>, item: &Item<'_>, at: usize) -> Truth {
+fn applies(value: Option<&Item<'_>>, item: &Item<'_>, at: usize) -> Truth
+    ensures { result ≡ specs.applies value item.now at }
+{
     match value {
         None => truth(item),
         Some(it) => {
@@ -84,7 +118,9 @@ fn applies(value: Option<&Item<'_>>, item: &Item<'_>, at: usize) -> Truth {
 }
 
 /// The answer of the first WHEN that applies, or the last item.
-fn choose<'a>(value: Option<&Item<'_>>, items: &[Item<'a>], at: usize) -> Item<'a> {
+fn choose<'a>(value: Option<&Item<'_>>, items: &[Item<'a>], at: usize) -> Item<'a>
+    ensures { result ≡ specs.choose value items.now at }
+{
     let mut hit = false;
     let mut is_test = true;
     let mut left = items.len();
@@ -104,29 +140,43 @@ fn choose<'a>(value: Option<&Item<'_>>, items: &[Item<'a>], at: usize) -> Item<'
 }
 
 /// A step's answer for its arguments.
-fn step_value<'a>(step: &'a Step, env: Env<'a>, row: usize, args: &[Item<'a>]) -> Item<'a> {
+fn step_value<'a>(step: &'a Step, env: Env<'a>, row: usize, args: &[Item<'a>]) -> Item<'a>
+    ensures { result ≡ specs.step_value step.now env row args.now }
+{
     let at = step.at;
     match &step.op {
         Op::Column(source, column) => return cell_at(env.places, *source, *column, row_of(env, *source, row)),
         Op::Literal(cell) => return Item::View(cell),
         _ => {}
     }
-    match (&step.op, args) {
-        (Op::Unary(op), [a]) => unary(*op, a, at),
-        (Op::Binary(op), [a, b]) => binary(*op, a, b, at),
-        (Op::Between, [a, b, c]) => ranged(a, b, c, at),
-        (Op::Cast(kind), [a]) => casted(a, *kind, at),
-        (Op::Within(index), [a]) => among_cells(a, first_cells(env.done, *index), at),
-        (Op::In(_), [a, rest @ ..]) => among(a, rest, at),
-        (Op::Match(_), [a, rest @ ..]) => choose(Some(a), rest, at),
-        (Op::Case(_), _) => choose(None, args, at),
-        (Op::Call(function, _), _) => call(*function, args, at),
+    match &step.op {
+        Op::Case(_) => return choose(None, args, at),
+        Op::Call(function, _) => return call(*function, args, at),
+        _ => {}
+    }
+    let Some(first) = pick(args, 0) else { return Item::Own(Cell::Null); };
+    match &step.op {
+        Op::Unary(op) => unary(*op, first, at),
+        Op::Cast(kind) => casted(first, *kind, at),
+        Op::Within(index) => among_cells(first, first_cells(env.done, *index), at),
+        Op::In(_) => among(first, after(args, 1), at),
+        Op::Match(_) => choose(Some(first), after(args, 1), at),
+        Op::Binary(op) => match pick(args, 1) {
+            Some(second) => binary(*op, first, second, at),
+            None => Item::Own(Cell::Null),
+        },
+        Op::Between => match (pick(args, 1), pick(args, 2)) {
+            (Some(low), Some(high)) => ranged(first, low, high, at),
+            _ => Item::Own(Cell::Null),
+        },
         _ => Item::Own(Cell::Null),
     }
 }
 
 /// The value of a bound expression for one row.
-pub(crate) fn value<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Item<'a> {
+pub(crate) fn value<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Item<'a>
+    ensures { result ≡ specs.value_of steps.now env row }
+{
     let mut stack: Vec<Item<'a>> = Vec::new();
     for step in steps {
         let (rest, args) = last(stack, takes(&step.op));
@@ -138,7 +188,9 @@ pub(crate) fn value<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Item<'a>
 }
 
 /// Whether a condition holds. An empty one always does.
-pub(crate) fn holds<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Result<bool, Error> {
+pub(crate) fn holds<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Result<bool, Error>
+    ensures { result ≡ specs.holds steps.now env row }
+{
     if steps.is_empty() { return Ok(true); }
     let answer = value(steps, env, row);
     match truth(&answer) {
@@ -149,28 +201,28 @@ pub(crate) fn holds<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Result<b
 }
 
 /// A column with the expression's value for each row.
-pub(crate) fn column<'a>(steps: &'a [Step], env: Env<'a>, size: usize, kind: crate::Kind) -> Result<Vec<Cell>, Error> {
+pub(crate) fn column<'a>(steps: &'a [Step], env: Env<'a>, size: usize, kind: crate::Kind) -> Result<Vec<Cell>, Error>
+    ensures { result ≡ specs.values_of steps.now env size kind }
+{
     let mut cells = Vec::with_capacity(size);
-    let mut row = 0usize;
-    while row < size {
-        cells.push(crate::cells::settle(owned(value(steps, env, row))?, kind));
-        row += 1;
-    }
+    for row in 0..size { cells.push(crate::cells::settle(owned(value(steps, env, row))?, kind)); }
     Ok(cells)
 }
 
 /// The rows for which a condition holds.
-pub(crate) fn passing<'a>(steps: &'a [Step], env: Env<'a>, size: usize) -> Result<Vec<usize>, Error> {
+pub(crate) fn passing<'a>(steps: &'a [Step], env: Env<'a>, size: usize) -> Result<Vec<usize>, Error>
+    ensures { result ≡ specs.passing steps.now env size }
+{
     let mut rows = Vec::new();
-    let mut row = 0usize;
-    while row < size {
+    for row in 0..size {
         if holds(steps, env, row)? { rows.push(row); }
-        row += 1;
     }
     Ok(rows)
 }
 
-pub(crate) fn not_null(item: &Item<'_>) -> Result<bool, Error> {
+pub(crate) fn not_null(item: &Item<'_>) -> Result<bool, Error>
+    ensures { result ≡ specs.not_null item.now }
+{
     let cell = known(item)?;
     Ok(!is_null(cell))
 }

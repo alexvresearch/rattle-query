@@ -6,7 +6,7 @@ from Rattle.core.specs.Traits.Iterator.Counted use IsExact
 from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌, ◌-◌
 from native.List use length
-from std.Bool use false
+from std.Bool use false, ◌||◌
 from std.List use [], ◌++◌, ◌∷◌, map
 from std.Path use ◌≡◌
 
@@ -221,4 +221,222 @@ keys-filtered generics = record {
   loop-key = λ now. specs.noted_all generics.K-Ord.cmp now.key-iterator now.known ≡ specs.noted_all generics.K-Ord.cmp now.others.now [];
   loop-row = λ now. now.rows ++ specs.filtered_from generics.K-Ord.cmp now.keys.now now.known now.wanted now.row-iterator
     ≡ specs.filtered generics.K-Ord.cmp now.keys.now now.others.now now.wanted;
+}
+
+abbrev pub rows-among : goal.rows-among-given {0}
+rows-among = record {
+  loop-choice = λ now. specs.among_from now.value.now now.at now.open now.choice-iterator ≡ specs.among now.value.now now.choices.now now.at;
+}
+
+abbrev pub rows-among_cells : goal.rows-among_cells-given {0}
+rows-among_cells = record {
+  loop-choice = λ now. specs.among_from now.value.now now.at now.open (map specs.view now.choice-iterator)
+    ≡ specs.among_cells now.value.now now.choices.now now.at;
+}
+
+abbrev pub rows-choose : goal.rows-choose-given {0}
+rows-choose = record {
+  loop-item = λ now. record {
+    size : now.left ≡ length now.item-iterator;
+    value : specs.choose_from now.value now.at now.hit now.is_test now.item-iterator ≡ specs.choose now.value now.items.now now.at;
+  };
+}
+
+abbrev pub rows-value : goal.rows-value-given {0}
+rows-value = record {
+  loop-step = λ now. specs.stack_from now.env now.row now.stack now.step-iterator ≡ specs.stack_from now.env now.row [] now.steps.now;
+}
+
+abbrev pub rows-column : goal.rows-column-given {0}
+rows-column = record {
+  loop-row = λ now. specs.then_ok (specs.values_from now.steps.now now.env now.kind (specs.count_from now.row (now.args.size - now.row)))
+      (λ rest. Ok (now.cells ++ rest))
+    ≡ specs.values_of now.steps.now now.env now.args.size now.kind;
+}
+
+abbrev pub rows-passing : goal.rows-passing-given {0}
+rows-passing = record {
+  loop-row = λ now. specs.then_ok (specs.passing_from now.steps.now now.env (specs.count_from now.row (now.args.size - now.row)))
+      (λ rest. Ok (now.rows ++ rest))
+    ≡ specs.passing now.steps.now now.env now.args.size;
+}
+
+abbrev pub summary-counted : goal.summary-counted-given {0}
+summary-counted = record {
+  loop-row = λ now. specs.then_ok (specs.passing_from now.summary.now.filter now.env now.row-iterator)
+      (λ rest. Ok (now.kept ++ rest))
+    ≡ specs.counted now.summary.now now.env now.rows.now;
+}
+
+abbrev pub summary-inputs : goal.summary-inputs-given {0}
+summary-inputs = record {
+  loop-row = λ now. specs.then_ok (specs.inputs now.summary.now now.env now.row-iterator)
+      (λ rest. Ok (now.items ++ rest))
+    ≡ specs.inputs now.summary.now now.env now.rows.now;
+}
+
+abbrev pub summary-ranks : goal.summary-ranks-given {0}
+summary-ranks = record {
+  loop-item = λ now. specs.then_ok (specs.ranks now.item-iterator) (λ rest. Ok (now.keys ++ rest)) ≡ specs.ranks now.items.now;
+}
+
+abbrev pub summary-distinct : goal.summary-distinct-given {0}
+summary-distinct = record {
+  loop-place = λ now. now.kept ++ specs.items_at now.args.items now.place-iterator ≡ specs.items_at now.args.items (specs.firsts specs.rank_cmp now.keys);
+}
+
+abbrev pub summary-whole_sum : goal.summary-whole_sum-given {0}
+summary-whole_sum = record {
+  loop-item = λ now. specs.whole_from now.sum now.item-iterator ≡ specs.whole_sum now.items.now;
+}
+
+abbrev pub summary-float_sum : goal.summary-float_sum-given {0}
+summary-float_sum = record {
+  loop-item = λ now. specs.float_from now.sum now.item-iterator ≡ specs.float_sum now.items.now;
+}
+
+abbrev pub summary-all_ints : goal.summary-all_ints-given {0}
+summary-all_ints = record {
+  loop-item = λ now. specs.all_ints now.item-iterator ≡ specs.all_ints now.items.now;
+}
+
+abbrev pub summary-extreme : goal.summary-extreme-given {0}
+summary-extreme = record {
+  loop-item = λ now. specs.extreme_item_from now.wanted now.best now.item-iterator ≡ specs.extreme_item now.args.items now.wanted;
+}
+
+abbrev pub binder-has_name : goal.binder-has_name-given {0}
+binder-has_name = record {
+  loop-other = λ now. specs.has_name now.other-iterator now.name.now ≡ specs.has_name now.names.now now.name.now;
+}
+
+abbrev pub binder-in_table : goal.binder-in_table-given {0}
+binder-in_table = record {
+  loop-column = λ now. record {
+    size : now.index + length now.column-iterator ≡ length now.table.now.columns;
+    value : specs.in_table_from now.name.now now.at now.index now.found now.column-iterator ≡ specs.in_table now.table.now now.name.now now.at;
+  };
+}
+
+abbrev pub binder-resolve : goal.binder-resolve-given {0}
+binder-resolve = record {
+  loop-place = λ now. record {
+    size : now.source + length now.place-iterator ≡ length now.places.now;
+    value : specs.resolve_from now.table now.name.now now.at now.source now.found now.place-iterator ≡ specs.resolve now.places.now now.table now.name.now now.at;
+  };
+}
+
+abbrev pub binder-columns_of : goal.binder-columns_of-given {0}
+binder-columns_of = record {
+  loop-column = λ now. now.steps ++ specs.column_steps now.at now.column-iterator ≡ specs.column_steps now.at now.found.now;
+}
+
+abbrev pub binder-bind : goal.binder-bind-given {0}
+binder-bind = record {
+  loop-step = λ now. specs.then_ok (specs.bind now.step-iterator now.scope) (λ rest. Ok (now.bound ++ rest))
+    ≡ specs.bind now.steps.now now.scope;
+}
+
+abbrev pub binder-arms_kind : goal.binder-arms_kind-given {0}
+binder-arms_kind = record {
+  loop-kind = λ now. record {
+    size : now.left ≡ length now.kind-iterator;
+    value : specs.arms_from now.wanted now.is_test now.found now.kind-iterator ≡ specs.arms_kind now.kinds.now now.wanted;
+  };
+}
+
+abbrev pub binder-infer : goal.binder-infer-given {0}
+binder-infer = record {
+  loop-step = λ now. specs.infer_from now.scope now.stack now.step-iterator ≡ specs.infer_from now.scope [] now.steps.now;
+}
+
+abbrev pub binder-shared_later : goal.binder-shared_later-given {0}
+binder-shared_later = record {
+  loop-place = λ now. record {
+    size : now.index + length now.place-iterator ≡ length now.places.now;
+    value : specs.shared_from_place now.source now.name.now now.index now.place-iterator ≡ specs.shared_later now.places.now now.source now.name.now;
+  };
+}
+
+abbrev pub binder-star : goal.binder-star-given {0}
+binder-star = record {
+  loop-column = λ now. record {
+    size : now.index + length now.column-iterator ≡ length now.place.now.table.now.columns;
+    value : now.outputs ++ specs.star_from now.places.now now.source now.place.now.using.now now.whole now.at now.index now.column-iterator
+      ≡ specs.star now.places.now now.source now.place.now now.whole now.at;
+  };
+}
+
+abbrev pub binder-stars : goal.binder-stars-given {0}
+binder-stars = record {
+  loop-place = λ now. record {
+    size : now.source + length now.place-iterator ≡ length now.places.now;
+    some : (now.any || specs.any_allows now.table now.place-iterator) ≡ specs.any_allows now.table now.places.now;
+    value : now.outputs ++ specs.stars_from now.places.now now.table now.at now.source now.place-iterator
+      ≡ specs.stars_from now.places.now now.table now.at 0 now.places.now;
+  };
+}
+
+abbrev pub binder-covered : goal.binder-covered-given {0}
+binder-covered = record {
+  loop-item = λ now. specs.then_ok (specs.covered now.sql.now now.item-iterator now.places.now) (λ rest. Ok (now.found ++ rest))
+    ≡ specs.covered now.sql.now now.items.now now.places.now;
+}
+
+abbrev pub binder-bind_outputs : goal.binder-bind_outputs-given {0}
+binder-bind_outputs = record {
+  loop-output = λ now. specs.then_ok (specs.bind_outputs now.output-iterator now.scope) (λ rest. Ok (now.bound ++ rest))
+    ≡ specs.bind_outputs now.found.now now.scope;
+}
+
+abbrev pub binder-output_named : goal.binder-output_named-given {0}
+binder-output_named = record {
+  loop-output = λ now. specs.output_named now.output-iterator now.name.now ≡ specs.output_named now.outputs.now now.name.now;
+}
+
+abbrev pub binder-bind_groups : goal.binder-bind_groups-given {0}
+binder-bind_groups = record {
+  loop-steps = λ now. specs.then_ok (specs.bind_groups now.steps-iterator now.outputs.now now.scope) (λ rest. Ok (now.bound ++ rest))
+    ≡ specs.bind_groups now.groups.now now.outputs.now now.scope;
+}
+
+abbrev pub binder-begins : goal.binder-begins-given {0}
+binder-begins = record {
+  loop-step = λ now. record {
+    size : now.place + length now.step-iterator ≡ length now.key.now;
+    value : specs.begins_from now.steps.now now.place now.step-iterator ≡ specs.starts_with now.steps.now now.key.now;
+  };
+}
+
+abbrev pub binder-key_at : goal.binder-key_at-given {0}
+binder-key_at = record {
+  loop-key = λ now. record {
+    size : now.index + length now.key-iterator ≡ length now.keys.now;
+    value : specs.key_from now.steps.now now.best now.size now.index now.key-iterator ≡ specs.key_at now.steps.now now.keys.now;
+  };
+}
+
+abbrev pub binder-regroup : goal.binder-regroup-given {0}
+binder-regroup = record {
+  loop-step = λ now. record {
+    size : now.place + length now.step-iterator ≡ length now.steps.now;
+    value : specs.then_ok (specs.regroup_from now.steps.now now.keys.now now.skip now.place now.step-iterator) (λ rest. Ok (now.output ++ rest))
+      ≡ specs.regroup now.steps.now now.keys.now;
+  };
+}
+
+abbrev pub binder-equal_columns : goal.binder-equal_columns-given {0}
+binder-equal_columns = record {
+  loop-step = λ now. specs.clues_from now.places.now now.right now.stack now.step-iterator ≡ specs.clues_from now.places.now now.right [] now.steps.now;
+}
+
+abbrev pub binder-using_condition : goal.binder-using_condition-given {0}
+binder-using_condition = record {
+  loop-name = λ now. specs.then_ok (specs.using_from now.before.now now.place.now now.at now.is_first now.name-iterator) (λ rest. Ok (now.steps ++ rest))
+    ≡ specs.using_condition now.names.now now.before.now now.place.now now.at;
+}
+
+abbrev pub binder-copied : goal.binder-copied-given {0}
+binder-copied = record {
+  loop-step = λ now. now.output ++ now.step-iterator ≡ now.steps.now;
 }

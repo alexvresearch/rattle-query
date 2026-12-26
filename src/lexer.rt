@@ -3,7 +3,7 @@
 use crate::{Error, Problem};
 
 ghost { from Prim.Native.Nat use ◌≤◌ };
-ghost { from native.List use get_elem?, length };
+ghost { from native.List use drop, get_elem?, length, take };
 ghost { from std.Bool use true, false };
 ghost { from std.Path use ◌≡◌ };
 ghost { from RattleGenerated.Prelude use Some, None, ⊤, [] };
@@ -84,6 +84,20 @@ pub(crate) fn strip(bytes: &[u8], left: bool, right: bool) -> &[u8]
 {
     let text = if left { rest(bytes, span(bytes, Class::Blank)) } else { bytes };
     if right { between(text, 0, filled(text)) } else { text }
+}
+
+/// The items from a place on.
+pub(crate) fn after<T>(items: &[T], at: usize) -> &[T]
+    ensures { result.now ≡ drop at items.now }
+{
+    if at <= items.len() { &items[at..] } else { &items[items.len()..] }
+}
+
+/// The first items, at most this many.
+pub(crate) fn before<T>(items: &[T], count: usize) -> &[T]
+    ensures { result.now ≡ take count items.now }
+{
+    if count <= items.len() { &items[..count] } else { items }
 }
 
 /// Whether two names are the same in any ASCII case.

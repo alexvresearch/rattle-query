@@ -1,0 +1,162 @@
+-- An expression's value for one row.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.query.types use Cell, Error, Kind, Table
+from Rattle.query.types use binder-Place, cells-Item, cells-Truth, rows-Env, syntax-Binary, syntax-Op, syntax-Step
+from Rattle.query.specs.Cells use binary, casted, is_null, known, ranged, settle, truth, unary
+from Rattle.query.specs.Functions use call
+from Rattle.query.specs.Keys use count_from
+from Rattle.query.specs.Lexing use then_ok
+from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌, map
+
+abbrev pub Steps : Type 0
+Steps = List syntax-Step
+
+-- The last `count` entries and the ones before them.
+abbrev pub split_last : {T : Type 0} → List T → ℕ → List T × List T
+split_last stack count =
+  let place = cond (leb count (length stack)) (length stack - count) 0 in
+  (take place stack, drop place stack)
+
+abbrev pub plus : ℕ → ℕ → ℕ
+plus a b = cond (ltb a 1000000000 && ltb b 1000000000) (a + b) 0
+
+-- How many values a step takes from the stack.
+abbrev pub takes : syntax-Op → ℕ
+takes (syntax-Op.Unary _) = 1
+takes (syntax-Op.Binary _) = 2
+takes syntax-Op.Between = 3
+takes (syntax-Op.In count) = plus count 1
+takes (syntax-Op.Case count) = plus count count + 1
+takes (syntax-Op.Match count) = plus count count + 2
+takes (syntax-Op.Cast _) = 1
+takes (syntax-Op.Call _ count) = count
+takes (syntax-Op.Within _) = 1
+takes _ = 0
+
+abbrev pub held : List (Option ℕ) → ℕ → Option ℕ
+held rows row = elim (get_elem? rows row) [ Some it ↦ it | None ↦ None ]
+
+abbrev pub row_of : rows-Env → ℕ → ℕ → Option ℕ
+row_of env source row = elim (get_elem? env.picks.now source) [ Some rows ↦ held rows row | None ↦ env.right ]
+
+abbrev pub column_at : Table → ℕ → List Cell
+column_at table column = elim (get_elem? table.columns column) [ Some it ↦ it.cells | None ↦ [] ]
+
+abbrev pub view : Cell → cells-Item
+view cell = cells-Item.View (record { now = cell })
+
+abbrev pub nothing_there : cells-Item
+nothing_there = cells-Item.Own Cell.Null
+
+abbrev pub item_at : List Cell → ℕ → cells-Item
+item_at cells row = elim (get_elem? cells row) [ Some cell ↦ view cell | None ↦ nothing_there ]
+
+abbrev pub cell_at : List binder-Place → ℕ → ℕ → Option ℕ → cells-Item
+cell_at _ _ _ None = nothing_there
+cell_at places source column (Some row) = elim (get_elem? places source) [
+    Some place ↦ item_at (column_at place.table.now column) row | None ↦ nothing_there ]
+
+-- Whether a value equals one of the choices. A null among them leaves it open.
+abbrev pub among_from : cells-Item → ℕ → Bool → List cells-Item → cells-Item
+among_from _ _ unknown [] = cells-Item.Own (cond unknown Cell.Null (Cell.Bool false))
+among_from value at unknown (choice ∷ rest) = elim (truth (binary syntax-Binary.Equal value choice at)) [
+    cells-Truth.Yes ↦ cells-Item.Own (Cell.Bool true)
+  | cells-Truth.No ↦ among_from value at unknown rest
+  | cells-Truth.Unknown ↦ among_from value at true rest
+  | cells-Truth.Fault error ↦ cells-Item.Fault error ]
+
+abbrev pub among : cells-Item → List cells-Item → ℕ → cells-Item
+among value choices at = among_from value at false choices
+
+abbrev pub among_cells : cells-Item → List Cell → ℕ → cells-Item
+among_cells value choices at = among_from value at false (map view choices)
+
+abbrev pub first_cells : List Table → ℕ → List Cell
+first_cells done index = elim (get_elem? done index) [ Some table ↦ column_at table 0 | None ↦ [] ]
+
+abbrev pub applies : Option (RefValue cells-Item) → cells-Item → ℕ → cells-Truth
+applies None item _ = truth item
+applies (Some value) item at = truth (binary syntax-Binary.Equal value.now item at)
+
+-- The answer of the first WHEN that applies, or the last item.
+abbrev pub choose_from : Option (RefValue cells-Item) → ℕ → (hit is_test : Bool) → List cells-Item → cells-Item
+choose_from _ _ _ _ [] = nothing_there
+choose_from value at hit is_test (item ∷ rest) =
+  cond (hit || eqb (length rest) 0) item
+    (cond is_test
+      (elim (applies value item at) [
+          cells-Truth.Yes ↦ choose_from value at true false rest
+        | cells-Truth.Fault error ↦ cells-Item.Fault error
+        | cells-Truth.No ↦ choose_from value at hit false rest
+        | cells-Truth.Unknown ↦ choose_from value at hit false rest ])
+      (choose_from value at hit true rest))
+
+abbrev pub choose : Option (RefValue cells-Item) → List cells-Item → ℕ → cells-Item
+choose value items at = choose_from value at false true items
+
+abbrev pub with_item : List cells-Item → ℕ → (cells-Item → cells-Item) → cells-Item
+with_item args place next = elim (get_elem? args place) [ Some it ↦ next it | None ↦ nothing_there ]
+
+abbrev pub step_value : syntax-Step → rows-Env → ℕ → List cells-Item → cells-Item
+step_value step env row args = elim step.op [
+    syntax-Op.Column source column ↦ cell_at env.places.now source column (row_of env source row)
+  | syntax-Op.Literal cell ↦ view cell
+  | syntax-Op.Case _ ↦ choose None args step.at
+  | syntax-Op.Call function _ ↦ call function args step.at
+  | syntax-Op.Unary op ↦ with_item args 0 (λ a. unary op a step.at)
+  | syntax-Op.Cast kind ↦ with_item args 0 (λ a. casted a kind step.at)
+  | syntax-Op.Within index ↦ with_item args 0 (λ a. among_cells a (first_cells env.done.now index) step.at)
+  | syntax-Op.In _ ↦ with_item args 0 (λ a. among a (drop 1 args) step.at)
+  | syntax-Op.Match _ ↦ with_item args 0 (λ a. choose (Some (record { now = a })) (drop 1 args) step.at)
+  | syntax-Op.Binary op ↦ with_item args 0 (λ a. with_item args 1 (λ b. binary op a b step.at))
+  | syntax-Op.Between ↦ with_item args 0 (λ a. with_item args 1 (λ b. with_item args 2 (λ c. ranged a b c step.at)))
+  | _ ↦ nothing_there ]
+
+-- The stack after these steps.
+abbrev pub stack_from : rows-Env → ℕ → List cells-Item → Steps → List cells-Item
+stack_from _ _ stack [] = stack
+stack_from env row stack (step ∷ rest) =
+  let parts = split_last stack (takes step.op) in
+  stack_from env row (parts.0 ++ [ step_value step env row parts.1 ]) rest
+
+abbrev pub top : List cells-Item → cells-Item
+top stack = elim (get_elem? stack (length stack - 1)) [ Some it ↦ it | None ↦ nothing_there ]
+
+abbrev pub value_of : Steps → rows-Env → ℕ → cells-Item
+value_of steps env row = top (stack_from env row [] steps)
+
+-- Whether a condition holds. An empty one always does.
+abbrev pub holds : Steps → rows-Env → ℕ → Result Bool Error
+holds steps env row = cond (eqb (length steps) 0) (Ok true) (elim (truth (value_of steps env row)) [
+    cells-Truth.Yes ↦ Ok true
+  | cells-Truth.Fault error ↦ Err error
+  | cells-Truth.No ↦ Ok false
+  | cells-Truth.Unknown ↦ Ok false ])
+
+-- The expression's value for each of these rows.
+abbrev pub values_from : Steps → rows-Env → Kind → List ℕ → Result (List Cell) Error
+values_from _ _ _ [] = Ok []
+values_from steps env kind (row ∷ rest) =
+  then_ok (known (value_of steps env row)) (λ cell.
+  then_ok (values_from steps env kind rest) (λ cells. Ok (settle cell kind ∷ cells)))
+
+abbrev pub values_of : Steps → rows-Env → ℕ → Kind → Result (List Cell) Error
+values_of steps env size kind = values_from steps env kind (count_from 0 size)
+
+-- Those of these rows for which the condition holds.
+abbrev pub passing_from : Steps → rows-Env → List ℕ → Result (List ℕ) Error
+passing_from _ _ [] = Ok []
+passing_from steps env (row ∷ rest) =
+  then_ok (holds steps env row) (λ is.
+  then_ok (passing_from steps env rest) (λ rows. Ok (cond is (row ∷ rows) rows)))
+
+abbrev pub passing : Steps → rows-Env → ℕ → Result (List ℕ) Error
+passing steps env size = passing_from steps env (count_from 0 size)
+
+abbrev pub not_null : cells-Item → Result Bool Error
+not_null item = then_ok (known item) (λ cell. Ok (not (is_null cell)))

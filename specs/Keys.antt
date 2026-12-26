@@ -1,7 +1,7 @@
 -- Rows in order.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
 from Rattle.core.specs.Numbers.F64 use to_bits, zero as float_zero
-from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.core.specs.Traits.Cmp use Ordering, bool_cmp, int_cmp, list_cmp, nat_cmp, text_cmp
 from Rattle.query.types use Cell
 from Rattle.query.types use keys-Direction, keys-Rank, keys-Value
 from Rattle.query.specs.Lexing use Text
@@ -33,6 +33,34 @@ rank (Cell.Text it) order = ranked (keys-Value.Text (record { now = it })) order
 abbrev pub order_at : List keys-Direction → ℕ → keys-Direction
 order_at orders place = elim (get_elem? orders place) [
     Some it ↦ it | None ↦ record { descending = false; nulls_first = true } ]
+
+-- Bools, then integers, floats and text. A column holds only one kind.
+abbrev pub kind_number : keys-Value → ℕ
+kind_number (keys-Value.Bool _) = 0
+kind_number (keys-Value.Int _) = 1
+kind_number (keys-Value.Float _) = 2
+kind_number (keys-Value.Text _) = 3
+
+abbrev pub value_cmp : keys-Value → keys-Value → Ordering
+value_cmp (keys-Value.Bool a) (keys-Value.Bool b) = bool_cmp a b
+value_cmp (keys-Value.Int a) (keys-Value.Int b) = int_cmp a b
+value_cmp (keys-Value.Float a) (keys-Value.Float b) = int_cmp a b
+value_cmp (keys-Value.Text a) (keys-Value.Text b) = text_cmp a.now b.now
+value_cmp a b = nat_cmp (kind_number a) (kind_number b)
+
+abbrev pub rank_number : keys-Rank → ℕ
+rank_number keys-Rank.NullFirst = 0
+rank_number (keys-Rank.Up _) = 1
+rank_number (keys-Rank.Down _) = 2
+rank_number keys-Rank.NullLast = 3
+
+abbrev pub rank_cmp : keys-Rank → keys-Rank → Ordering
+rank_cmp (keys-Rank.Up a) (keys-Rank.Up b) = value_cmp a b
+rank_cmp (keys-Rank.Down a) (keys-Rank.Down b) = value_cmp b.field-0 a.field-0
+rank_cmp a b = nat_cmp (rank_number a) (rank_number b)
+
+abbrev pub key_cmp : List keys-Rank → List keys-Rank → Ordering
+key_cmp = list_cmp rank_cmp
 
 abbrev pub Key : Type 0
 Key = List keys-Rank

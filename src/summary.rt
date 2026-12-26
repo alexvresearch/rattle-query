@@ -4,14 +4,19 @@ use crate::cells::{Item, compare, known, maybe, owned, real, rounded};
 use crate::functions::is_beyond;
 use crate::keys::{Direction, Rank, firsts, rank};
 use crate::rows::{Env, holds, not_null, value};
+use crate::lexer::pick;
 use crate::syntax::{Summary, Total};
 use crate::{Cell, Error, Problem};
 use std::cmp::Ordering;
 use std::num::MaybeNan;
 use std::num::casts::FloatCast;
 
+ghost { from std.Path use ◌≡◌ };
+
 /// The rows that pass the aggregate's own filter.
-fn counted<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Vec<usize>, Error> {
+fn counted<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Vec<usize>, Error>
+    ensures { result ≡ specs.counted summary.now env rows.now }
+{
     let mut kept = Vec::with_capacity(rows.len());
     for row in rows {
         if holds(&summary.filter, env, *row)? { kept.push(*row); }
@@ -20,7 +25,9 @@ fn counted<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Vec
 }
 
 /// The values that aren't null, from first to last.
-fn inputs<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Vec<Item<'a>>, Error> {
+fn inputs<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Vec<Item<'a>>, Error>
+    ensures { result ≡ specs.inputs summary.now env rows.now }
+{
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
         let item = value(&summary.input, env, *row);
@@ -29,24 +36,30 @@ fn inputs<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Vec<
     Ok(items)
 }
 
-fn ranks<'b>(items: &'b [Item<'_>]) -> Result<Vec<Rank<'b>>, Error> {
+fn ranks<'b>(items: &'b [Item<'_>]) -> Result<Vec<Rank<'b>>, Error>
+    ensures { result ≡ specs.ranks items.now }
+{
     let mut keys = Vec::with_capacity(items.len());
     for item in items { keys.push(rank(known(item)?, Direction { descending: false, nulls_first: true })); }
     Ok(keys)
 }
 
 /// The first of each group of equal values.
-fn distinct<'a>(items: Vec<Item<'a>>) -> Result<Vec<Item<'a>>, Error> {
+fn distinct<'a>(items: Vec<Item<'a>>) -> Result<Vec<Item<'a>>, Error>
+    ensures { result ≡ specs.distinct items }
+{
     let keys = ranks(&items)?;
     let mut kept = Vec::new();
     for place in &firsts(&keys) {
-        if *place < items.len() { kept.push(items[*place].clone()); }
+        if let Some(item) = pick(&items, *place) { kept.push(item.clone()); }
     }
     Ok(kept)
 }
 
 /// The exact sum of the integers, which 128 bits always hold.
-fn whole_sum(items: &[Item<'_>]) -> Result<i128, Problem> {
+fn whole_sum(items: &[Item<'_>]) -> Result<i128, Problem>
+    ensures { result ≡ specs.whole_sum items.now }
+{
     let mut sum = 0i128;
     for item in items {
         if let Ok(Cell::Int(it)) = known(item) {
@@ -57,7 +70,9 @@ fn whole_sum(items: &[Item<'_>]) -> Result<i128, Problem> {
 }
 
 /// The sum of the numbers as floats, from first to last.
-fn float_sum(items: &[Item<'_>]) -> MaybeNan<f64> {
+fn float_sum(items: &[Item<'_>]) -> MaybeNan<f64>
+    ensures { result ≡ specs.float_sum items.now }
+{
     let mut sum: MaybeNan<f64> = maybe(0.0);
     for item in items {
         match known(item) {
@@ -69,7 +84,9 @@ fn float_sum(items: &[Item<'_>]) -> MaybeNan<f64> {
     sum
 }
 
-fn all_ints(items: &[Item<'_>]) -> bool {
+fn all_ints(items: &[Item<'_>]) -> bool
+    ensures { result ≡ specs.all_ints items.now }
+{
     for item in items {
         match known(item) {
             Ok(Cell::Int(_)) => {}
@@ -79,7 +96,9 @@ fn all_ints(items: &[Item<'_>]) -> bool {
     true
 }
 
-fn sum(items: &[Item<'_>]) -> Result<Cell, Problem> {
+fn sum(items: &[Item<'_>]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.sum_of items.now }
+{
     if items.is_empty() { return Ok(Cell::Null); }
     if !all_ints(items) { return Ok(real(float_sum(items))); }
     let exact = whole_sum(items)?;
@@ -87,7 +106,9 @@ fn sum(items: &[Item<'_>]) -> Result<Cell, Problem> {
     Ok(Cell::Int(exact as i64))
 }
 
-fn average(items: &[Item<'_>]) -> Result<Cell, Problem> {
+fn average(items: &[Item<'_>]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.average items.now }
+{
     if items.is_empty() { return Ok(Cell::Null); }
     let count: MaybeNan<f64> = FloatCast::cast(items.len());
     if !all_ints(items) { return Ok(real(float_sum(items) / count)); }
@@ -96,7 +117,9 @@ fn average(items: &[Item<'_>]) -> Result<Cell, Problem> {
 }
 
 /// The least or greatest value, and the first of equals.
-fn extreme(items: Vec<Item<'_>>, wanted: Ordering) -> Result<Cell, Error> {
+fn extreme(items: Vec<Item<'_>>, wanted: Ordering) -> Result<Cell, Error>
+    ensures { result ≡ specs.extreme_item items wanted }
+{
     let mut best = Item::Own(Cell::Null);
     for item in items {
         let first = !not_null(&best)?;
@@ -105,7 +128,9 @@ fn extreme(items: Vec<Item<'_>>, wanted: Ordering) -> Result<Cell, Error> {
     owned(best)
 }
 
-fn placed(answer: Result<Cell, Problem>, at: usize) -> Result<Cell, Error> {
+fn placed(answer: Result<Cell, Problem>, at: usize) -> Result<Cell, Error>
+    ensures { result ≡ specs.placed answer at }
+{
     match answer {
         Ok(cell) => Ok(cell),
         Err(problem) => Err(Error { at, problem }),
@@ -113,7 +138,9 @@ fn placed(answer: Result<Cell, Problem>, at: usize) -> Result<Cell, Error> {
 }
 
 /// An aggregate's answer for some rows. Without values it is null, except that a count is zero.
-pub(crate) fn total<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Cell, Error> {
+pub(crate) fn total<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Cell, Error>
+    ensures { result ≡ specs.total summary.now env rows.now }
+{
     let rows = counted(summary, env, rows)?;
     if let Total::Rows = summary.total { return Ok(Cell::Int(rows.len() as i64)); }
     let all = inputs(summary, env, &rows)?;

@@ -1,0 +1,117 @@
+-- Aggregates over the rows of a group.
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Int use greatest, least
+from Rattle.core.specs.Numbers.F64 use zero as float_zero
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.query.types use Cell, Error, Problem
+from Rattle.query.types use cells-Item, keys-Rank, rows-Env, syntax-Summary, syntax-Total
+from Rattle.query.specs.Cells use Answer, Outcome, exact, known, maybe, real, rounded
+from Rattle.query.specs.Functions use is_beyond
+from Rattle.query.specs.Keys use firsts, order_at, rank, rank_cmp
+from Rattle.query.specs.Lexing use then_ok
+from Rattle.query.specs.Rows use not_null, nothing_there, passing_from, value_of
+from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
+from RattleIeee.Arithmetic use add, div
+from RattleIeee.Float use Float, binary64
+from RattleIntegers.Integer use leb_ℤ, pos, ℤ, ◌+ℤ◌
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+abbrev pub Items : Type 0
+Items = List cells-Item
+
+-- The rows that pass the aggregate's own filter.
+abbrev pub counted : syntax-Summary → rows-Env → List ℕ → Result (List ℕ) Error
+counted summary env rows = passing_from summary.filter env rows
+
+-- The values that aren't null, from first to last.
+abbrev pub inputs : syntax-Summary → rows-Env → List ℕ → Result Items Error
+inputs _ _ [] = Ok []
+inputs summary env (row ∷ rest) =
+  let item = value_of summary.input env row in
+  then_ok (not_null item) (λ is. then_ok (inputs summary env rest) (λ items. Ok (cond is (item ∷ items) items)))
+
+abbrev pub ranks : Items → Result (List keys-Rank) Error
+ranks [] = Ok []
+ranks (item ∷ rest) = then_ok (known item) (λ cell. then_ok (ranks rest) (λ keys. Ok (rank cell (order_at [] 0) ∷ keys)))
+
+abbrev pub items_at : Items → List ℕ → Items
+items_at _ [] = []
+items_at items (place ∷ rest) = elim (get_elem? items place) [ Some item ↦ item ∷ items_at items rest | None ↦ items_at items rest ]
+
+-- The exact sum of the integers, if 128 bits hold it.
+abbrev pub whole_from : ℤ → Items → Result ℤ Problem
+whole_from sum [] = Ok sum
+whole_from sum (item ∷ rest) = elim (known item) [
+    Ok cell ↦ elim cell [
+        Cell.Int it ↦ cond (leb_ℤ (least 128) (sum +ℤ it) && leb_ℤ (sum +ℤ it) (greatest 128)) (whole_from (sum +ℤ it) rest) (Err Problem.Overflow)
+      | _ ↦ whole_from sum rest ]
+  | Err _ ↦ whole_from sum rest ]
+
+abbrev pub whole_sum : Items → Result ℤ Problem
+whole_sum = whole_from (pos 0)
+
+abbrev pub float_from : Float → Items → Float
+float_from sum [] = sum
+float_from sum (item ∷ rest) = elim (known item) [
+    Ok cell ↦ elim cell [
+        Cell.Float it ↦ float_from (add binary64 sum (maybe it)) rest
+      | Cell.Int it ↦ float_from (add binary64 sum (maybe (rounded it))) rest
+      | _ ↦ float_from sum rest ]
+  | Err _ ↦ float_from sum rest ]
+
+abbrev pub float_sum : Items → Float
+float_sum = float_from (maybe float_zero)
+
+abbrev pub all_ints : Items → Bool
+all_ints [] = true
+all_ints (item ∷ rest) = elim (known item) [
+    Ok cell ↦ elim cell [ Cell.Int _ ↦ all_ints rest | _ ↦ false ]
+  | Err _ ↦ false ]
+
+abbrev pub sum_of : Items → Outcome
+sum_of items = cond (eqb (length items) 0) (Ok Cell.Null)
+  (cond (all_ints items) (then_ok (whole_sum items) exact) (Ok (real (float_sum items))))
+
+abbrev pub average : Items → Outcome
+average items =
+  let count = rounded (pos (length items)) in
+  cond (eqb (length items) 0) (Ok Cell.Null)
+    (cond (all_ints items)
+      (then_ok (whole_sum items) (λ sum. Ok (real (div binary64 (rounded sum) count))))
+      (Ok (real (div binary64 (float_sum items) count))))
+
+-- The least or greatest value, and the first of equals.
+abbrev pub extreme_item_from : Ordering → cells-Item → Items → Answer
+extreme_item_from _ best [] = known best
+extreme_item_from wanted best (item ∷ rest) =
+  then_ok (not_null best) (λ some.
+    cond some
+      (then_ok (known item) (λ x. then_ok (known best) (λ y. extreme_item_from wanted (cond (is_beyond x y wanted) item best) rest)))
+      (extreme_item_from wanted item rest))
+
+abbrev pub extreme_item : Items → Ordering → Answer
+extreme_item items wanted = extreme_item_from wanted nothing_there items
+
+abbrev pub placed : Outcome → ℕ → Answer
+placed (Ok cell) _ = Ok cell
+placed (Err problem) at = Err (record { at = at; problem = problem })
+
+abbrev pub distinct : Items → Result Items Error
+distinct items = then_ok (ranks items) (λ keys. Ok (items_at items (firsts rank_cmp keys)))
+
+abbrev pub total : syntax-Summary → rows-Env → List ℕ → Answer
+total summary env rows =
+  then_ok (counted summary env rows) (λ kept.
+  elim summary.total [
+      syntax-Total.Rows ↦ Ok (Cell.Int (pos (length kept)))
+    | other ↦ then_ok (inputs summary env kept) (λ all.
+        then_ok (cond summary.distinct (distinct all) (Ok all)) (λ items.
+          elim other [
+              syntax-Total.Sum ↦ placed (sum_of items) summary.at
+            | syntax-Total.Avg ↦ placed (average items) summary.at
+            | syntax-Total.Min ↦ extreme_item items Ordering.Less
+            | syntax-Total.Max ↦ extreme_item items Ordering.Greater
+            | _ ↦ Ok (Cell.Int (pos (length items))) ])) ])
