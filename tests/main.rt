@@ -1,0 +1,166 @@
+//! Known answers through the public interface.
+
+use query::{Cell, Column, Error, Problem, Statement, Table, Wanted, query};
+
+fn text(it: &str) -> Option<String> { Some(it.to_string()) }
+
+fn tables() -> Vec<Table> {
+    vec![
+        Table::new("people", vec![
+            Column::ints("id", vec![Some(1), Some(2), Some(3), Some(4), None]),
+            Column::texts("name", vec![text("Ada"), text("Ben"), text("Zoë"), None, text("Eli")]),
+            Column::ints("team", vec![Some(10), Some(20), Some(10), None, Some(30)]),
+            Column::floats("score", vec![Some(1.5), Some(-2.0), None, Some(4.0), Some(0.0)]),
+        ]),
+        Table::new("teams", vec![
+            Column::ints("team", vec![Some(10), Some(20), Some(40)]),
+            Column::texts("title", vec![text("red"), text("blue"), text("green")]),
+        ]),
+        Table::new("empty", vec![Column::ints("id", Vec::new()), Column::texts("name", Vec::new())]),
+    ]
+}
+
+/// Rows with `|` between cells and `;` between rows.
+fn shown(table: &Table) -> String {
+    let mut output = String::new();
+    for row in 0..table.len() {
+        if row > 0 { output.push(';'); }
+        let mut first = true;
+        for column in &table.columns {
+            if !first { output.push('|'); }
+            first = false;
+            let cell = column.cells[row].to_text();
+            output.push_str(&cell);
+        }
+    }
+    output
+}
+
+fn wrong(sql: &str, found: &str, expected: &str) {
+    println!("{}\n  found    {}\n  expected {}", sql, found, expected);
+}
+
+fn check(sql: &str, expected: &str) {
+    match query(sql, &tables(), &[]) {
+        Ok(table) => {
+            let found = shown(&table);
+            if found != expected.to_string() { wrong(sql, &found, expected); }
+        }
+        Err(error) => println!("{}\n  failed: {:?}", sql, error),
+    }
+}
+
+fn fails(sql: &str, at: usize, problem: Problem) {
+    match query(sql, &tables(), &[]) {
+        Ok(table) => { wrong(sql, &shown(&table), "an error"); }
+        Err(error) => if error != (Error { at, problem }) {
+            println!("{}\n  found {:?}\n  expected {:?} at {}", sql, error, problem, at);
+        },
+    }
+}
+
+fn expressions() {
+    check("SELECT 1 + 2 * 3, (1 + 2) * 3, -7 / 2, -7 % 3, 7 / 2.0", "7|9|-3|-1|3.5");
+    check("SELECT 1 / 0, 1 % 0, NULL + 1, NULL = NULL, NULL IS NULL", "NULL|NULL|NULL|NULL|true");
+    check("SELECT TRUE OR NULL, FALSE AND NULL, NOT NULL, 1 IS DISTINCT FROM NULL", "true|false|NULL|true");
+    check("SELECT 'it''s', 'a' || 'b', 'a' || NULL", "it's|ab|NULL");
+    check("SELECT 'Ada' LIKE 'A%', 'Ada' LIKE 'a%', 'Ada' ILIKE 'a_a', 'Ada' NOT LIKE '%d%'", "true|false|true|false");
+    check("SELECT 2 BETWEEN 1 AND 3, 2 IN (1, 3), 2 NOT IN (1, NULL), 2 IN (NULL, 2)", "true|false|NULL|true");
+    check("SELECT CASE WHEN 1 > 2 THEN 'a' WHEN 2 > 1 THEN 'b' END, CASE 3 WHEN 1 THEN 'x' ELSE 'y' END", "b|y");
+    check("SELECT CAST('12' AS INTEGER) + 1, CAST(3.9 AS INT), CAST(5 AS TEXT) || '!', CAST('yes' = 'yes' AS TEXT)", "13|3|5!|true");
+    check("SELECT ABS(-3), ROUND(2.5), FLOOR(-1.5), CEIL(-1.5), SQRT(9)", "3|3|-2|-1|3");
+    check("SELECT LENGTH('Zoë'), UPPER('abc'), LOWER('ABC'), SUBSTR('Zoë!', 2, 2), REPLACE('aXbX', 'X', '-')", "3|ABC|abc|oë|a-b-");
+    check("SELECT TRIM('  a '), LTRIM(' a') || '.', RTRIM('a ') || '.'", "a|a.|a.");
+    check("SELECT COALESCE(NULL, 2, 3), NULLIF(1, 1), GREATEST(1, 3, 2), LEAST(4, 2)", "2|NULL|3|2");
+}
+
+fn tables_and_order() {
+    check("SELECT name FROM people WHERE score > 0 ORDER BY id", "Ada;NULL");
+    check("SELECT id FROM people ORDER BY id DESC", "4;3;2;1;NULL");
+    check("SELECT id FROM people ORDER BY id NULLS LAST LIMIT 2 OFFSET 3", "4;NULL");
+    check("SELECT DISTINCT team FROM people ORDER BY 1", "NULL;10;20;30");
+    check("SELECT id * 2 AS twice FROM people WHERE id < 3 ORDER BY twice DESC", "4;2");
+    check("SELECT p.* FROM people AS p WHERE p.id = 1", "1|Ada|10|1.5");
+    check("SELECT ID, \"name\" FROM PEOPLE WHERE Name = 'Ben' -- a comment", "2|Ben");
+    check("SELECT id FROM empty", "");
+}
+
+fn joins() {
+    check("SELECT name, title FROM people JOIN teams USING (team) ORDER BY id", "Ada|red;Ben|blue;Zoë|red");
+    check("SELECT name, title FROM people LEFT JOIN teams ON people.team = teams.team ORDER BY name", "NULL|NULL;Ada|red;Ben|blue;Eli|NULL;Zoë|red");
+    check("SELECT name, title FROM people RIGHT JOIN teams ON people.team = teams.team ORDER BY title, name", "Ben|blue;NULL|green;Ada|red;Zoë|red");
+    check("SELECT team, name, title FROM people FULL JOIN teams USING (team) ORDER BY team, name", "NULL|NULL|NULL;10|Ada|red;10|Zoë|red;20|Ben|blue;30|Eli|NULL;40|NULL|green");
+    check("SELECT COUNT(*) FROM people CROSS JOIN teams", "15");
+    check("SELECT a.id, b.id FROM people a JOIN people b ON a.id < b.id AND a.team = b.team", "1|3");
+}
+
+fn groups() {
+    check("SELECT team, COUNT(*), COUNT(score), SUM(score) FROM people GROUP BY team ORDER BY team", "NULL|1|1|4;10|2|1|1.5;20|1|1|-2;30|1|1|0");
+    check("SELECT COUNT(*), SUM(id), MIN(name), MAX(name), AVG(id) FROM people", "5|10|Ada|Zoë|2.5");
+    check("SELECT COUNT(*), SUM(id), MIN(name) FROM empty", "0|NULL|NULL");
+    check("SELECT name, COUNT(*) FROM empty GROUP BY name", "");
+    check("SELECT team FROM people GROUP BY team HAVING COUNT(*) > 1", "10");
+    check("SELECT COUNT(DISTINCT team), COUNT(*) FILTER (WHERE id > 2) FROM people", "3|2");
+}
+
+fn queries() {
+    check("SELECT id FROM people WHERE id < 3 UNION SELECT team FROM teams ORDER BY 1", "1;2;10;20;40");
+    check("SELECT team FROM people UNION ALL SELECT team FROM teams ORDER BY 1 DESC LIMIT 2", "40;30");
+    check("SELECT team FROM teams INTERSECT SELECT team FROM people ORDER BY 1", "10;20");
+    check("SELECT team FROM teams EXCEPT SELECT team FROM people", "40");
+    check("SELECT name FROM people WHERE team IN (SELECT team FROM teams) ORDER BY id", "Ada;Ben;Zoë");
+    check("SELECT (SELECT MAX(id) FROM people) + 1, EXISTS (SELECT 1 FROM empty)", "5|false");
+    check("WITH big AS (SELECT * FROM people WHERE id > 1), two AS (SELECT id FROM big) SELECT SUM(id) FROM two", "9");
+}
+
+fn errors() {
+    fails("SELECT id FROM people WHERE", 27, Problem::Expected(Wanted::Expression));
+    fails("SELEC 1", 0, Problem::Expected(Wanted::Select));
+    fails("SELECT 'abc", 7, Problem::Unclosed);
+    fails("SELECT 9223372036854775808", 7, Problem::Number);
+    fails("SELECT 1 FROM nobody", 14, Problem::UnknownTable);
+    fails("SELECT nothing FROM people", 7, Problem::UnknownColumn);
+    fails("SELECT team FROM people JOIN teams ON TRUE", 7, Problem::AmbiguousColumn);
+    fails("SELECT NOTHING(1)", 7, Problem::UnknownFunction);
+    fails("SELECT ABS(1, 2)", 7, Problem::Arguments);
+    fails("SELECT id + name FROM people", 10, Problem::WrongKind);
+    fails("SELECT name, COUNT(*) FROM people", 7, Problem::NotGrouped);
+    fails("SELECT id FROM people WHERE COUNT(*) > 1", 28, Problem::MisplacedAggregate);
+    fails("SELECT id FROM people ORDER BY 2", 31, Problem::Position);
+    fails("SELECT (SELECT id FROM people)", 7, Problem::RowCount);
+    fails("SELECT id FROM people UNION SELECT * FROM people", 0, Problem::ColumnCount);
+    fails("SELECT ?", 7, Problem::MissingParameter);
+    fails("SELECT id FROM people LIMIT -1", 28, Problem::Limit);
+    fails("SELECT 9223372036854775807 + 1", 27, Problem::Overflow);
+    fails("SELECT CAST('x' AS INTEGER)", 7, Problem::Cast);
+}
+
+fn statements() {
+    let statement = Statement::parse("SELECT id FROM people WHERE id >= ? AND name <> ?").unwrap();
+    let some = statement.run(&tables(), &[Cell::Int(2), Cell::Text("Ben".to_string())], 5).unwrap();
+    assert_eq!(shown(&some), "3".to_string());
+    assert_eq!(statement.run(&tables(), &[Cell::Int(2), Cell::Null], 4).unwrap_err().problem, Problem::TooManyRows);
+    let join = Statement::parse("SELECT 1 FROM people, teams").unwrap();
+    assert_eq!(join.run(&tables(), &[], 14).unwrap_err().problem, Problem::TooManyRows);
+    assert_eq!(join.run(&tables(), &[], 15).unwrap().len(), 15);
+    let uneven = Table::new("uneven", vec![Column::ints("a", vec![Some(1)]), Column::ints("b", Vec::new())]);
+    assert_eq!(query("SELECT a FROM uneven", &[uneven], &[]).unwrap_err().problem, Problem::BadTable);
+    let mut deep = "SELECT ".to_string();
+    for _ in 0..200 { deep.push('('); }
+    assert_eq!(query(&deep, &[], &[]).unwrap_err().problem, Problem::TooDeep);
+    let people = &tables()[0];
+    assert_eq!(people.len(), 5);
+    assert_eq!(people.column("NAME").unwrap().cells[1], Cell::Text("Ben".to_string()));
+    assert!(people.column("missing").is_none());
+}
+
+fn main() {
+    expressions();
+    tables_and_order();
+    joins();
+    groups();
+    queries();
+    errors();
+    statements();
+    println!("ok");
+}

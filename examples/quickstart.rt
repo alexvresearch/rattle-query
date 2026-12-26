@@ -1,13 +1,16 @@
-use query::{DataType, Field, bind, parse};
+use query::{Column, Table, query};
 
 fn main() {
-    let sql = "SELECT customer, SUM(cents) AS total FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer;";
-    let plan = parse(sql).unwrap();
-    let fields = [
-        Field { name: "cents".to_string(), kind: DataType::Int64 },
-        Field { name: "customer".to_string(), kind: DataType::Utf8 },
-    ];
-    let source = bind(&plan, "invoices", &fields).unwrap();
-    println!("{}  {}  {}  {}  {}", plan.table, fields[source.key].name,
-             fields[source.value].name, plan.alias, plan.minimum);
+    let sales = Table::new("sales", vec![
+        Column::texts("shop", vec![Some("Oslo".to_string()), Some("Rome".to_string()), Some("Oslo".to_string()), Some("Rome".to_string())]),
+        Column::ints("cents", vec![Some(1250), Some(800), Some(2750), None]),
+    ]);
+
+    let sql = "SELECT shop, COUNT(*) AS visits, SUM(cents) / 100.0 AS total
+               FROM sales GROUP BY shop ORDER BY total DESC";
+    let report = query(sql, &[sales], &[]).unwrap();
+
+    for row in 0..report.len() {
+        println!("{}", report.line(row));
+    }
 }

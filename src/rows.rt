@@ -46,6 +46,12 @@ pub(crate) fn column_at<'a>(table: &'a Table, column: usize) -> &'a [Cell]
     }
 }
 
+pub(crate) fn printed_at(cells: &[Cell], row: usize) -> String
+    ensures { result ≡ specs.printed_at cells.now row }
+{
+    match pick(cells, row) { Some(cell) => cell.to_text(), None => String::from("NULL") }
+}
+
 fn item_at<'a>(cells: &'a [Cell], row: usize) -> Item<'a>
     ensures { result ≡ specs.item_at cells.now row }
 {

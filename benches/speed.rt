@@ -1,0 +1,54 @@
+//! One million rows. Prints the milliseconds of each query, the best of five.
+
+use query::{Column, Statement, Table};
+use std::time::Instant;
+
+fn table(size: usize) -> Table {
+    let mut seed = 1u64;
+    let mut ids = Vec::with_capacity(size);
+    let mut keys = Vec::with_capacity(size);
+    let mut amounts = Vec::with_capacity(size);
+    let mut names = Vec::with_capacity(size);
+    for row in 0..size {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let draw = seed >> 33;
+        ids.push(Some(row as i64));
+        keys.push(Some((draw % 1000) as i64));
+        amounts.push(Some((draw % 100_000) as i64 - 50_000));
+        names.push(Some(format!("name {}", draw % 100)));
+    }
+    Table::new("sales", vec![
+        Column::ints("id", ids), Column::ints("key", keys), Column::ints("amount", amounts), Column::texts("name", names),
+    ])
+}
+
+fn main() {
+    let mut keys = Vec::new();
+    let mut labels = Vec::new();
+    for key in 0..1000i64 { keys.push(Some(key)); labels.push(Some(format!("label {}", key % 7))); }
+    let tables = [table(1_000_000), Table::new("labels", vec![Column::ints("key", keys), Column::texts("label", labels)])];
+    let queries = [
+        ("filter and count", "SELECT COUNT(*) FROM sales WHERE amount > 0 AND key < 500"),
+        ("project", "SELECT id, amount * 2 + key FROM sales WHERE amount > 0"),
+        ("group by integer", "SELECT key, SUM(amount), COUNT(*) FROM sales GROUP BY key"),
+        ("group by text", "SELECT name, SUM(amount) FROM sales GROUP BY name"),
+        ("join and group", "SELECT label, SUM(amount) FROM sales JOIN labels ON sales.key = labels.key GROUP BY label"),
+        ("top ten", "SELECT id, amount FROM sales ORDER BY amount DESC, id LIMIT 10"),
+        ("sort", "SELECT id FROM sales ORDER BY amount, id"),
+        ("in a subquery", "SELECT COUNT(*) FROM sales WHERE key IN (SELECT key FROM labels WHERE label = 'label 3')"),
+        ("distinct", "SELECT DISTINCT key, name FROM sales"),
+    ];
+    for (name, sql) in queries.iter() {
+        let statement = Statement::parse(sql).unwrap();
+        let mut best = f64::INFINITY;
+        let mut rows = 0;
+        for _ in 0..5 {
+            let start = Instant::now();
+            let answer = statement.run(&tables, &[], 100_000_000).unwrap();
+            let time = start.elapsed().as_secs_f64() * 1000.0;
+            if time < best { best = time; }
+            rows = answer.len();
+        }
+        println!("{:<18} {:>8.0} ms {:>8} rows", name, best, rows);
+    }
+}

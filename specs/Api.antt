@@ -1,5 +1,6 @@
 -- The public functions.
 from Rattle.query.types use Cell, Column-Type, Kind, Statement, Table
+from Rattle.query.specs.Cells use is_null, show
 from Rattle.query.specs.Lexing use Parsed, Text, lex, same_name, then_ok
 from Rattle.query.specs.Parsing use parse
 from Rattle.query.specs.Runner use run
@@ -7,8 +8,9 @@ from RattleGenerated.Prelude use Ok, Some, None, Option
 from RattleIeee.Float use Float
 from RattleIntegers.Integer use ℤ
 from Prim.Native.Nat use ℕ
-from std.Bool use Bool, cond
-from std.List use List, [], ◌∷◌, map
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌, ◌++◌, map
 
 abbrev pub parse_text : Text → Parsed Statement
 parse_text sql = then_ok (lex sql) (λ tokens. then_ok (parse tokens) (λ queries. Ok (record { sql = sql; queries = queries })))
@@ -44,3 +46,20 @@ new_table name columns = record { name = name; columns = columns }
 abbrev pub column_named : List Column-Type → Text → Option Column-Type
 column_named [] _ = None
 column_named (column ∷ rest) name = cond (same_name column.name name) (Some column) (column_named rest name)
+
+abbrev pub null_text : Text
+null_text = [ 78, 85, 76, 76 ]
+
+abbrev pub printed : Cell → Text
+printed cell = cond (is_null cell) null_text (show cell)
+
+abbrev pub printed_at : List Cell → ℕ → Text
+printed_at cells row = elim (get_elem? cells row) [ Some cell ↦ printed cell | None ↦ null_text ]
+
+abbrev pub line_from : Bool → ℕ → List Column-Type → Text
+line_from _ _ [] = []
+line_from is_first row (column ∷ rest) = cond is_first [] [ 32, 32 ] ++ printed_at column.cells row ++ line_from false row rest
+
+-- One row's values as text, with two spaces between them.
+abbrev pub line : List Column-Type → ℕ → Text
+line columns row = line_from true row columns

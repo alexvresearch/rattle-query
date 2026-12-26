@@ -1,47 +1,22 @@
-use query::{Column, JoinKind, Key, Value, Values, equijoin, execute_projection, parse_projection};
+//! Which customers have open invoices, and which have none at all?
+
+use query::{Column, Table, query};
 
 fn main() {
-    let order_customer_ids = Values::Int64(vec![Some(42), Some(7), None, Some(42), Some(99)]);
-    let cents = [Some(250i64), Some(900), Some(300), Some(501), Some(100)];
-    let customer_ids = Values::Int64(vec![Some(7), Some(42)]);
-    let names = ["Ben", "Ada"];
-
-    // Each customer ID should be unique. A second match would exceed this budget.
-    let pairs = equijoin(&order_customer_ids, &customer_ids, JoinKind::Left, cents.len()).unwrap();
-    let mut labels = Vec::new();
-    let mut amounts = Vec::new();
-    for pair in pairs {
-        labels.push(match pair.right {
-            Some(row) => Some(names[row].to_string()),
-            None => None,
-        });
-        amounts.push(cents[pair.left]);
-    }
-
-    let columns = [
-        Column { name: "customer".to_string(), data: Values::Utf8(labels) },
-        Column { name: "cents".to_string(), data: Values::Int64(amounts) },
-    ];
-    let sql = "SELECT customer, SUM(cents) AS total, COUNT(cents) AS orders FROM sales WHERE cents >= 0 GROUP BY customer ORDER BY customer";
-    let report = parse_projection(sql).unwrap();
-    print!("{}", report.key);
-    for item in &report.outputs {
-        print!("  {}", item.alias);
-    }
-    println!();
-    for group in execute_projection(&report, "sales", &columns).unwrap() {
-        let customer = match group.key {
-            Key::Null => "(unknown)".to_string(),
-            Key::Utf8(name) => name,
-            Key::Int64(id) => id.to_string(),
-        };
-        print!("{}", customer);
-        for value in group.values {
-            match value {
-                Value::Int64(n) => print!("  {}", n),
-                Value::Float64(x) => print!("  {}", x),
-            }
-        }
-        println!();
+    let customers = Table::new("customers", vec![
+        Column::ints("id", vec![Some(1), Some(2), Some(3)]),
+        Column::texts("name", vec![Some("Ada".to_string()), Some("Ben".to_string()), Some("Eli".to_string())]),
+    ]);
+    let invoices = Table::new("invoices", vec![
+        Column::ints("customer", vec![Some(1), Some(1), Some(2)]),
+        Column::ints("cents", vec![Some(500), Some(250), Some(900)]),
+        Column::bools("paid", vec![Some(true), Some(false), Some(true)]),
+    ]);
+    let sql = "SELECT name, COUNT(cents) AS invoices, COALESCE(SUM(cents) FILTER (WHERE NOT paid), 0) AS due
+               FROM customers LEFT JOIN invoices ON customers.id = invoices.customer
+               GROUP BY name ORDER BY due DESC, name";
+    let report = query(sql, &[customers, invoices], &[]).unwrap();
+    for row in 0..report.len() {
+        println!("{}", report.line(row));
     }
 }

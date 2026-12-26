@@ -1,0 +1,54 @@
+# Contributing to Rattle Query
+
+## Run the checks
+
+Use Docker with Linux x86-64 and AVX2. On Apple silicon it runs under
+translation. The [runner](run) pins the Rattle image and streams the source
+into it. To use your own build of the compiler instead, set
+[`RATTLE_SOURCE`](docs/install.md#use-a-compiler-that-you-built).
+
+| Command | What it checks |
+| --- | --- |
+| `./run test` | Known answers and errors |
+| `./run prove` | The proofs of the whole library |
+| `./run check` | Tests, examples and proofs |
+| `python3 tools/against_sqlite.py 1000 7` | 1,000 random queries from seed 7, and the [fixed ones](tools/queries.sql), against SQLite |
+| `./run benches/speed.rt` | [Times of nine queries](benches/README.md) |
+
+Tests, examples and benchmarks are built without proofs, and the compiler
+prints a note about it. Check the exit status of `./run prove` for the library.
+
+## Change or add something
+
+1. Write what it returns in [specs](specs) first. Every function has a contract, without exceptions.
+2. Add a query to [queries.sql](tools/queries.sql) if SQLite has the same feature.
+3. Add a known answer or an error to the [tests](tests/main.rt).
+4. Update the [SQL guide](docs/README.md) and the [changelog](CHANGELOG.md).
+
+The code is plain Rattle. No file uses the Rust dialect.
+
+## Proof coverage
+
+Every function has a proved contract, public or not. It says that the function
+returns what its specification returns, for every input, including which error
+and at which byte. The proofs also rule out bad indices, integer overflow,
+endless loops and panics in the library's own code.
+
+| Specification | What it covers |
+| --- | --- |
+| [Lexing](specs/Lexing.antt) | Text to tokens |
+| [Parsing](specs/Parsing.antt) | The grammar, with the order in which operators apply |
+| [Binder](specs/Binder.antt) | Which column each name means, the kind of each expression, and which rows a join may match |
+| [Cells](specs/Cells.antt), [Functions](specs/Functions.antt) | Every operator, cast and function, with nulls |
+| [Rows](specs/Rows.antt), [Summary](specs/Summary.antt) | An expression for one row, and an aggregate for a group |
+| [Keys](specs/Keys.antt) | The order of rows, groups and distinct rows |
+| [Runner](specs/Runner.antt) | Joins, filters, groups, set operations, `ORDER BY` and `LIMIT` |
+| [Api](specs/Api.antt) | The public functions |
+
+### What is not proved
+
+A specification can itself be wrong about SQL. That is why the same queries run
+in SQLite too. It also describes the method: a join is specified with its
+index, and nothing proves yet that this equals testing every pair of rows.
+The proofs don't cover speed or memory. They rely on the toolchain and its
+standard library.

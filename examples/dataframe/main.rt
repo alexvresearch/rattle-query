@@ -1,84 +1,75 @@
-//! Bind a grouped query against a RecordBatch before reading any rows.
-use dataframe::{Agg, BatchError, Column, ExprError, GroupReport, RecordBatch, ReportError, col};
-use dataframe::expr::lit_i64;
-use query::{Aggregate, AggregatePlan, BindError, DataType, Field, Role, bind, parse_aggregate};
+//! Run SQL on a DataFrame batch, and get a batch back.
+use dataframe::{Column, RecordBatch};
+use query::{Cell, Kind, Table};
 
-#[derive(Debug, PartialEq, Drop)]
-enum QueryError {
-    Bind(BindError),
-    Filter(ExprError),
-    Report(ReportError),
-    Sort(BatchError),
+/// A batch as a table. Columns of other types are left out.
+fn table(name: &str, batch: &RecordBatch) -> Table {
+    let mut columns = Vec::new();
+    for (title, column) in batch.columns() {
+        match column {
+            Column::Int64(values) => columns.push(query::Column::ints(title.as_str(), values.clone())),
+            Column::Float64(values) => columns.push(query::Column::floats(title.as_str(), values.clone())),
+            Column::Utf8(values) => columns.push(query::Column::texts(title.as_str(), values.clone())),
+            Column::Boolean(values) => columns.push(query::Column::bools(title.as_str(), values.clone())),
+            _ => {}
+        }
+    }
+    Table::new(name, columns)
 }
 
-fn execute(query: &AggregatePlan, table: &str, batch: &RecordBatch) -> Result<RecordBatch, QueryError> {
-    let plan = &query.plan;
-    let mut fields = Vec::new();
-    for (name, column) in batch.columns() {
-        let kind = match column.data_type() {
-            dataframe::DataType::Utf8 => DataType::Utf8,
-            dataframe::DataType::Int64 => DataType::Int64,
-            _ => DataType::Other,
+fn ints(cells: &[Cell]) -> Vec<Option<i64>> {
+    let mut output = Vec::new();
+    for cell in cells { output.push(match cell { Cell::Int(it) => Some(*it), _ => None }); }
+    output
+}
+
+fn floats(cells: &[Cell]) -> Vec<Option<f64>> {
+    let mut output = Vec::new();
+    for cell in cells { output.push(match cell { Cell::Float(it) => Some(*it), _ => None }); }
+    output
+}
+
+fn texts(cells: &[Cell]) -> Vec<Option<String>> {
+    let mut output = Vec::new();
+    for cell in cells { output.push(match cell { Cell::Text(it) => Some(it.clone()), _ => None }); }
+    output
+}
+
+fn bools(cells: &[Cell]) -> Vec<Option<bool>> {
+    let mut output = Vec::new();
+    for cell in cells { output.push(match cell { Cell::Bool(it) => Some(*it), _ => None }); }
+    output
+}
+
+fn batch(table: &Table) -> RecordBatch {
+    let mut columns = Vec::new();
+    for column in &table.columns {
+        let cells = match column.kind {
+            Kind::Int => Column::Int64(ints(&column.cells)),
+            Kind::Float => Column::Float64(floats(&column.cells)),
+            Kind::Text => Column::Utf8(texts(&column.cells)),
+            Kind::Bool => Column::Boolean(bools(&column.cells)),
         };
-        fields.push(Field { name: name.clone(), kind });
+        columns.push((column.name.clone(), cells));
     }
-    let binding = bind(plan, table, &fields).map_err(QueryError::Bind)?;
-    let key = fields[binding.key].name.as_str();
-    let value = fields[binding.value].name.as_str();
-    let keep = col(value).ge(lit_i64(plan.minimum));
-    let selected = batch.filter_expr(&keep).map_err(QueryError::Filter)?;
-    let alias = plan.alias.as_str();
-    let aggregate = match query.aggregate {
-        Aggregate::Sum => Agg::sum(value, alias),
-        Aggregate::Count => Agg::count(value, alias),
-        Aggregate::Min => Agg::min(value, alias),
-        Aggregate::Max => Agg::max(value, alias),
-        Aggregate::Avg => Agg::mean(value, alias),
-    };
-    let mut report = GroupReport::new(&[key], &[aggregate]).map_err(QueryError::Report)?;
-    report.update(&selected).map_err(QueryError::Report)?;
-    report.finish().map_err(QueryError::Report)?.sort_by(key).map_err(QueryError::Sort)
+    RecordBatch::new(columns).unwrap()
 }
 
 fn main() {
     let invoices = RecordBatch::new(vec![
         ("cents".to_string(), Column::Int64(vec![Some(900), Some(501), Some(250), Some(100), None])),
         ("customer".to_string(), Column::Utf8(vec![
-            Some("Ben".to_string()), Some("Ada".to_string()),
-            Some("Ada".to_string()), Some("Ben".to_string()), Some("Eli".to_string()),
+            Some("Ben".to_string()), Some("Ada".to_string()), Some("Ada".to_string()), Some("Ben".to_string()), Some("Eli".to_string()),
         ])),
     ]).unwrap();
-    let queries = [
-        ("SELECT customer, SUM(cents) AS total FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer", 751i64, 900i64),
-        ("SELECT customer, COUNT(cents) AS paid FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer", 2, 1),
-        ("SELECT customer, MIN(cents) AS smallest FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer", 250, 900),
-        ("SELECT customer, MAX(cents) AS largest FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer", 501, 900),
-    ];
-    for (sql, ada, ben) in queries {
-        let query = parse_aggregate(sql).unwrap();
-        let ordered = execute(&query, "invoices", &invoices).unwrap();
-        let customers = ordered.utf8(&query.plan.key).unwrap();
-        let amounts = ordered.int64(&query.plan.alias).unwrap();
-        assert_eq!(customers, &[Some("Ada".to_string()), Some("Ben".to_string())]);
-        assert_eq!(amounts, &[Some(ada), Some(ben)]);
-        for i in 0..ordered.len() {
-            println!("{}  {}  {}", query.plan.alias, customers[i].as_deref().unwrap_or("NULL"), amounts[i].unwrap());
-        }
-    }
+    let sql = "SELECT customer, COUNT(cents) AS paid, AVG(cents) AS average FROM invoices GROUP BY customer ORDER BY customer";
+    let report = batch(&query::query(sql, &[table("invoices", &invoices)], &[]).unwrap());
 
-    let avg = parse_aggregate("SELECT customer, AVG(cents) AS average FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer").unwrap();
-    let ordered = execute(&avg, "invoices", &invoices).unwrap();
-    let customers = ordered.utf8(&avg.plan.key).unwrap();
-    let amounts = ordered.float64(&avg.plan.alias).unwrap();
-    assert_eq!(customers, &[Some("Ada".to_string()), Some("Ben".to_string())]);
-    assert_eq!(amounts, &[Some(375.5), Some(900.0)]);
-    for i in 0..ordered.len() {
-        println!("{}  {}  {}", avg.plan.alias, customers[i].as_deref().unwrap_or("NULL"), amounts[i].unwrap());
+    let customers = report.utf8("customer").unwrap();
+    let paid = report.int64("paid").unwrap();
+    let averages = report.float64("average").unwrap();
+    assert_eq!(averages, &[Some(375.5), Some(500.0), None]);
+    for row in 0..report.len() {
+        println!("{}  {}  {:?}", customers[row].as_deref().unwrap_or("NULL"), paid[row].unwrap_or(0), averages[row]);
     }
-
-    assert_eq!(execute(&avg, "archive", &invoices).unwrap_err(),
-        QueryError::Bind(BindError::MissingTable));
-    let wrong = parse_aggregate("SELECT cents, COUNT(customer) AS paid FROM invoices WHERE customer >= 0 GROUP BY cents ORDER BY cents").unwrap();
-    assert_eq!(execute(&wrong, "invoices", &invoices).unwrap_err(),
-        QueryError::Bind(BindError::Unsupported(Role::Value, DataType::Utf8)));
 }

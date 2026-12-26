@@ -898,3 +898,8 @@ abbrev pub impl-Table-column : goal.impl-Table-column-given {0}
 impl-Table-column = record {
   loop-column = λ now. specs.column_named now.column-iterator now.name.now ≡ specs.column_named now.self.now.columns now.name.now;
 }
+
+abbrev pub impl-Table-line : goal.impl-Table-line-given {0}
+impl-Table-line = record {
+  loop-column = λ now. now.output ++ specs.line_from now.is_first now.row now.column-iterator ≡ specs.line now.self.now.columns now.row;
+}

@@ -1,0 +1,70 @@
+# API reference
+
+Import from `query`. The [SQL guide](docs/README.md) covers the language itself.
+
+## Run a query
+
+| Call | Result |
+| --- | --- |
+| `query(sql, &tables, &values)` | Parse and run one query. Each join may look at 100 million pairs of rows. |
+| `Statement::parse(sql)` | A parsed query, to run any number of times. |
+| `statement.run(&tables, &values, max_pairs)` | The answer as a `Table`. The values replace each `?` in order. |
+
+Each join returns `TooManyRows` before it looks at more than `max_pairs` pairs
+of rows. With equal columns in `ON` or `USING`, only rows with equal keys count
+as pairs. The first table in `FROM` counts as one pair for each of its rows.
+
+Every table's rows and columns are checked before a query uses the table.
+`BadTable` means that its columns differ in length or hold a cell of another kind.
+
+## Table
+
+| Call | Result |
+| --- | --- |
+| `Table::new(name, columns)` | A table. An answer's name is empty. |
+| `name`, `columns` | Public fields. |
+| `len()` | The number of rows, which is the length of the first column. |
+| `column(name)` | The first column with this name in any ASCII case, or `None`. |
+| `line(row)` | One row as text, with two spaces between values. |
+
+## Column
+
+| Call | Result |
+| --- | --- |
+| `Column::ints(name, values)` | A column from a `Vec<Option<i64>>`. `None` is null. |
+| `Column::floats(name, values)` | From a `Vec<Option<f64>>`. |
+| `Column::texts(name, values)` | From a `Vec<Option<String>>`. |
+| `Column::bools(name, values)` | From a `Vec<Option<bool>>`. |
+| `name`, `kind`, `cells` | Public fields. `kind` is `Kind::Int`, `Float`, `Text` or `Bool`. |
+
+## Cell
+
+`Cell` is `Null`, `Bool(bool)`, `Int(i64)`, `Float(f64)` or `Text(String)`.
+`to_text()` gives the value as text, with `NULL` for null.
+
+## Errors
+
+`Error` has a `problem` and `at`, the byte in the SQL text where it shows.
+
+| Problem | Meaning |
+| --- | --- |
+| `Character` | A character that starts no token. |
+| `Unclosed` | A quote or a comment without its end. |
+| `Number` | An integer above 9223372036854775807. |
+| `Expected(wanted)` | Something else has to stand here. `wanted` says what. |
+| `TooDeep` | Expressions or subqueries nested about 100 levels deep. |
+| `UnknownTable`, `UnknownColumn`, `UnknownFunction` | A name that nothing has. |
+| `AmbiguousColumn` | A name that several columns have. |
+| `Arguments` | A function called with the wrong number of arguments. |
+| `WrongKind` | A value of the wrong kind, such as text in a sum. |
+| `NotGrouped` | A column that is neither grouped nor inside an aggregate. |
+| `MisplacedAggregate` | An aggregate in `WHERE` or inside another one. |
+| `Position` | A number in `GROUP BY` or `ORDER BY` that selects no column. |
+| `ColumnCount` | A subquery or a set operation with the wrong number of columns. |
+| `RowCount` | A subquery used as one value that returned several rows. |
+| `MissingParameter` | A `?` without a value. |
+| `Limit` | A `LIMIT` or `OFFSET` that isn't a whole number from zero. |
+| `Overflow` | An integer result that doesn't fit in 64 bits. |
+| `Cast` | Text or a number that doesn't fit the kind it is cast to. |
+| `TooManyRows` | A join with more pairs than the query may look at. |
+| `BadTable` | A table whose columns differ in length, or hold a cell of another kind. |

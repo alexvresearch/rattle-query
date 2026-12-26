@@ -1,0 +1,30 @@
+# Roadmap
+
+[SQLite](https://www.sqlite.org/lang.html) and
+[DuckDB](https://duckdb.org/docs/stable/sql/introduction) are the reference for
+what a complete `SELECT` covers.
+
+## Available today
+
+| Area | Supported | Limits |
+| --- | --- | --- |
+| Joins | Inner, left, right, full and cross, with `ON` or `USING` | No `NATURAL` |
+| Groups | `GROUP BY`, `HAVING`, `DISTINCT`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `FILTER` | No `ROLLUP` or `GROUPING SETS` |
+| Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value | An inner query can't use the outer row. No `WITH RECURSIVE` |
+| Sets | `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` | No `INTERSECT ALL` or `EXCEPT ALL` |
+| Types | 64-bit integers and floats, text, booleans | No dates or decimals |
+| Speed | Joins on equal columns use an index | One thread. See the [benchmarks](benches/README.md) |
+
+## Next
+
+1. Look up `IN (SELECT …)` in a sorted set, and keep only the best rows for `ORDER BY` with `LIMIT`.
+2. Window functions, such as `ROW_NUMBER() OVER (PARTITION BY …)`.
+3. Dates and timestamps.
+4. Subqueries that use the outer row.
+5. More functions and aggregates, `VALUES` and `LIKE … ESCAPE`.
+6. A proof that a join on equal columns gives the same rows as testing every pair.
+
+## Not planned
+
+Tables on disk, `INSERT`, `UPDATE` and transactions. This library answers
+questions about tables that a program already has in memory.

@@ -1,0 +1,18 @@
+//! Name a query with WITH, and compare each row with one value from another query.
+
+use query::{Column, Table, query};
+
+fn main() {
+    let runs = Table::new("runs", vec![
+        Column::texts("runner", vec![Some("Ada".to_string()), Some("Ada".to_string()), Some("Ben".to_string()), Some("Eli".to_string())]),
+        Column::floats("km", vec![Some(10.0), Some(5.5), Some(21.0), Some(3.0)]),
+    ]);
+    let sql = "WITH totals AS (SELECT runner, SUM(km) AS km FROM runs GROUP BY runner)
+               SELECT runner, km FROM totals
+               WHERE km > (SELECT AVG(km) FROM totals)
+               ORDER BY km DESC";
+    let report = query(sql, &[runs], &[]).unwrap();
+    for row in 0..report.len() {
+        println!("{}", report.line(row));
+    }
+}

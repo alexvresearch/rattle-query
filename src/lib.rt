@@ -117,7 +117,8 @@ impl Statement {
     }
 
     /// Run the query. The values replace each `?` in order.
-    /// A join fails if it has to look at more than `max_pairs` pairs of rows.
+    /// Each join fails if it has to look at more than `max_pairs` pairs of rows.
+    /// The first table in FROM counts as one pair for each of its rows.
     pub fn run(&self, tables: &[Table], values: &[Cell], max_pairs: usize) -> Result<Table, Error>
         ensures { result ≡ specs.run_statement self.now tables.now values.now max_pairs }
     {
@@ -131,6 +132,16 @@ pub fn query(sql: &str, tables: &[Table], values: &[Cell]) -> Result<Table, Erro
 {
     let statement = Statement::parse(sql)?;
     statement.run(tables, values, 100_000_000)
+}
+
+impl Cell {
+    /// The value as text, with NULL for null.
+    pub fn to_text(&self) -> String
+        ensures { result ≡ specs.printed self.now }
+    {
+        if cells::is_null(self) { return String::from("NULL"); }
+        cells::show(self)
+    }
 }
 
 impl Column {
@@ -190,6 +201,20 @@ impl Table {
             Some(column) => column.cells.len(),
             None => 0,
         }
+    }
+
+    /// One row's values as text with two spaces between them. A missing cell reads as NULL.
+    pub fn line(&self, row: usize) -> String
+        ensures { result ≡ specs.line self.now.columns row }
+    {
+        let mut output = String::new();
+        let mut is_first = true;
+        for column in &self.columns {
+            if !is_first { output.push_str("  "); }
+            output.push_str(rows::printed_at(&column.cells, row).as_str());
+            is_first = false;
+        }
+        output
     }
 
     /// The first column with this name, in any ASCII case.

@@ -1,0 +1,20 @@
+//! Every error has a problem and the byte in the SQL text where it shows.
+
+use query::{Column, Table, query};
+
+fn main() {
+    let tables = [Table::new("stock", vec![Column::ints("id", vec![Some(1)]), Column::texts("name", vec![None])])];
+    let wrong = [
+        "SELECT id FROM stock WHERE",
+        "SELECT price FROM stock",
+        "SELECT id + name FROM stock",
+        "SELECT name, COUNT(*) FROM stock",
+        "SELECT id * 9223372036854775807 * 2 FROM stock",
+    ];
+    for sql in wrong.iter() {
+        let error = query(sql, &tables, &[]).unwrap_err();
+        println!("{}", sql);
+        for _ in 0..error.at { print!(" "); }
+        println!("^ {:?}", error.problem);
+    }
+}

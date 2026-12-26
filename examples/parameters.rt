@@ -1,0 +1,17 @@
+//! Parse once, then run with other values. Values never become part of the SQL text.
+
+use query::{Cell, Column, Statement, Table};
+
+fn main() {
+    let books = [Table::new("books", vec![
+        Column::texts("title", vec![Some("Emma".to_string()), Some("Dune".to_string()), Some("Ulysses".to_string())]),
+        Column::ints("pages", vec![Some(474), Some(612), Some(730)]),
+    ])];
+    let longer = Statement::parse("SELECT title FROM books WHERE pages > ? ORDER BY pages LIMIT ?").unwrap();
+    for least in [400i64, 600, 700] {
+        let found = longer.run(&books, &[Cell::Int(least), Cell::Int(2)], 1000).unwrap();
+        print!("over {}:", least);
+        for cell in &found.columns[0].cells { print!(" {}", cell.to_text()); }
+        println!("");
+    }
+}
