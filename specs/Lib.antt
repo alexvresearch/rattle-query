@@ -1,7 +1,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
 from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.core.specs.Traits.Cmp use text_eq
-from Rattle.query.types use BindError, Binding, DataType, Field, Role, Expected, ParseError, Plan, Projection, Token
+from Rattle.query.types use Aggregate, AggregatePlan, BindError, Binding, DataType, Field, Role, Expected, ParseError, Plan, Projection, Token
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIntegers.Integer use pos, ℤ
 from native.Bool use eqb, leb, ltb
@@ -89,23 +89,35 @@ abbrev pub then_ok : {A B : Type 0} → Result A ParseError → (A → Result B 
 then_ok (Err error) _ = Err error
 then_ok (Ok item) next = next item
 
-abbrev pub aggregate : Text → ℕ → Result (Text × ℕ) ParseError
-aggregate sql start =
-  then_ok (expect sql start [ 83, 85, 77 ] Expected.Sum) (λ sum.
-  then_ok (expect sql sum [ 40 ] Expected.Open) (λ after_open.
+-- A SUM-only caller must fail on any other name, even before a malformed argument.
+abbrev pub operation : Text → ℕ → Bool → Result (Aggregate × ℕ) ParseError
+operation sql start sum_only =
+  let word = token sql start in
+  cond (same word.text [ 83, 85, 77 ]) (Ok (Aggregate.Sum, word.end))
+    (cond sum_only (Err (fault word.offset Expected.Sum))
+    (cond (same word.text [ 67, 79, 85, 78, 84 ]) (Ok (Aggregate.Count, word.end))
+    (cond (same word.text [ 77, 73, 78 ]) (Ok (Aggregate.Min, word.end))
+    (cond (same word.text [ 77, 65, 88 ]) (Ok (Aggregate.Max, word.end))
+    (cond (same word.text [ 65, 86, 71 ]) (Ok (Aggregate.Avg, word.end))
+      (Err (fault word.offset Expected.AggregateName)))))))
+
+abbrev pub argument : Text → ℕ → Result (Text × ℕ) ParseError
+argument sql start =
+  then_ok (expect sql start [ 40 ] Expected.Open) (λ after_open.
   then_ok (name sql after_open Expected.Value) (λ value.
   then_ok (expect sql value.1 [ 41 ] Expected.Close) (λ close.
-    Ok (value.0, close)))))
+    Ok (value.0, close))))
 
-abbrev pub projection : Text → Result Projection ParseError
-projection sql =
+abbrev pub projection : Text → Bool → Result Projection ParseError
+projection sql sum_only =
   then_ok (expect sql 0 [ 83, 69, 76, 69, 67, 84 ] Expected.Select) (λ select.
   then_ok (name sql select Expected.Key) (λ key.
   then_ok (expect sql key.1 [ 44 ] Expected.Comma) (λ comma.
-  then_ok (aggregate sql comma) (λ value.
+  then_ok (operation sql comma sum_only) (λ op.
+  then_ok (argument sql op.1) (λ value.
   then_ok (expect sql value.1 [ 65, 83 ] Expected.As) (λ at.
   then_ok (name sql at Expected.Alias) (λ alias.
-    Ok (record { key = key.0; value = value.0; alias = alias.0; end = alias.1 })))))))
+    Ok (record { key = key.0; aggregate = op.0; value = value.0; alias = alias.0; end = alias.1 }))))))))
 
 abbrev pub source : Text → ℕ → Result (Text × ℕ) ParseError
 source sql start =
@@ -130,13 +142,17 @@ grouping sql start key =
   then_ok (by sql grouped [ 79, 82, 68, 69, 82 ] Expected.Order key) (λ ordered.
     finish sql ordered))
 
-abbrev pub query : Text → Result Plan ParseError
-query sql =
-  then_ok (projection sql) (λ selected.
+abbrev pub grouped : Text → Bool → Result AggregatePlan ParseError
+grouped sql sum_only =
+  then_ok (projection sql sum_only) (λ selected.
   then_ok (source sql selected.end) (λ table.
   then_ok (predicate sql table.1 selected.value) (λ cutoff.
   then_ok (grouping sql cutoff.1 selected.key) (λ _.
-    Ok (record { table = table.0; key = selected.key; value = selected.value; alias = selected.alias; minimum = cutoff.0 })))))
+    Ok (record { aggregate = selected.aggregate;
+                 plan = record { table = table.0; key = selected.key; value = selected.value; alias = selected.alias; minimum = cutoff.0 } })))))
+
+abbrev pub query : Text → Result Plan ParseError
+query sql = then_ok (grouped sql true) (λ report. Ok report.plan)
 
 -- Carry the sole match so far. Any second match is ambiguous, even if its
 -- type would otherwise exclude it.

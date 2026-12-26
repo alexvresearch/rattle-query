@@ -1,11 +1,11 @@
-//! Parse and bind a single grouped SUM query.
+//! Parse and bind a single grouped aggregate query.
 #![targets("x86_64-linux")]
 #![total]
 
 ghost { from Prim.Native.Nat use ◌≤◌, ◌<◌ };
 ghost { from native.List use length };
 ghost { from std.Path use ◌≡◌ };
-ghost { from std.Bool use true };
+ghost { from std.Bool use false, true };
 ghost { from RattleGenerated.Prelude use None, Ok, Err, ⊤ };
 
 #[derive(Debug, PartialEq, Drop)]
@@ -17,10 +17,24 @@ pub struct Plan {
     pub minimum: i64,
 }
 
+/// The operation applied to each group's filtered values.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum Aggregate {
+    Sum, Count, Min, Max, Avg,
+}
+
+/// Bind the shared column references with `bind(&report.plan, table, fields)`.
+#[derive(Debug, PartialEq, Drop)]
+pub struct AggregatePlan {
+    pub aggregate: Aggregate,
+    pub plan: Plan,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub enum Expected {
     Select, Key, Comma, Sum, Open, Value, Close, As, Alias,
     From, Table, Where, SameValue, AtLeast, Minimum, Group, By, SameKey, Order, End,
+    AggregateName,
 }
 
 /// The start of the unexpected token, counted in bytes from zero.
@@ -169,35 +183,50 @@ fn finish(bytes: &[u8], start: usize) -> Result<(), ParseError>
     Ok(())
 }
 
-/// SELECT key, SUM(value) AS alias
+/// SELECT key, aggregate(value) AS alias
 #[derive(Drop)]
 struct Projection {
     key: String,
+    aggregate: Aggregate,
     value: String,
     alias: String,
     end: usize,
 }
 
-fn aggregate(bytes: &[u8], start: usize) -> Result<(String, usize), ParseError>
-    ensures { result ≡ specs.aggregate bytes.now start }
+fn operation(bytes: &[u8], start: usize, sum_only: bool) -> Result<(Aggregate, usize), ParseError>
+    ensures { result ≡ specs.operation bytes.now start sum_only }
 {
-    let sum = expect(bytes, start, "SUM", Expected::Sum)?;
-    let open = expect(bytes, sum, "(", Expected::Open)?;
+    let word = token(bytes, start);
+    let text = word.text.as_str();
+    if same(text, "SUM") { return Ok((Aggregate::Sum, word.end)); }
+    if sum_only { return Err(ParseError { offset: word.offset, expected: Expected::Sum }); }
+    if same(text, "COUNT") { return Ok((Aggregate::Count, word.end)); }
+    if same(text, "MIN") { return Ok((Aggregate::Min, word.end)); }
+    if same(text, "MAX") { return Ok((Aggregate::Max, word.end)); }
+    if same(text, "AVG") { return Ok((Aggregate::Avg, word.end)); }
+    Err(ParseError { offset: word.offset, expected: Expected::AggregateName })
+}
+
+fn argument(bytes: &[u8], start: usize) -> Result<(String, usize), ParseError>
+    ensures { result ≡ specs.argument bytes.now start }
+{
+    let open = expect(bytes, start, "(", Expected::Open)?;
     let (value, at) = name(bytes, open, Expected::Value)?;
     let close = expect(bytes, at, ")", Expected::Close)?;
     Ok((value, close))
 }
 
-fn projection(bytes: &[u8]) -> Result<Projection, ParseError>
-    ensures { result ≡ specs.projection bytes.now }
+fn projection(bytes: &[u8], sum_only: bool) -> Result<Projection, ParseError>
+    ensures { result ≡ specs.projection bytes.now sum_only }
 {
     let select = expect(bytes, 0, "SELECT", Expected::Select)?;
     let (key, at) = name(bytes, select, Expected::Key)?;
     let comma = expect(bytes, at, ",", Expected::Comma)?;
-    let (value, after) = aggregate(bytes, comma)?;
+    let (aggregate, at_open) = operation(bytes, comma, sum_only)?;
+    let (value, after) = argument(bytes, at_open)?;
     let next = expect(bytes, after, "AS", Expected::As)?;
     let (alias, end) = name(bytes, next, Expected::Alias)?;
-    Ok(Projection { key, value, alias, end })
+    Ok(Projection { key, aggregate, value, alias, end })
 }
 
 fn source(bytes: &[u8], start: usize) -> Result<(String, usize), ParseError>
@@ -232,20 +261,35 @@ fn grouping(bytes: &[u8], start: usize, key: &str) -> Result<(), ParseError>
     finish(bytes, ordered)
 }
 
-/// Parse one grouped sum. The filter must use the summed column, and both
-/// GROUP BY and ORDER BY must use the projected key.
-pub fn parse(input: &str) -> Result<Plan, ParseError>
-    ensures { result ≡ specs.query input.now }
+fn grouped(input: &str, sum_only: bool) -> Result<AggregatePlan, ParseError>
+    ensures { result ≡ specs.grouped input.now sum_only }
 {
     let bytes = input.as_bytes();
-    let selected = projection(bytes)?;
+    let selected = projection(bytes, sum_only)?;
     let (table, at) = source(bytes, selected.end)?;
     let (minimum, next) = predicate(bytes, at, selected.value.as_str())?;
     grouping(bytes, next, selected.key.as_str())?;
-    Ok(Plan { table, key: selected.key, value: selected.value, alias: selected.alias, minimum })
+    let plan = Plan { table, key: selected.key, value: selected.value, alias: selected.alias, minimum };
+    Ok(AggregatePlan { aggregate: selected.aggregate, plan })
 }
 
-/// Types visible to the grouped SUM operator. Use Other for unsupported fields.
+/// Parse one grouped sum, rejecting any other operation at its name.
+pub fn parse(input: &str) -> Result<Plan, ParseError>
+    ensures { result ≡ specs.query input.now }
+{
+    let report = grouped(input, true)?;
+    Ok(report.plan)
+}
+
+/// Parse one grouped aggregate. WHERE must filter the aggregate argument.
+/// GROUP BY and ORDER BY must both use the projected key.
+pub fn parse_aggregate(input: &str) -> Result<AggregatePlan, ParseError>
+    ensures { result ≡ specs.grouped input.now false }
+{
+    grouped(input, false)
+}
+
+/// Types visible to grouped queries. Use Other for unsupported fields.
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub enum DataType {
     Utf8, Int64, Other,
@@ -258,7 +302,7 @@ pub struct Field {
     pub kind: DataType,
 }
 
-/// The key is selected, grouped and sorted. The value is filtered and summed.
+/// The key is selected, grouped and sorted. The value is filtered and aggregated.
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub enum Role {
     Key, Value,

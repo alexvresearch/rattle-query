@@ -1,7 +1,7 @@
-//! Bind a grouped SUM against a RecordBatch before reading any rows.
+//! Bind a grouped query against a RecordBatch before reading any rows.
 use dataframe::{Agg, BatchError, Column, ExprError, GroupReport, RecordBatch, ReportError, col};
 use dataframe::expr::lit_i64;
-use query::{BindError, DataType, Field, Plan, Role, bind, parse};
+use query::{Aggregate, AggregatePlan, BindError, DataType, Field, Role, bind, parse_aggregate};
 
 #[derive(Debug, PartialEq, Drop)]
 enum QueryError {
@@ -11,7 +11,8 @@ enum QueryError {
     Sort(BatchError),
 }
 
-fn totals(plan: &Plan, table: &str, batch: &RecordBatch) -> Result<RecordBatch, QueryError> {
+fn execute(query: &AggregatePlan, table: &str, batch: &RecordBatch) -> Result<RecordBatch, QueryError> {
+    let plan = &query.plan;
     let mut fields = Vec::new();
     for (name, column) in batch.columns() {
         let kind = match column.data_type() {
@@ -26,33 +27,58 @@ fn totals(plan: &Plan, table: &str, batch: &RecordBatch) -> Result<RecordBatch, 
     let value = fields[binding.value].name.as_str();
     let keep = col(value).ge(lit_i64(plan.minimum));
     let selected = batch.filter_expr(&keep).map_err(QueryError::Filter)?;
-    let sum = Agg::sum(value, plan.alias.as_str());
-    let mut report = GroupReport::new(&[key], &[sum]).map_err(QueryError::Report)?;
+    let alias = plan.alias.as_str();
+    let aggregate = match query.aggregate {
+        Aggregate::Sum => Agg::sum(value, alias),
+        Aggregate::Count => Agg::count(value, alias),
+        Aggregate::Min => Agg::min(value, alias),
+        Aggregate::Max => Agg::max(value, alias),
+        Aggregate::Avg => Agg::mean(value, alias),
+    };
+    let mut report = GroupReport::new(&[key], &[aggregate]).map_err(QueryError::Report)?;
     report.update(&selected).map_err(QueryError::Report)?;
     report.finish().map_err(QueryError::Report)?.sort_by(key).map_err(QueryError::Sort)
 }
 
 fn main() {
     let invoices = RecordBatch::new(vec![
-        ("cents".to_string(), Column::Int64(vec![Some(900), Some(500), Some(250), Some(100), None])),
+        ("cents".to_string(), Column::Int64(vec![Some(900), Some(501), Some(250), Some(100), None])),
         ("customer".to_string(), Column::Utf8(vec![
             Some("Ben".to_string()), Some("Ada".to_string()),
             Some("Ada".to_string()), Some("Ben".to_string()), Some("Eli".to_string()),
         ])),
     ]).unwrap();
-    let sql = "SELECT customer, SUM(cents) AS total FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer;";
-    let plan = parse(sql).unwrap();
-    let ordered = totals(&plan, "invoices", &invoices).unwrap();
-    let customers = ordered.utf8(&plan.key).unwrap();
-    let amounts = ordered.int64(&plan.alias).unwrap();
-    assert_eq!(amounts, &[Some(750), Some(900)]);
-    for i in 0..ordered.len() {
-        println!("{}  {}", customers[i].as_deref().unwrap_or("NULL"), amounts[i].unwrap());
+    let queries = [
+        ("SELECT customer, SUM(cents) AS total FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer", 751i64, 900i64),
+        ("SELECT customer, COUNT(cents) AS paid FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer", 2, 1),
+        ("SELECT customer, MIN(cents) AS smallest FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer", 250, 900),
+        ("SELECT customer, MAX(cents) AS largest FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer", 501, 900),
+    ];
+    for (sql, ada, ben) in queries {
+        let query = parse_aggregate(sql).unwrap();
+        let ordered = execute(&query, "invoices", &invoices).unwrap();
+        let customers = ordered.utf8(&query.plan.key).unwrap();
+        let amounts = ordered.int64(&query.plan.alias).unwrap();
+        assert_eq!(customers, &[Some("Ada".to_string()), Some("Ben".to_string())]);
+        assert_eq!(amounts, &[Some(ada), Some(ben)]);
+        for i in 0..ordered.len() {
+            println!("{}  {}  {}", query.plan.alias, customers[i].as_deref().unwrap_or("NULL"), amounts[i].unwrap());
+        }
     }
 
-    assert_eq!(totals(&plan, "archive", &invoices).unwrap_err(),
+    let avg = parse_aggregate("SELECT customer, AVG(cents) AS average FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer").unwrap();
+    let ordered = execute(&avg, "invoices", &invoices).unwrap();
+    let customers = ordered.utf8(&avg.plan.key).unwrap();
+    let amounts = ordered.float64(&avg.plan.alias).unwrap();
+    assert_eq!(customers, &[Some("Ada".to_string()), Some("Ben".to_string())]);
+    assert_eq!(amounts, &[Some(375.5), Some(900.0)]);
+    for i in 0..ordered.len() {
+        println!("{}  {}  {}", avg.plan.alias, customers[i].as_deref().unwrap_or("NULL"), amounts[i].unwrap());
+    }
+
+    assert_eq!(execute(&avg, "archive", &invoices).unwrap_err(),
         QueryError::Bind(BindError::MissingTable));
-    let wrong = parse("SELECT cents, SUM(customer) AS total FROM invoices WHERE customer >= 0 GROUP BY cents ORDER BY cents").unwrap();
-    assert_eq!(totals(&wrong, "invoices", &invoices).unwrap_err(),
+    let wrong = parse_aggregate("SELECT cents, COUNT(customer) AS paid FROM invoices WHERE customer >= 0 GROUP BY cents ORDER BY cents").unwrap();
+    assert_eq!(execute(&wrong, "invoices", &invoices).unwrap_err(),
         QueryError::Bind(BindError::Unsupported(Role::Value, DataType::Utf8)));
 }

@@ -1,0 +1,64 @@
+use query::{Aggregate, BindError, Binding, DataType, Expected, Field, ParseError, Role, bind, parse, parse_aggregate};
+
+fn main() {
+    let sql = "SELECT customer, COUNT(cents) AS paid FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer;";
+    let report = parse_aggregate(sql).unwrap();
+    assert_eq!(report.aggregate, Aggregate::Count);
+    let sum = parse("SELECT customer, SUM(cents) AS paid FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer;").unwrap();
+    assert_eq!(report.plan, sum);
+    let fields = [
+        Field { name: "cents".to_string(), kind: DataType::Int64 },
+        Field { name: "customer".to_string(), kind: DataType::Utf8 },
+    ];
+    assert_eq!(bind(&report.plan, "invoices", &fields).unwrap(), Binding { key: 1, value: 0 });
+    let text = [
+        Field { name: "customer".to_string(), kind: DataType::Utf8 },
+        Field { name: "cents".to_string(), kind: DataType::Utf8 },
+    ];
+    assert_eq!(bind(&report.plan, "invoices", &text).unwrap_err(),
+        BindError::Unsupported(Role::Value, DataType::Utf8));
+    assert_eq!(parse(sql).unwrap_err(), ParseError { offset: 17, expected: Expected::Sum });
+    println!("ok COUNT keeps the filter, output name and schema positions");
+
+    let cases = [
+        ("SELECT k,SUM(v) AS n FROM t WHERE v>=42 GROUP BY k ORDER BY k", Aggregate::Sum),
+        ("SELECT k,MIN(v) AS n FROM t WHERE v>=42 GROUP BY k ORDER BY k", Aggregate::Min),
+        ("SELECT k, MAX ( v ) AS n FROM t WHERE v >= 42 GROUP BY k ORDER BY k;", Aggregate::Max),
+        ("SELECT k,\nAVG(v)AS n FROM t WHERE v>=00042 GROUP BY k ORDER BY k", Aggregate::Avg),
+    ];
+    let reference = parse(cases[0].0).unwrap();
+    for (query, operation) in cases {
+        let parsed = parse_aggregate(query).unwrap();
+        assert_eq!(parsed.aggregate, operation);
+        assert_eq!(parsed.plan, reference);
+    }
+    println!("ok numeric aggregates share the grouped SUM grammar");
+    rejected();
+}
+
+fn rejected() {
+    let cases = [
+        ("SELECT x COUNT(*)", 9usize, Expected::Comma),
+        ("SELECT x, ", 10, Expected::AggregateName),
+        ("SELECT x, MEDIAN(*)", 10, Expected::AggregateName),
+        ("SELECT x, COUNT2(v)", 10, Expected::AggregateName),
+        ("SELECT x, avg(v)", 10, Expected::AggregateName),
+        ("SELECT x, π(v)", 10, Expected::AggregateName),
+        ("SELECT x,MAX v", 13, Expected::Open),
+        ("SELECT x,COUNT(*)", 15, Expected::Value),
+        ("SELECT x,COUNT()", 15, Expected::Value),
+        ("SELECT x,COUNT(v,w)", 16, Expected::Close),
+        ("SELECT x,MIN(v) AS n FROM t WHERE w>=?", 34, Expected::SameValue),
+        ("SELECT x,MAX(v) AS n FROM t WHERE v>=9223372036854775808", 37, Expected::Minimum),
+        ("SELECT x,AVG(v) AS n FROM t WHERE v>=0 GROUP BY y ORDER BY z", 48, Expected::SameKey),
+        ("SELECT x,COUNT(v) AS n FROM t WHERE v>=0 GROUP BY x ORDER BY X", 61, Expected::SameKey),
+        ("SELECT x,COUNT(v) AS n FROM t WHERE v>=0 GROUP BY x ORDER BY x; SELECT", 64, Expected::End),
+    ];
+    for (sql, offset, expected) in cases {
+        assert_eq!(parse_aggregate(sql).unwrap_err(), ParseError { offset, expected });
+    }
+    for sql in ["SELECT x,COUNT(*)", "SELECT x,MIN", "SELECT x,MAX v", "SELECT x,AVG(v)"] {
+        assert_eq!(parse(sql).unwrap_err(), ParseError { offset: 9, expected: Expected::Sum });
+    }
+    println!("ok first failure and byte offset for both entry points");
+}
