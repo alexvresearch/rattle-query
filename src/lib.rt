@@ -1,11 +1,12 @@
-//! A parser for a single grouped SUM query.
+//! Parse and bind a single grouped SUM query.
 #![targets("x86_64-linux")]
 #![total]
 
-ghost { from Prim.Native.Nat use ◌≤◌ };
+ghost { from Prim.Native.Nat use ◌≤◌, ◌<◌ };
 ghost { from native.List use length };
 ghost { from std.Path use ◌≡◌ };
 ghost { from std.Bool use true };
+ghost { from RattleGenerated.Prelude use None, Ok, Err, ⊤ };
 
 #[derive(Debug, PartialEq, Drop)]
 pub struct Plan {
@@ -242,4 +243,84 @@ pub fn parse(input: &str) -> Result<Plan, ParseError>
     let (minimum, next) = predicate(bytes, at, selected.value.as_str())?;
     grouping(bytes, next, selected.key.as_str())?;
     Ok(Plan { table, key: selected.key, value: selected.value, alias: selected.alias, minimum })
+}
+
+/// Types visible to the grouped SUM operator. Use Other for unsupported fields.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum DataType {
+    Utf8, Int64, Other,
+}
+
+/// A column in the source table, in physical order.
+#[derive(Debug, PartialEq, Drop)]
+pub struct Field {
+    pub name: String,
+    pub kind: DataType,
+}
+
+/// The key is selected, grouped and sorted. The value is filtered and summed.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum Role {
+    Key, Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum BindError {
+    MissingTable,
+    AliasConflict,
+    Missing(Role),
+    Ambiguous(Role),
+    Unsupported(Role, DataType),
+}
+
+/// Zero-based source positions for the two references in a Plan.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub struct Binding {
+    pub key: usize,
+    pub value: usize,
+}
+
+fn resolve(fields: &[Field], name: &str, role: Role) -> Result<(usize, DataType), BindError>
+    ensures lookup { result ≡ specs.resolve fields.now name.now role 0 None }
+    ensures bounds { elim result [ Ok column ↦ column.0 < length fields.now | Err _ ↦ ⊤ ] }
+{
+    let mut index = 0usize;
+    let mut found = None;
+    for field in fields {
+        if same(field.name.as_str(), name) {
+            match found {
+                Some(_) => return Err(BindError::Ambiguous(role)),
+                None => found = Some((index, field.kind)),
+            }
+        }
+        index += 1;
+    }
+    match found {
+        Some(column) => Ok(column),
+        None => Err(BindError::Missing(role)),
+    }
+}
+
+/// Bind a parsed plan against one named source. Names are case-sensitive.
+/// The output alias must differ from the projected key.
+pub fn bind(plan: &Plan, table: &str, fields: &[Field]) -> Result<Binding, BindError>
+    ensures binding { result ≡ specs.bind plan.now table.now fields.now }
+    ensures bounds {
+        elim result [
+          Ok it ↦ (it.key < length fields.now) × (it.value < length fields.now)
+        | Err _ ↦ ⊤ ]
+    }
+{
+    if !same(plan.table.as_str(), table) { return Err(BindError::MissingTable); }
+    if same(plan.key.as_str(), plan.alias.as_str()) { return Err(BindError::AliasConflict); }
+    let (key, key_type) = resolve(fields, plan.key.as_str(), Role::Key)?;
+    match key_type {
+        DataType::Other => return Err(BindError::Unsupported(Role::Key, key_type)),
+        _ => {}
+    }
+    let (value, value_type) = resolve(fields, plan.value.as_str(), Role::Value)?;
+    match value_type {
+        DataType::Int64 => Ok(Binding { key, value }),
+        _ => Err(BindError::Unsupported(Role::Value, value_type)),
+    }
 }

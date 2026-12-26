@@ -1,34 +1,58 @@
-//! Execute a parsed query on a table of invoices with a known schema.
-use dataframe::{Agg, Column, GroupReport, RecordBatch, ReportError, col};
+//! Bind a grouped SUM against a RecordBatch before reading any rows.
+use dataframe::{Agg, BatchError, Column, ExprError, GroupReport, RecordBatch, ReportError, col};
 use dataframe::expr::lit_i64;
-use query::{Plan, parse};
+use query::{BindError, DataType, Field, Plan, Role, bind, parse};
 
-fn totals(plan: &Plan, invoices: &RecordBatch) -> Result<RecordBatch, ReportError> {
-    assert_eq!(plan.table.as_str(), "invoices");
-    let keep = col(plan.value.as_str()).ge(lit_i64(plan.minimum));
-    let selected = invoices.filter_expr(&keep).unwrap();
-    let key = plan.key.as_str();
-    let sum = Agg::sum(plan.value.as_str(), plan.alias.as_str());
-    let mut report = GroupReport::new(&[key], &[sum])?;
-    report.update(&selected)?;
-    Ok(report.finish()?.sort_by(key).unwrap())
+#[derive(Debug, PartialEq, Drop)]
+enum QueryError {
+    Bind(BindError),
+    Filter(ExprError),
+    Report(ReportError),
+    Sort(BatchError),
+}
+
+fn totals(plan: &Plan, table: &str, batch: &RecordBatch) -> Result<RecordBatch, QueryError> {
+    let mut fields = Vec::new();
+    for (name, column) in batch.columns() {
+        let kind = match column.data_type() {
+            dataframe::DataType::Utf8 => DataType::Utf8,
+            dataframe::DataType::Int64 => DataType::Int64,
+            _ => DataType::Other,
+        };
+        fields.push(Field { name: name.clone(), kind });
+    }
+    let binding = bind(plan, table, &fields).map_err(QueryError::Bind)?;
+    let key = fields[binding.key].name.as_str();
+    let value = fields[binding.value].name.as_str();
+    let keep = col(value).ge(lit_i64(plan.minimum));
+    let selected = batch.filter_expr(&keep).map_err(QueryError::Filter)?;
+    let sum = Agg::sum(value, plan.alias.as_str());
+    let mut report = GroupReport::new(&[key], &[sum]).map_err(QueryError::Report)?;
+    report.update(&selected).map_err(QueryError::Report)?;
+    report.finish().map_err(QueryError::Report)?.sort_by(key).map_err(QueryError::Sort)
 }
 
 fn main() {
     let invoices = RecordBatch::new(vec![
+        ("cents".to_string(), Column::Int64(vec![Some(900), Some(500), Some(250), Some(100), None])),
         ("customer".to_string(), Column::Utf8(vec![
             Some("Ben".to_string()), Some("Ada".to_string()),
             Some("Ada".to_string()), Some("Ben".to_string()), Some("Eli".to_string()),
         ])),
-        ("cents".to_string(), Column::Int64(vec![Some(900), Some(500), Some(250), Some(100), None])),
     ]).unwrap();
     let sql = "SELECT customer, SUM(cents) AS total FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer;";
     let plan = parse(sql).unwrap();
-    let ordered = totals(&plan, &invoices).unwrap();
+    let ordered = totals(&plan, "invoices", &invoices).unwrap();
     let customers = ordered.utf8(&plan.key).unwrap();
     let amounts = ordered.int64(&plan.alias).unwrap();
     assert_eq!(amounts, &[Some(750), Some(900)]);
     for i in 0..ordered.len() {
-        println!("{}  {}", customers[i].as_deref().unwrap(), amounts[i].unwrap());
+        println!("{}  {}", customers[i].as_deref().unwrap_or("NULL"), amounts[i].unwrap());
     }
+
+    assert_eq!(totals(&plan, "archive", &invoices).unwrap_err(),
+        QueryError::Bind(BindError::MissingTable));
+    let wrong = parse("SELECT cents, SUM(customer) AS total FROM invoices WHERE customer >= 0 GROUP BY cents ORDER BY cents").unwrap();
+    assert_eq!(totals(&wrong, "invoices", &invoices).unwrap_err(),
+        QueryError::Bind(BindError::Unsupported(Role::Value, DataType::Utf8)));
 }

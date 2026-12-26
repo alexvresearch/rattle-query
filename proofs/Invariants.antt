@@ -1,8 +1,8 @@
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, None, Some, ⊤
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 use Rattle.query.crate.given {𝓁} as goal
 use Rattle.query.specs as specs
-from Prim.Native.Nat use ◌+◌, ◌≤◌
+from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌<◌
 from native.List use length
 from std.Path use ◌≡◌
 
@@ -19,5 +19,15 @@ decimal = record {
   loop-byte = λ now. record {
     fits : now.number ≤ 9223372036854775807;
     value : specs.digits now.number now.byte-iterator ≡ specs.digits 0 now.bytes.now;
+  };
+}
+
+abbrev pub resolve : goal.resolve-given {0}
+resolve = record {
+  loop-field = λ now. record {
+    size : now.index + length now.field-iterator ≡ length now.fields.now;
+    earlier : elim now.found [ Some it ↦ it.0 < now.index | None ↦ ⊤ ];
+    value : specs.resolve now.field-iterator now.name.now now.role now.index now.found
+              ≡ specs.resolve now.fields.now now.name.now now.role 0 None;
   };
 }

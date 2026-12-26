@@ -1,7 +1,13 @@
-use query::parse;
+use query::{DataType, Field, bind, parse};
 
 fn main() {
     let sql = "SELECT customer, SUM(cents) AS total FROM invoices WHERE cents >= 250 GROUP BY customer ORDER BY customer;";
     let plan = parse(sql).unwrap();
-    println!("{}  {}  {}  {}  {}", plan.table, plan.key, plan.value, plan.alias, plan.minimum);
+    let fields = [
+        Field { name: "cents".to_string(), kind: DataType::Int64 },
+        Field { name: "customer".to_string(), kind: DataType::Utf8 },
+    ];
+    let source = bind(&plan, "invoices", &fields).unwrap();
+    println!("{}  {}  {}  {}  {}", plan.table, fields[source.key].name,
+             fields[source.value].name, plan.alias, plan.minimum);
 }

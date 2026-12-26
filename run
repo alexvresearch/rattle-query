@@ -22,7 +22,7 @@ compile() {
 
 case "${1-example}" in
     example) compile examples/quickstart.rt ;;
-    test) compile tests/main.rt ;;
+    test) for file in tests/*.rt; do compile "$file"; done ;;
     prove)
         if [ -n "${RATTLE_SOURCE-}" ]; then
             prove_from_source //:query

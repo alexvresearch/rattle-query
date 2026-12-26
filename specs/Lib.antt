@@ -1,7 +1,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
 from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.core.specs.Traits.Cmp use text_eq
-from Rattle.query.types use Expected, ParseError, Plan, Projection, Token
+from Rattle.query.types use BindError, Binding, DataType, Field, Role, Expected, ParseError, Plan, Projection, Token
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIntegers.Integer use pos, ℤ
 from native.Bool use eqb, leb, ltb
@@ -137,3 +137,47 @@ query sql =
   then_ok (predicate sql table.1 selected.value) (λ cutoff.
   then_ok (grouping sql cutoff.1 selected.key) (λ _.
     Ok (record { table = table.0; key = selected.key; value = selected.value; alias = selected.alias; minimum = cutoff.0 })))))
+
+-- Carry the sole match so far. Any second match is ambiguous, even if its
+-- type would otherwise exclude it.
+abbrev pub Located : Type 0
+Located = ℕ × DataType
+
+abbrev pub resolve : List Field → Text → Role → ℕ → Option Located → Result Located BindError
+resolve [] _ role _ found =
+  elim found [ Some column ↦ Ok column | None ↦ Err (BindError.Missing role) ]
+resolve (field ∷ rest) name role index found =
+  cond (same field.name name)
+    (elim found [
+      Some _ ↦ Err (BindError.Ambiguous role)
+    | None ↦ resolve rest name role (index + 1) (Some (index, field.kind))
+    ])
+    (resolve rest name role (index + 1) found)
+
+abbrev pub bind_value : List Field → Text → ℕ → Result Binding BindError
+bind_value fields name key =
+  elim (resolve fields name Role.Value 0 None) [
+    Err error ↦ Err error
+  | Ok value ↦ elim value.1 [
+      DataType.Int64 ↦ Ok (record { key = key; value = value.0 })
+    | DataType.Utf8 ↦ Err (BindError.Unsupported Role.Value DataType.Utf8)
+    | DataType.Other ↦ Err (BindError.Unsupported Role.Value DataType.Other)
+    ]
+  ]
+
+abbrev pub bind_key : List Field → Plan → Result Binding BindError
+bind_key fields plan =
+  elim (resolve fields plan.key Role.Key 0 None) [
+    Err error ↦ Err error
+  | Ok key ↦ elim key.1 [
+      DataType.Int64 ↦ bind_value fields plan.value key.0
+    | DataType.Utf8 ↦ bind_value fields plan.value key.0
+    | DataType.Other ↦ Err (BindError.Unsupported Role.Key DataType.Other)
+    ]
+  ]
+
+abbrev pub bind : Plan → Text → List Field → Result Binding BindError
+bind plan table fields =
+  cond (same plan.table table)
+    (cond (same plan.key plan.alias) (Err BindError.AliasConflict) (bind_key fields plan))
+    (Err BindError.MissingTable)
