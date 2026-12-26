@@ -1,0 +1,304 @@
+-- Text to tokens.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.query.types use Error, Problem
+from Rattle.query.types use lexer-Class, lexer-Key, lexer-Lexeme, lexer-Mark, lexer-Token
+from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
+from RattleIntegers.Integer use pos
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from Rattle.core.specs.Numbers.FloatText use binary64, float_of
+from RattleIeee.Float use Float
+
+abbrev pub Text : Type 0
+Text = List ℕ
+
+abbrev pub Parsed : Type 0 → Type 0
+Parsed A = Result A Error
+
+abbrev pub fault : {A : Type 0} → ℕ → Problem → Parsed A
+fault at problem = Err (record { at = at; problem = problem })
+
+-- What a reference points to.
+abbrev pub seen : {T : Type 0} → Option (RefValue T) → Option T
+seen None = None
+seen (Some it) = Some it.now
+
+abbrev pub seen_ok : {T E : Type 0} → Result (RefValue T) E → Result T E
+seen_ok (Err error) = Err error
+seen_ok (Ok it) = Ok it.now
+
+abbrev pub then_ok : {A B E : Type 0} → Result A E → (A → Result B E) → Result B E
+then_ok (Err error) _ = Err error
+then_ok (Ok item) next = next item
+
+abbrev pub same : Text → Text → Bool
+same = text_eq
+
+abbrev pub raise : ℕ → ℕ
+raise b = cond (leb 97 b && leb b 122) (b - 32) b
+
+abbrev pub raised : Text → Text
+raised = map raise
+
+abbrev pub spelling : Text → Text
+spelling bytes = cond (is_utf8 bytes) bytes []
+
+-- Names are the same in any ASCII case.
+abbrev pub same_name : Text → Text → Bool
+same_name left right = same (spelling (raised left)) (spelling (raised right))
+
+abbrev pub keywords : List (Text × lexer-Key)
+keywords =
+  ([ 83, 69, 76, 69, 67, 84 ], lexer-Key.Select) ∷  -- SELECT
+  ([ 68, 73, 83, 84, 73, 78, 67, 84 ], lexer-Key.Distinct) ∷  -- DISTINCT
+  ([ 65, 76, 76 ], lexer-Key.All) ∷  -- ALL
+  ([ 70, 82, 79, 77 ], lexer-Key.From) ∷  -- FROM
+  ([ 65, 83 ], lexer-Key.As) ∷  -- AS
+  ([ 87, 72, 69, 82, 69 ], lexer-Key.Where) ∷  -- WHERE
+  ([ 71, 82, 79, 85, 80 ], lexer-Key.Group) ∷  -- GROUP
+  ([ 66, 89 ], lexer-Key.By) ∷  -- BY
+  ([ 72, 65, 86, 73, 78, 71 ], lexer-Key.Having) ∷  -- HAVING
+  ([ 79, 82, 68, 69, 82 ], lexer-Key.Order) ∷  -- ORDER
+  ([ 65, 83, 67 ], lexer-Key.Asc) ∷  -- ASC
+  ([ 68, 69, 83, 67 ], lexer-Key.Desc) ∷  -- DESC
+  ([ 78, 85, 76, 76, 83 ], lexer-Key.Nulls) ∷  -- NULLS
+  ([ 70, 73, 82, 83, 84 ], lexer-Key.First) ∷  -- FIRST
+  ([ 76, 65, 83, 84 ], lexer-Key.Last) ∷  -- LAST
+  ([ 76, 73, 77, 73, 84 ], lexer-Key.Limit) ∷  -- LIMIT
+  ([ 79, 70, 70, 83, 69, 84 ], lexer-Key.Offset) ∷  -- OFFSET
+  ([ 74, 79, 73, 78 ], lexer-Key.Join) ∷  -- JOIN
+  ([ 73, 78, 78, 69, 82 ], lexer-Key.Inner) ∷  -- INNER
+  ([ 76, 69, 70, 84 ], lexer-Key.Left) ∷  -- LEFT
+  ([ 82, 73, 71, 72, 84 ], lexer-Key.Right) ∷  -- RIGHT
+  ([ 70, 85, 76, 76 ], lexer-Key.Full) ∷  -- FULL
+  ([ 79, 85, 84, 69, 82 ], lexer-Key.Outer) ∷  -- OUTER
+  ([ 67, 82, 79, 83, 83 ], lexer-Key.Cross) ∷  -- CROSS
+  ([ 79, 78 ], lexer-Key.On) ∷  -- ON
+  ([ 85, 83, 73, 78, 71 ], lexer-Key.Using) ∷  -- USING
+  ([ 85, 78, 73, 79, 78 ], lexer-Key.Union) ∷  -- UNION
+  ([ 73, 78, 84, 69, 82, 83, 69, 67, 84 ], lexer-Key.Intersect) ∷  -- INTERSECT
+  ([ 69, 88, 67, 69, 80, 84 ], lexer-Key.Except) ∷  -- EXCEPT
+  ([ 87, 73, 84, 72 ], lexer-Key.With) ∷  -- WITH
+  ([ 67, 65, 83, 69 ], lexer-Key.Case) ∷  -- CASE
+  ([ 87, 72, 69, 78 ], lexer-Key.When) ∷  -- WHEN
+  ([ 84, 72, 69, 78 ], lexer-Key.Then) ∷  -- THEN
+  ([ 69, 76, 83, 69 ], lexer-Key.Else) ∷  -- ELSE
+  ([ 69, 78, 68 ], lexer-Key.End) ∷  -- END
+  ([ 65, 78, 68 ], lexer-Key.And) ∷  -- AND
+  ([ 79, 82 ], lexer-Key.Or) ∷  -- OR
+  ([ 78, 79, 84 ], lexer-Key.Not) ∷  -- NOT
+  ([ 73, 78 ], lexer-Key.In) ∷  -- IN
+  ([ 73, 83 ], lexer-Key.Is) ∷  -- IS
+  ([ 78, 85, 76, 76 ], lexer-Key.Null) ∷  -- NULL
+  ([ 84, 82, 85, 69 ], lexer-Key.True) ∷  -- TRUE
+  ([ 70, 65, 76, 83, 69 ], lexer-Key.False) ∷  -- FALSE
+  ([ 66, 69, 84, 87, 69, 69, 78 ], lexer-Key.Between) ∷  -- BETWEEN
+  ([ 76, 73, 75, 69 ], lexer-Key.Like) ∷  -- LIKE
+  ([ 73, 76, 73, 75, 69 ], lexer-Key.ILike) ∷  -- ILIKE
+  ([ 67, 65, 83, 84 ], lexer-Key.Cast) ∷  -- CAST
+  ([ 69, 88, 73, 83, 84, 83 ], lexer-Key.Exists) ∷  -- EXISTS
+  ([ 70, 73, 76, 84, 69, 82 ], lexer-Key.Filter) ∷  -- FILTER
+  []
+
+abbrev pub search : List (Text × lexer-Key) → Text → lexer-Key
+search [] _ = lexer-Key.Plain
+search (entry ∷ rest) word = cond (same word entry.0) entry.1 (search rest word)
+
+abbrev pub keyword : Text → lexer-Key
+keyword = search keywords
+
+abbrev pub letter : ℕ → Bool
+letter b = eqb b 95 || (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || leb 128 b
+
+abbrev pub digit : ℕ → Bool
+digit b = leb 48 b && leb b 57
+
+abbrev pub space : ℕ → Bool
+space b = eqb b 32 || eqb b 9 || eqb b 13 || eqb b 10
+
+abbrev pub belongs : lexer-Class → ℕ → Bool
+belongs lexer-Class.Digits b = digit b
+belongs lexer-Class.Word b = letter b || digit b
+belongs lexer-Class.Line b = not (eqb b 10)
+belongs lexer-Class.Blank b = eqb b 32
+
+-- Places never leave the text.
+abbrev pub go : ℕ → ℕ → ℕ → ℕ
+go limit at count = cond (ltb at limit && leb count (limit - at)) (at + count) limit
+
+abbrev pub span : lexer-Class → Text → ℕ
+span _ [] = 0
+span class (b ∷ rest) = cond (belongs class b) (1 + span class rest) 0
+
+abbrev pub rest : Text → ℕ → Text
+rest bytes start = cond (leb start (length bytes)) (drop start bytes) (drop (length bytes) bytes)
+
+abbrev pub byte_at : Text → ℕ → ℕ
+byte_at bytes at = elim (get_elem? bytes at) [ Some b ↦ b | None ↦ 0 ]
+
+abbrev pub between : Text → ℕ → ℕ → Text
+between bytes at end = cond (leb at end && leb end (length bytes)) (drop at (take end bytes)) (rest bytes (length bytes))
+
+-- How many bytes there are up to the last one that isn't a space.
+abbrev pub filled : ℕ → ℕ → Text → ℕ
+filled last _ [] = last
+filled last count (b ∷ rest) = filled (cond (eqb b 32) last (count + 1)) (count + 1) rest
+
+abbrev pub strip : Bool → Bool → Text → Text
+strip left right bytes =
+  let text = cond left (rest bytes (span lexer-Class.Blank bytes)) bytes in
+  cond right (between text 0 (filled 0 0 text)) text
+
+-- A float as Rattle's own standard library reads it, rounded to the nearest.
+abbrev pub nearest : Text → Option Float
+nearest = float_of binary64
+
+abbrev pub read_float : Text → Option Float
+read_float bytes = nearest (spelling (strip true true bytes))
+
+abbrev pub past : Text → ℕ → lexer-Class → ℕ
+past bytes start class = go (length bytes) start (span class (rest bytes start))
+
+-- The bytes up to and with the first end mark. The flag is whether the last byte was a star.
+abbrev pub comment : Bool → ℕ → Text → Option ℕ
+comment _ _ [] = None
+comment star count (b ∷ rest) =
+  cond (star && eqb b 47) (Some (count + 1)) (comment (eqb b 42) (count + 1) rest)
+
+abbrev pub block : Text → ℕ → Parsed (Option ℕ)
+block bytes at =
+  let inside = go (length bytes) at 2 in
+  elim (comment false 0 (rest bytes inside)) [
+    Some count ↦ Ok (Some (go (length bytes) inside count))
+  | None ↦ fault at Problem.Unclosed ]
+
+abbrev pub gap : Text → ℕ → Parsed (Option ℕ)
+gap bytes at =
+  let first = byte_at bytes at in
+  let second = byte_at bytes (go (length bytes) at 1) in
+  cond (space first) (Ok (Some (go (length bytes) at 1)))
+    (cond (eqb first 45 && eqb second 45) (Ok (Some (past bytes at lexer-Class.Line)))
+      (cond (eqb first 47 && eqb second 42) (block bytes at) (Ok None)))
+
+-- One turn for each byte is enough, since a gap has at least one.
+abbrev pub skip : Text → ℕ → Text → Parsed ℕ
+skip _ at [] = Ok at
+skip bytes at (_ ∷ turns) = then_ok (gap bytes at) (λ found.
+  elim found [ Some next ↦ skip bytes next turns | None ↦ Ok at ])
+
+-- A pending quote closes the text unless the next byte doubles it.
+abbrev pub quoted : ℕ → Text → Bool → Text → ℕ → Option (Text × ℕ)
+quoted _ [] pending text count = cond pending (Some (text, count)) None
+quoted quote (b ∷ rest) pending text count =
+  cond pending
+    (cond (eqb b quote) (quoted quote rest false (text ++ [ b ]) (count + 1)) (Some (text, count)))
+    (cond (eqb b quote) (quoted quote rest true text (count + 1)) (quoted quote rest false (text ++ [ b ]) (count + 1)))
+
+abbrev pub digits : ℕ → ℕ → Text → Option ℕ
+digits _ n [] = Some n
+digits most n (b ∷ rest) =
+  let next = n * 10 + (b - 48) in
+  cond (digit b) (cond (leb next most) (digits most next rest) None) None
+
+abbrev pub whole : Text → ℕ → Option ℕ
+whole bytes most = cond (eqb (length bytes) 0) None (digits most 0 bytes)
+
+abbrev pub fraction : Text → ℕ → ℕ × Bool
+fraction bytes at =
+  cond (eqb (byte_at bytes at) 46) (past bytes (go (length bytes) at 1) lexer-Class.Digits, true) (at, false)
+
+-- E, an optional sign and at least one digit.
+abbrev pub exponent : Text → ℕ → Option ℕ
+exponent bytes at =
+  let mark = byte_at bytes at in
+  let next = go (length bytes) at 1 in
+  let sign = byte_at bytes next in
+  let start = cond (eqb sign 43 || eqb sign 45) (go (length bytes) next 1) next in
+  cond (eqb mark 101 || eqb mark 69)
+    (cond (digit (byte_at bytes start)) (Some (past bytes start lexer-Class.Digits)) None) None
+
+abbrev pub number_end : Text → ℕ → ℕ × Bool
+number_end bytes start =
+  let end = fraction bytes (past bytes start lexer-Class.Digits) in
+  elim (exponent bytes end.0) [ Some last ↦ (last, true) | None ↦ end ]
+
+abbrev pub number : Text → Bool → ℕ → Parsed lexer-Token
+number bytes real at = cond real
+  (elim (read_float bytes) [ Some value ↦ Ok (lexer-Token.Float value) | None ↦ fault at Problem.Number ])
+  (elim (whole bytes 9223372036854775807) [
+    Some value ↦ Ok (lexer-Token.Int (pos value)) | None ↦ fault at Problem.Number ])
+
+abbrev pub one : lexer-Mark → Option (lexer-Mark × ℕ)
+one mark = Some (mark, 1)
+
+abbrev pub mark : ℕ → ℕ → Option (lexer-Mark × ℕ)
+mark first second =
+  cond (eqb first 40) (one lexer-Mark.Open) (
+  cond (eqb first 41) (one lexer-Mark.Close) (
+  cond (eqb first 44) (one lexer-Mark.Comma) (
+  cond (eqb first 46) (one lexer-Mark.Dot) (
+  cond (eqb first 59) (one lexer-Mark.Semicolon) (
+  cond (eqb first 63) (one lexer-Mark.Parameter) (
+  cond (eqb first 42) (one lexer-Mark.Star) (
+  cond (eqb first 43) (one lexer-Mark.Plus) (
+  cond (eqb first 45) (one lexer-Mark.Minus) (
+  cond (eqb first 47) (one lexer-Mark.Slash) (
+  cond (eqb first 37) (one lexer-Mark.Percent) (
+  cond (eqb first 124) (cond (eqb second 124) (Some (lexer-Mark.Pipes, 2)) None) (
+  cond (eqb first 61) (Some (lexer-Mark.Equal, cond (eqb second 61) 2 1)) (
+  cond (eqb first 33) (cond (eqb second 61) (Some (lexer-Mark.NotEqual, 2)) None) (
+  cond (eqb first 60)
+    (cond (eqb second 61) (Some (lexer-Mark.LessEqual, 2))
+      (cond (eqb second 62) (Some (lexer-Mark.NotEqual, 2)) (one lexer-Mark.Less))) (
+  cond (eqb first 62) (cond (eqb second 61) (Some (lexer-Mark.GreaterEqual, 2)) (one lexer-Mark.Greater))
+    None)))))))))))))))
+
+abbrev pub quote_token : Text → ℕ → ℕ → Parsed lexer-Lexeme
+quote_token bytes at quote =
+  let start = go (length bytes) at 1 in
+  elim (quoted quote (rest bytes start) false [] 0) [
+    Some found ↦
+      let text = spelling found.0 in
+      Ok (record { token = cond (eqb quote 34) (lexer-Token.Quoted text) (lexer-Token.Text text);
+                   at = at; end = go (length bytes) start found.1 })
+  | None ↦ fault at Problem.Unclosed ]
+
+abbrev pub word : Text → ℕ → lexer-Lexeme
+word bytes at =
+  let end = past bytes at lexer-Class.Word in
+  let text = between bytes at end in
+  record { token = lexer-Token.Word (keyword (spelling (raised text))) (spelling text); at = at; end = end }
+
+abbrev pub number_token : Text → ℕ → Parsed lexer-Lexeme
+number_token bytes at =
+  let end = number_end bytes at in
+  then_ok (number (between bytes at end.0) end.1 at) (λ token. Ok (record { token = token; at = at; end = end.0 }))
+
+abbrev pub scan : Text → ℕ → Parsed lexer-Lexeme
+scan bytes at =
+  let first = byte_at bytes at in
+  let second = byte_at bytes (go (length bytes) at 1) in
+  cond (eqb first 34 || eqb first 39) (quote_token bytes at first)
+    (cond (letter first) (Ok (word bytes at))
+      (cond (digit first || (eqb first 46 && digit second)) (number_token bytes at)
+        (elim (mark first second) [
+          Some found ↦ Ok (record { token = lexer-Token.Mark found.0; at = at; end = go (length bytes) at found.1 })
+        | None ↦ fault at Problem.Character ])))
+
+abbrev pub last : ℕ → lexer-Lexeme
+last at = record { token = lexer-Token.End; at = at; end = at }
+
+-- One turn for each byte is enough, since a token has at least one.
+abbrev pub tokens : Text → ℕ → List lexer-Lexeme → Text → Parsed (List lexer-Lexeme)
+tokens _ at found [] = Ok (found ++ [ last at ])
+tokens bytes at found (_ ∷ turns) = cond (leb (length bytes) at) (Ok (found ++ [ last at ]))
+  (then_ok (scan bytes at) (λ next.
+    then_ok (skip bytes next.end bytes) (λ after. tokens bytes after (found ++ [ next ]) turns)))
+
+abbrev pub lex : Text → Parsed (List lexer-Lexeme)
+lex bytes = then_ok (skip bytes 0 bytes) (λ start. tokens bytes start [] bytes)

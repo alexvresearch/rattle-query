@@ -1,0 +1,343 @@
+-- What the operators do with single cells.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.Decimal use of_integer
+from Rattle.core.specs.Numbers.FloatDigits use text as float_text
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed
+from Rattle.core.specs.Numbers.Int use greatest, least, quotient, remainder
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits, zero as float_zero
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Traits.Cmp use Ordering, bool_cmp, int_cmp, text_cmp
+from Rattle.query.types use Cell, Error, Kind, Problem
+from Rattle.query.types use cells-Item, cells-Truth, syntax-Binary, syntax-Unary
+from Rattle.query.specs.Lexing use Text, byte_at, between, raised, read_float, rest, same, spelling, strip, whole, nearest
+from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Bits use to_bits
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, binary64, is_nan, neg
+from RattleIntegers.Integer use eqb_ℤ, pos, ℤ, leb_ℤ, ltb_ℤ, neg_ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+abbrev pub Answer : Type 0
+Answer = Result Cell Error
+
+abbrev pub Outcome : Type 0
+Outcome = Result Cell Problem
+
+abbrev pub known : cells-Item → Answer
+known (cells-Item.View cell) = Ok cell.now
+known (cells-Item.Own cell) = Ok cell
+known (cells-Item.Fault error) = Err error
+
+abbrev pub owned : cells-Item → Answer
+owned = known
+
+abbrev pub give : Outcome → ℕ → cells-Item
+give (Ok cell) _ = cells-Item.Own cell
+give (Err problem) at = cells-Item.Fault (record { at = at; problem = problem })
+
+abbrev pub rounded : ℤ → Float
+rounded = of_int binary64
+
+abbrev pub maybe : Float → Float
+maybe = forget_nan_bits
+
+abbrev pub real : Float → Cell
+real x = cond (is_nan x) Cell.Null (Cell.Float x)
+
+abbrev pub integer : Option ℤ → Outcome
+integer (Some n) = Ok (Cell.Int n)
+integer None = Err Problem.Overflow
+
+-- An integer result, if it fits in 64 bits.
+abbrev pub exact : ℤ → Outcome
+exact n = cond (leb_ℤ (least 64) n && leb_ℤ n (greatest 64)) (Ok (Cell.Int n)) (Err Problem.Overflow)
+
+abbrev pub on_ints : syntax-Binary → ℤ → ℤ → Outcome
+on_ints syntax-Binary.Add a b = exact (a +ℤ b)
+on_ints syntax-Binary.Subtract a b = exact (a -ℤ b)
+on_ints syntax-Binary.Multiply a b = exact (a *ℤ b)
+on_ints syntax-Binary.Divide a b = cond (eqb_ℤ b (pos 0)) (Ok Cell.Null) (exact (quotient a b))
+on_ints syntax-Binary.Remainder a b = cond (eqb_ℤ b (pos 0)) (Ok Cell.Null) (Ok (Cell.Int (remainder a b)))
+on_ints _ _ _ = Err Problem.WrongKind
+
+abbrev pub on_floats : syntax-Binary → Float → Float → Outcome
+on_floats op x y =
+  let a = maybe x in
+  let b = maybe y in
+  elim op [
+    syntax-Binary.Add ↦ Ok (real (add binary64 a b))
+  | syntax-Binary.Subtract ↦ Ok (real (sub binary64 a b))
+  | syntax-Binary.Multiply ↦ Ok (real (mul binary64 a b))
+  | syntax-Binary.Divide ↦ cond (eq b (maybe float_zero)) (Ok Cell.Null) (Ok (real (div binary64 a b)))
+  | _ ↦ Err Problem.WrongKind ]
+
+abbrev pub calculate : syntax-Binary → Cell → Cell → Outcome
+calculate op (Cell.Int a) (Cell.Int b) = on_ints op a b
+calculate op (Cell.Float a) (Cell.Float b) = on_floats op a b
+calculate op (Cell.Int a) (Cell.Float b) = on_floats op (rounded a) b
+calculate op (Cell.Float a) (Cell.Int b) = on_floats op a (rounded b)
+calculate _ _ _ = Err Problem.WrongKind
+
+abbrev pub order_floats : Float → Float → Ordering
+order_floats a b = cond (lt a b) Ordering.Less (cond (lt b a) Ordering.Greater Ordering.Equal)
+
+abbrev pub compare : Cell → Cell → Option Ordering
+compare (Cell.Int a) (Cell.Int b) = Some (int_cmp a b)
+compare (Cell.Float a) (Cell.Float b) = Some (order_floats a b)
+compare (Cell.Int a) (Cell.Float b) = Some (order_floats (rounded a) b)
+compare (Cell.Float a) (Cell.Int b) = Some (order_floats a (rounded b))
+compare (Cell.Text a) (Cell.Text b) = Some (text_cmp a b)
+compare (Cell.Bool a) (Cell.Bool b) = Some (bool_cmp a b)
+compare _ _ = None
+
+abbrev pub passes : syntax-Binary → Ordering → Bool
+passes syntax-Binary.Less Ordering.Less = true
+passes syntax-Binary.LessEqual Ordering.Less = true
+passes syntax-Binary.NotEqual Ordering.Less = true
+passes syntax-Binary.Equal Ordering.Equal = true
+passes syntax-Binary.LessEqual Ordering.Equal = true
+passes syntax-Binary.GreaterEqual Ordering.Equal = true
+passes syntax-Binary.Greater Ordering.Greater = true
+passes syntax-Binary.GreaterEqual Ordering.Greater = true
+passes syntax-Binary.NotEqual Ordering.Greater = true
+passes _ _ = false
+
+abbrev pub compared : syntax-Binary → Cell → Cell → Cell
+compared op a b = elim (compare a b) [ Some order ↦ Cell.Bool (passes op order) | None ↦ Cell.Null ]
+
+abbrev pub is_null : Cell → Bool
+is_null Cell.Null = true
+is_null _ = false
+
+abbrev pub alike : Cell → Cell → Bool
+alike a b = cond (is_null a || is_null b) (is_null a && is_null b)
+  (elim (compare a b) [ Some order ↦ passes syntax-Binary.Equal order | None ↦ false ])
+
+abbrev pub show : Cell → Text
+show Cell.Null = []
+show (Cell.Bool it) = cond it [ 116, 114, 117, 101 ] [ 102, 97, 108, 115, 101 ]
+show (Cell.Int it) = of_integer it
+show (Cell.Float it) = float_text binary64 (to_bits binary64 it)
+show (Cell.Text it) = it
+
+abbrev pub joined : Text → Text → Text
+joined a b = spelling (a ++ b)
+
+abbrev pub concat : Cell → Cell → Cell
+concat a b = Cell.Text (joined (show a) (show b))
+
+abbrev pub char_size : ℕ → ℕ
+char_size b = cond (ltb b 192) 1 (cond (ltb b 224) 2 (cond (ltb b 240) 3 4))
+
+abbrev pub flag : List Bool → ℕ → Bool
+flag flags place = elim (get_elem? flags place) [ Some it ↦ it | None ↦ false ]
+
+abbrev pub nothing : ℕ → List Bool
+nothing zero = []
+nothing (suc n) = false ∷ nothing n
+
+abbrev pub first_reached : ℕ → List Bool
+first_reached size = true ∷ nothing size
+
+-- The places after one more byte of the pattern: those right after the same byte in the text.
+abbrev pub byte_steps : List Bool → ℕ → ℕ → Text → List Bool
+byte_steps _ _ _ [] = []
+byte_steps reached byte place (b ∷ rest) = (flag reached place && eqb b byte) ∷ byte_steps reached byte (place + 1) rest
+
+abbrev pub after_byte : List Bool → Text → ℕ → List Bool
+after_byte reached text byte = false ∷ byte_steps reached byte 0 text
+
+-- After %, every place from the first reached one on.
+abbrev pub flood : Bool → List Bool → List Bool
+flood _ [] = []
+flood begun (it ∷ rest) = (begun || it) ∷ flood (begun || it) rest
+
+abbrev pub after_any : List Bool → List Bool
+after_any = flood false
+
+abbrev pub starts : ℕ → Bool
+starts b = ltb b 128 || leb 192 b
+
+abbrev pub ends_char : Text → ℕ → Bool
+ends_char text place = elim (get_elem? text place) [ Some b ↦ starts b | None ↦ true ]
+
+-- After _, the end of each character whose start was reached.
+abbrev pub char_steps : List Bool → Text → ℕ → Bool → Text → List Bool
+char_steps _ _ _ _ [] = []
+char_steps reached text place inside (b ∷ rest) =
+  let now = cond (starts b) (flag reached place) inside in
+  (now && ends_char text (place + 1)) ∷ char_steps reached text (place + 1) now rest
+
+abbrev pub after_char : List Bool → Text → List Bool
+after_char reached text = false ∷ char_steps reached text 0 false text
+
+-- The number is how many more bytes of the pattern belong to the last character.
+abbrev pub pattern_steps : Text → List Bool → ℕ → Text → List Bool
+pattern_steps _ reached _ [] = reached
+pattern_steps text reached skip (b ∷ rest) =
+  cond (ltb 0 skip) (pattern_steps text (after_byte reached text b) (skip - 1) rest)
+    (cond (eqb b 37) (pattern_steps text (after_any reached) skip rest)
+      (cond (eqb b 95) (pattern_steps text (after_char reached text) skip rest)
+        (pattern_steps text (after_byte reached text b) (char_size b - 1) rest)))
+
+abbrev pub like : Text → Text → Bool
+like text pattern = flag (pattern_steps text (first_reached (length text)) 0 pattern) (length text)
+
+abbrev pub liked : syntax-Binary → Cell → Cell → Outcome
+liked op (Cell.Text text) (Cell.Text pattern) = elim op [
+    syntax-Binary.ILike ↦ Ok (Cell.Bool (like (raised text) (raised pattern)))
+  | _ ↦ Ok (Cell.Bool (like text pattern)) ]
+liked _ _ _ = Err Problem.WrongKind
+
+-- An operator on two cells that aren't null.
+abbrev pub on_cells : syntax-Binary → Cell → Cell → Outcome
+on_cells syntax-Binary.Equal a b = Ok (compared syntax-Binary.Equal a b)
+on_cells syntax-Binary.NotEqual a b = Ok (compared syntax-Binary.NotEqual a b)
+on_cells syntax-Binary.Less a b = Ok (compared syntax-Binary.Less a b)
+on_cells syntax-Binary.LessEqual a b = Ok (compared syntax-Binary.LessEqual a b)
+on_cells syntax-Binary.Greater a b = Ok (compared syntax-Binary.Greater a b)
+on_cells syntax-Binary.GreaterEqual a b = Ok (compared syntax-Binary.GreaterEqual a b)
+on_cells syntax-Binary.Concat a b = Ok (concat a b)
+on_cells syntax-Binary.Like a b = liked syntax-Binary.Like a b
+on_cells syntax-Binary.ILike a b = liked syntax-Binary.ILike a b
+on_cells op a b = calculate op a b
+
+abbrev pub apply : syntax-Binary → Cell → Cell → Outcome
+apply syntax-Binary.Same a b = Ok (Cell.Bool (alike a b))
+apply op a b = cond (is_null a || is_null b) (Ok Cell.Null) (on_cells op a b)
+
+abbrev pub truth_of : Answer → cells-Truth
+truth_of (Err error) = cells-Truth.Fault error
+truth_of (Ok (Cell.Bool it)) = cond it cells-Truth.Yes cells-Truth.No
+truth_of (Ok _) = cells-Truth.Unknown
+
+abbrev pub truth : cells-Item → cells-Truth
+truth item = truth_of (known item)
+
+abbrev pub own_bool : Bool → cells-Item
+own_bool it = cells-Item.Own (Cell.Bool it)
+
+-- FALSE AND anything is false, even an error.
+abbrev pub both : cells-Truth → cells-Truth → cells-Item
+both cells-Truth.No _ = own_bool false
+both cells-Truth.Yes cells-Truth.Yes = own_bool true
+both cells-Truth.Yes cells-Truth.No = own_bool false
+both cells-Truth.Yes cells-Truth.Unknown = cells-Item.Own Cell.Null
+both cells-Truth.Yes (cells-Truth.Fault error) = cells-Item.Fault error
+both cells-Truth.Unknown cells-Truth.No = own_bool false
+both cells-Truth.Unknown (cells-Truth.Fault error) = cells-Item.Fault error
+both cells-Truth.Unknown _ = cells-Item.Own Cell.Null
+both (cells-Truth.Fault _) cells-Truth.No = own_bool false
+both (cells-Truth.Fault error) _ = cells-Item.Fault error
+
+abbrev pub either : cells-Truth → cells-Truth → cells-Item
+either cells-Truth.Yes _ = own_bool true
+either cells-Truth.No cells-Truth.No = own_bool false
+either cells-Truth.No cells-Truth.Yes = own_bool true
+either cells-Truth.No cells-Truth.Unknown = cells-Item.Own Cell.Null
+either cells-Truth.No (cells-Truth.Fault error) = cells-Item.Fault error
+either cells-Truth.Unknown cells-Truth.Yes = own_bool true
+either cells-Truth.Unknown (cells-Truth.Fault error) = cells-Item.Fault error
+either cells-Truth.Unknown _ = cells-Item.Own Cell.Null
+either (cells-Truth.Fault _) cells-Truth.Yes = own_bool true
+either (cells-Truth.Fault error) _ = cells-Item.Fault error
+
+abbrev pub on_known : cells-Item → (Cell → cells-Item) → cells-Item
+on_known item next = elim (known item) [ Err error ↦ cells-Item.Fault error | Ok cell ↦ next cell ]
+
+abbrev pub binary : syntax-Binary → cells-Item → cells-Item → ℕ → cells-Item
+binary syntax-Binary.And a b _ = both (truth a) (truth b)
+binary syntax-Binary.Or a b _ = either (truth a) (truth b)
+binary op a b at = on_known a (λ x. on_known b (λ y. give (apply op x y) at))
+
+abbrev pub negate : Cell → Outcome
+negate Cell.Null = Ok Cell.Null
+negate (Cell.Int n) = exact (neg_ℤ n)
+negate (Cell.Float x) = Ok (Cell.Float (neg x))
+negate _ = Err Problem.WrongKind
+
+abbrev pub denied : cells-Truth → cells-Item
+denied cells-Truth.Yes = own_bool false
+denied cells-Truth.No = own_bool true
+denied cells-Truth.Unknown = cells-Item.Own Cell.Null
+denied (cells-Truth.Fault error) = cells-Item.Fault error
+
+abbrev pub unary : syntax-Unary → cells-Item → ℕ → cells-Item
+unary syntax-Unary.Not item _ = denied (truth item)
+unary syntax-Unary.Negate item at = on_known item (λ cell. give (negate cell) at)
+
+abbrev pub ranged : cells-Item → cells-Item → cells-Item → ℕ → cells-Item
+ranged value low high at =
+  both (truth (binary syntax-Binary.GreaterEqual value low at)) (truth (binary syntax-Binary.LessEqual value high at))
+
+-- Casts
+
+abbrev pub trimmed : Text → Text
+trimmed = strip true true
+
+abbrev pub read_int : Text → Option ℤ
+read_int text =
+  let bytes = trimmed text in
+  let first = byte_at bytes 0 in
+  let digits = cond (eqb first 45 || eqb first 43) (between bytes 1 (length bytes)) bytes in
+  elim (whole digits (cond (eqb first 45) 9223372036854775808 9223372036854775807)) [
+    Some size ↦ Some (cond (eqb first 45) (neg_ℤ (pos size)) (pos size)) | None ↦ None ]
+
+abbrev pub truncated : Float → Option ℤ
+truncated x = cond (le (rounded (neg_ℤ (pos 9223372036854775808))) x && lt x (rounded (pos 9223372036854775808)))
+  (Some (float_as_signed 64 x)) None
+
+abbrev pub among_words : Text → List Text → Bool
+among_words _ [] = false
+among_words word (other ∷ rest) = same word other || among_words word rest
+
+-- TRUE, T and 1, or FALSE, F and 0, in any case.
+abbrev pub read_bool : Text → Option Bool
+read_bool text =
+  let word = spelling (raised (trimmed text)) in
+  cond (among_words word ([ 84, 82, 85, 69 ] ∷ [ 84 ] ∷ [ 49 ] ∷ [])) (Some true)
+    (cond (among_words word ([ 70, 65, 76, 83, 69 ] ∷ [ 70 ] ∷ [ 48 ] ∷ [])) (Some false) None)
+
+abbrev pub to_int : Cell → Option ℤ
+to_int Cell.Null = None
+to_int (Cell.Bool it) = Some (cond it (pos 1) (pos 0))
+to_int (Cell.Int it) = Some it
+to_int (Cell.Float it) = truncated it
+to_int (Cell.Text it) = read_int it
+
+abbrev pub to_float : Cell → Option Float
+to_float Cell.Null = None
+to_float (Cell.Bool it) = Some (cond it (rounded (pos 1)) float_zero)
+to_float (Cell.Int it) = Some (rounded it)
+to_float (Cell.Float it) = Some it
+to_float (Cell.Text it) = read_float it
+
+abbrev pub to_bool : Cell → Option Bool
+to_bool Cell.Null = None
+to_bool (Cell.Bool it) = Some it
+to_bool (Cell.Int it) = Some (not (eqb_ℤ it (pos 0)))
+to_bool (Cell.Float it) = Some (not (eq it float_zero))
+to_bool (Cell.Text it) = read_bool it
+
+abbrev pub cell_or : {A : Type 0} → (A → Cell) → Option A → Outcome
+cell_or make (Some it) = Ok (make it)
+cell_or _ None = Err Problem.Cast
+
+abbrev pub cast : Cell → Kind → Outcome
+cast cell kind = cond (is_null cell) (Ok Cell.Null) (elim kind [
+    Kind.Int ↦ cell_or Cell.Int (to_int cell)
+  | Kind.Float ↦ cell_or Cell.Float (to_float cell)
+  | Kind.Bool ↦ cell_or Cell.Bool (to_bool cell)
+  | Kind.Text ↦ Ok (Cell.Text (show cell)) ])
+
+abbrev pub casted : cells-Item → Kind → ℕ → cells-Item
+casted item kind at = on_known item (λ cell. give (cast cell kind) at)
+
+abbrev pub settle : Cell → Kind → Cell
+settle (Cell.Int it) Kind.Float = Cell.Float (rounded it)
+settle cell _ = cell

@@ -2,6 +2,12 @@
 
 use crate::{Error, Problem};
 
+ghost { from Prim.Native.Nat use ◌≤◌ };
+ghost { from native.List use get_elem?, length };
+ghost { from std.Bool use true, false };
+ghost { from std.Path use ◌≡◌ };
+ghost { from RattleGenerated.Prelude use Some, None, ⊤, [] };
+
 /// Reserved words, except that a few may still name a column.
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub(crate) enum Key {
@@ -37,27 +43,59 @@ pub(crate) struct Lexeme {
     pub end: usize,
 }
 
-pub(crate) fn same(left: &str, right: &str) -> bool {
+pub(crate) fn same(left: &str, right: &str) -> bool
+    ensures { result ≡ specs.same left.now right.now }
+{
     PartialEq::eq(&left, &right)
 }
 
-fn raise(byte: u8) -> u8 {
+fn raise(byte: u8) -> u8
+    ensures { result ≡ specs.raise byte }
+{
     if byte >= b'a' && byte <= b'z' { byte - 32 } else { byte }
 }
 
 /// Letters a to z as capitals. Other bytes stay.
-pub(crate) fn raised(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn raised(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.raised bytes.now }
+{
     let mut output = Vec::with_capacity(bytes.len());
     for byte in bytes { output.push(raise(*byte)); }
     output
 }
 
+/// How many bytes there are up to the last one that isn't a space.
+fn filled(bytes: &[u8]) -> usize
+    ensures value { result ≡ specs.filled 0 0 bytes.now }
+    ensures fits { result ≤ length bytes.now }
+{
+    let mut last = 0usize;
+    let mut count = 0usize;
+    for byte in bytes {
+        count += 1;
+        if *byte != b' ' { last = count; }
+    }
+    last
+}
+
+/// The text without spaces at its start, its end or both.
+pub(crate) fn strip(bytes: &[u8], left: bool, right: bool) -> &[u8]
+    ensures { result.now ≡ specs.strip left right bytes.now }
+{
+    let text = if left { rest(bytes, span(bytes, Class::Blank)) } else { bytes };
+    if right { between(text, 0, filled(text)) } else { text }
+}
+
 /// Whether two names are the same in any ASCII case.
-pub(crate) fn same_name(left: &str, right: &str) -> bool {
+pub(crate) fn same_name(left: &str, right: &str) -> bool
+    ensures { result ≡ specs.same_name left.now right.now }
+{
     same(spelling(&raised(left.as_bytes())).as_str(), spelling(&raised(right.as_bytes())).as_str())
 }
 
-pub(crate) fn spelling(bytes: &[u8]) -> String {
+pub(crate) fn spelling(bytes: &[u8]) -> String
+    ensures { result ≡ specs.spelling bytes.now }
+{
     match std::str::from_utf8(bytes) {
         Ok(text) => String::from(text),
         Err(_) => String::new(),
@@ -65,7 +103,9 @@ pub(crate) fn spelling(bytes: &[u8]) -> String {
 }
 
 /// The word in capitals.
-pub(crate) fn keyword(word: &str) -> Key {
+pub(crate) fn keyword(word: &str) -> Key
+    ensures { result ≡ specs.keyword word.now }
+{
     if same(word, "SELECT") { return Key::Select; }
     if same(word, "DISTINCT") { return Key::Distinct; }
     if same(word, "ALL") { return Key::All; }
@@ -118,36 +158,52 @@ pub(crate) fn keyword(word: &str) -> Key {
     Key::Plain
 }
 
-fn letter(byte: u8) -> bool {
+fn letter(byte: u8) -> bool
+    ensures { result ≡ specs.letter byte }
+{
     byte == b'_' || (byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z') || byte >= 128
 }
 
-fn digit(byte: u8) -> bool {
+fn digit(byte: u8) -> bool
+    ensures value { result ≡ specs.digit byte }
+    ensures range { result ≡ true → (48 ≤ byte) × (byte ≤ 57) }
+{
     byte >= b'0' && byte <= b'9'
 }
 
-fn space(byte: u8) -> bool {
+fn space(byte: u8) -> bool
+    ensures { result ≡ specs.space byte }
+{
     byte == b' ' || byte == b'\t' || byte == b'\r' || byte == b'\n'
 }
 
 #[derive(Clone, Copy, Drop)]
-enum Class { Digits, Word, Line }
+pub(crate) enum Class { Digits, Word, Line, Blank }
 
-fn belongs(class: Class, byte: u8) -> bool {
+fn belongs(class: Class, byte: u8) -> bool
+    ensures { result ≡ specs.belongs class byte }
+{
     match class {
         Class::Digits => digit(byte),
         Class::Word => letter(byte) || digit(byte),
         Class::Line => byte != b'\n',
+        Class::Blank => byte == b' ',
     }
 }
 
 /// `at + count`, but at most `limit`.
-pub(crate) fn go(limit: usize, at: usize, count: usize) -> usize {
+pub(crate) fn go(limit: usize, at: usize, count: usize) -> usize
+    ensures value { result ≡ specs.go limit at count }
+    ensures fits { result ≤ limit }
+{
     if at < limit && count <= limit - at { at + count } else { limit }
 }
 
 /// How many bytes at the start belong to the class.
-fn span(bytes: &[u8], class: Class) -> usize {
+fn span(bytes: &[u8], class: Class) -> usize
+    ensures value { result ≡ specs.span class bytes.now }
+    ensures fits { result ≤ length bytes.now }
+{
     let mut count = 0usize;
     for byte in bytes {
         if !belongs(class, *byte) { return count; }
@@ -157,20 +213,36 @@ fn span(bytes: &[u8], class: Class) -> usize {
 }
 
 /// Where the bytes of a class that begin at `start` end.
-fn past(bytes: &[u8], start: usize, class: Class) -> usize {
+fn past(bytes: &[u8], start: usize, class: Class) -> usize
+    ensures value { result ≡ specs.past bytes.now start class }
+    ensures fits { result ≤ length bytes.now }
+{
     go(bytes.len(), start, span(rest(bytes, start), class))
 }
 
-fn rest(bytes: &[u8], start: usize) -> &[u8] {
+fn rest(bytes: &[u8], start: usize) -> &[u8]
+    ensures { result.now ≡ specs.rest bytes.now start }
+{
     if start <= bytes.len() { &bytes[start..] } else { &bytes[bytes.len()..] }
 }
 
-pub(crate) fn byte_at(bytes: &[u8], at: usize) -> u8 {
-    if at < bytes.len() { bytes[at] } else { 0 }
+pub(crate) fn byte_at(bytes: &[u8], at: usize) -> u8
+    ensures { result ≡ specs.byte_at bytes.now at }
+{
+    match pick(bytes, at) { Some(byte) => *byte, None => 0 }
+}
+
+/// The item at a place, if there is one.
+pub(crate) fn pick<T>(items: &[T], at: usize) -> Option<&T>
+    ensures { specs.seen result ≡ get_elem? items.now at }
+{
+    if at < items.len() { Some(&items[at]) } else { None }
 }
 
 /// The length of a comment's text and its end mark.
-fn comment(bytes: &[u8]) -> Option<usize> {
+fn comment(bytes: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.comment false 0 bytes.now }
+{
     let mut star = false;
     let mut count = 0usize;
     for byte in bytes {
@@ -182,7 +254,9 @@ fn comment(bytes: &[u8]) -> Option<usize> {
 }
 
 /// Past one white space or comment, or None at a token.
-fn gap(bytes: &[u8], at: usize) -> Result<Option<usize>, Error> {
+fn gap(bytes: &[u8], at: usize) -> Result<Option<usize>, Error>
+    ensures { result ≡ specs.gap bytes.now at }
+{
     let size = bytes.len();
     let first = byte_at(bytes, at);
     if space(first) { return Ok(Some(go(size, at, 1))); }
@@ -199,7 +273,9 @@ fn gap(bytes: &[u8], at: usize) -> Result<Option<usize>, Error> {
 }
 
 /// The first token's place, after white space and comments.
-fn skip(bytes: &[u8], start: usize) -> Result<usize, Error> {
+fn skip(bytes: &[u8], start: usize) -> Result<usize, Error>
+    ensures { result ≡ specs.skip bytes.now start bytes.now }
+{
     let mut at = start;
     for _byte in bytes {
         match gap(bytes, at)? {
@@ -211,7 +287,9 @@ fn skip(bytes: &[u8], start: usize) -> Result<usize, Error> {
 }
 
 /// Scan after the opening quote. Two quotes stand for one. The count includes the last quote.
-fn quoted(bytes: &[u8], quote: u8) -> Option<(Vec<u8>, usize)> {
+fn quoted(bytes: &[u8], quote: u8) -> Option<(Vec<u8>, usize)>
+    ensures { result ≡ specs.quoted quote bytes.now false [] 0 }
+{
     let mut text = Vec::new();
     let mut pending = false;
     let mut count = 0usize;
@@ -231,7 +309,11 @@ fn quoted(bytes: &[u8], quote: u8) -> Option<(Vec<u8>, usize)> {
 }
 
 /// Accumulate in a wider type so the next digit can't overflow before the check.
-pub(crate) fn whole(bytes: &[u8], most: u128) -> Option<u128> {
+pub(crate) fn whole(bytes: &[u8], most: u128) -> Option<u128>
+    requires { most ≤ 9223372036854775808 }
+    ensures value { result ≡ specs.whole bytes.now most }
+    ensures fits { elim result [ Some it ↦ it ≤ most | None ↦ ⊤ ] }
+{
     if bytes.is_empty() { return None; }
     let mut number = 0u128;
     for byte in bytes {
@@ -242,13 +324,17 @@ pub(crate) fn whole(bytes: &[u8], most: u128) -> Option<u128> {
     Some(number)
 }
 
-fn fraction(bytes: &[u8], at: usize) -> (usize, bool) {
+fn fraction(bytes: &[u8], at: usize) -> (usize, bool)
+    ensures { result ≡ specs.fraction bytes.now at }
+{
     if byte_at(bytes, at) != b'.' { return (at, false); }
     (past(bytes, go(bytes.len(), at, 1), Class::Digits), true)
 }
 
 /// The end of an exponent, or None if there is none.
-fn exponent(bytes: &[u8], at: usize) -> Option<usize> {
+fn exponent(bytes: &[u8], at: usize) -> Option<usize>
+    ensures { result ≡ specs.exponent bytes.now at }
+{
     let size = bytes.len();
     let mark = byte_at(bytes, at);
     if mark != b'e' && mark != b'E' { return None; }
@@ -259,7 +345,9 @@ fn exponent(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The end of a number, and whether it has a fraction or an exponent.
-fn number_end(bytes: &[u8], start: usize) -> (usize, bool) {
+fn number_end(bytes: &[u8], start: usize) -> (usize, bool)
+    ensures { result ≡ specs.number_end bytes.now start }
+{
     let (end, real) = fraction(bytes, past(bytes, start, Class::Digits));
     match exponent(bytes, end) {
         Some(last) => (last, true),
@@ -267,7 +355,9 @@ fn number_end(bytes: &[u8], start: usize) -> (usize, bool) {
     }
 }
 
-fn number(bytes: &[u8], real: bool, at: usize) -> Result<Token, Error> {
+fn number(bytes: &[u8], real: bool, at: usize) -> Result<Token, Error>
+    ensures { result ≡ specs.number bytes.now real at }
+{
     if real {
         return match crate::cells::read_float(bytes) {
             Some(value) => Ok(Token::Float(value)),
@@ -280,7 +370,9 @@ fn number(bytes: &[u8], real: bool, at: usize) -> Result<Token, Error> {
     }
 }
 
-fn mark(first: u8, second: u8) -> Option<(Mark, usize)> {
+fn mark(first: u8, second: u8) -> Option<(Mark, usize)>
+    ensures { result ≡ specs.mark first second }
+{
     match first {
         b'(' => Some((Mark::Open, 1)),
         b')' => Some((Mark::Close, 1)),
@@ -306,7 +398,9 @@ fn mark(first: u8, second: u8) -> Option<(Mark, usize)> {
     }
 }
 
-fn quote_token(bytes: &[u8], at: usize, quote: u8) -> Result<Lexeme, Error> {
+fn quote_token(bytes: &[u8], at: usize, quote: u8) -> Result<Lexeme, Error>
+    ensures { result ≡ specs.quote_token bytes.now at quote }
+{
     match quoted(rest(bytes, go(bytes.len(), at, 1)), quote) {
         Some((text, count)) => {
             let text = spelling(&text);
@@ -318,11 +412,15 @@ fn quote_token(bytes: &[u8], at: usize, quote: u8) -> Result<Lexeme, Error> {
 }
 
 /// The bytes from `at` up to `end`.
-pub(crate) fn between(bytes: &[u8], at: usize, end: usize) -> &[u8] {
+pub(crate) fn between(bytes: &[u8], at: usize, end: usize) -> &[u8]
+    ensures { result.now ≡ specs.between bytes.now at end }
+{
     if at <= end && end <= bytes.len() { &bytes[at..end] } else { rest(bytes, bytes.len()) }
 }
 
-fn word(bytes: &[u8], at: usize) -> Lexeme {
+fn word(bytes: &[u8], at: usize) -> Lexeme
+    ensures { result ≡ specs.word bytes.now at }
+{
     let end = past(bytes, at, Class::Word);
     let text = between(bytes, at, end);
     let key = keyword(spelling(&raised(text)).as_str());
@@ -330,7 +428,9 @@ fn word(bytes: &[u8], at: usize) -> Lexeme {
 }
 
 /// The token at this place, which isn't the end.
-fn scan(bytes: &[u8], at: usize) -> Result<Lexeme, Error> {
+fn scan(bytes: &[u8], at: usize) -> Result<Lexeme, Error>
+    ensures { result ≡ specs.scan bytes.now at }
+{
     let first = byte_at(bytes, at);
     let second = byte_at(bytes, go(bytes.len(), at, 1));
     if first == b'"' || first == b'\'' { return quote_token(bytes, at, first); }
@@ -347,7 +447,9 @@ fn scan(bytes: &[u8], at: usize) -> Result<Lexeme, Error> {
 }
 
 /// All tokens, with one last End.
-pub(crate) fn lex(bytes: &[u8]) -> Result<Vec<Lexeme>, Error> {
+pub(crate) fn lex(bytes: &[u8]) -> Result<Vec<Lexeme>, Error>
+    ensures { result ≡ specs.lex bytes.now }
+{
     let mut tokens = Vec::new();
     let mut at = skip(bytes, 0)?;
     for _byte in bytes {

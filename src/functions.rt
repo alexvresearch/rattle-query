@@ -1,7 +1,7 @@
 //! The named functions.
 
-use crate::cells::{Item, compare, concat, give, is_null, known, like, real};
-use crate::lexer::{between, raised, spelling};
+use crate::cells::{Item, compare, concat, give, is_null, known, maybe, real};
+use crate::lexer::{between, pick, raised, spelling, strip};
 use crate::syntax::Function;
 use crate::{Cell, Error, Kind, Problem};
 use std::cmp::Ordering;
@@ -19,25 +19,6 @@ pub(crate) fn accepts(function: Function, count: usize) -> bool {
         Function::Substr => count == 2 || count == 3,
         _ => count == 1,
     }
-}
-
-/// The part without spaces at its ends.
-pub(crate) fn strip(text: &[u8], left: bool, right: bool) -> &[u8] {
-    let mut start = 0usize;
-    if left {
-        for byte in text {
-            if *byte != b' ' { break; }
-            start += 1;
-        }
-    }
-    let mut end = text.len();
-    if right {
-        for _byte in text {
-            if end <= start || text[end - 1] != b' ' { break; }
-            end -= 1;
-        }
-    }
-    between(text, start, end)
 }
 
 fn lower(byte: u8) -> u8 {
@@ -74,17 +55,19 @@ fn slice(text: &[u8], first: i128, last: i128) -> Vec<u8> {
     output
 }
 
-/// SQLite's rule: positions start at 1, a negative one counts from the end,
-/// and a negative length takes the characters before the position.
-fn window(size: i128, start: i64, length: Option<i64>) -> (i128, i128) {
-    let start = start as i128;
-    let mut first = start - 1;
-    let mut count = match length { Some(it) => it as i128, None => 9223372036854775807 };
-    if start < 0 { first = size + start; }
-    if start == 0 && length.is_some() && count > 0 { count = count - 1; first = 0; }
-    if start == 0 && length.is_none() { first = 0; }
-    if count < 0 { return (first + count, first); }
-    (first, first + count)
+/// The first character and the one after the last. Positions start at 1, a negative one counts
+/// from the end, and a negative length takes the characters before the position, as in SQLite.
+fn window(size: usize, start: i64, length: Option<i64>) -> (i128, i128)
+{
+    let first = if start < 0 { size as i128 + start as i128 } else if start == 0 { 0 } else { start as i128 - 1 };
+    match length {
+        None => (first, size as i128),
+        Some(it) => {
+            // Position 0 is before the first character, so it uses up one of the length.
+            let count = if start == 0 && it > 0 { it as i128 - 1 } else { it as i128 };
+            if count < 0 { (first + count, first) } else { (first, first + count) }
+        }
+    }
 }
 
 /// Replace each part that equals `old`, from left to right. An empty `old` changes nothing.
@@ -126,18 +109,18 @@ fn on_text(function: Function, text: &[u8]) -> Result<Cell, Problem> {
         Function::Trim => Ok(Cell::Text(spelling(strip(text, true, true)))),
         Function::LTrim => Ok(Cell::Text(spelling(strip(text, true, false)))),
         Function::RTrim => Ok(Cell::Text(spelling(strip(text, false, true)))),
-        _ => Err(Problem::Kind),
+        _ => Err(Problem::WrongKind),
     }
 }
 
 fn on_float(function: Function, value: f64) -> Result<Cell, Problem> {
     match function {
         Function::Abs => Ok(Cell::Float(if value < 0.0 { -value } else { value })),
-        Function::Ceil => Ok(Cell::Float(value.ceil())),
-        Function::Floor => Ok(Cell::Float(value.floor())),
-        Function::Round => Ok(Cell::Float(value.round())),
-        Function::Sqrt => if value < 0.0 { Ok(Cell::Null) } else { Ok(Cell::Float(value.sqrt())) },
-        _ => Err(Problem::Kind),
+        Function::Ceil => Ok(real(maybe(value.ceil()))),
+        Function::Floor => Ok(real(maybe(value.floor()))),
+        Function::Round => Ok(real(maybe(value.round()))),
+        Function::Sqrt => Ok(real(maybe(value).sqrt())),
+        _ => Err(Problem::WrongKind),
     }
 }
 
@@ -148,7 +131,7 @@ fn on_int(function: Function, value: i64) -> Result<Cell, Problem> {
         Function::Ceil => Ok(Cell::Int(value)),
         Function::Floor => Ok(Cell::Int(value)),
         Function::Round => Ok(Cell::Int(value)),
-        _ => Err(Problem::Kind),
+        _ => Err(Problem::WrongKind),
     }
 }
 
@@ -159,30 +142,30 @@ fn single(function: Function, cell: &Cell) -> Result<Cell, Problem> {
         Cell::Int(it) => on_int(function, *it),
         Cell::Float(it) => on_float(function, *it),
         Cell::Text(it) => on_text(function, it.as_bytes()),
-        Cell::Bool(_) => Err(Problem::Kind),
+        Cell::Bool(_) => Err(Problem::WrongKind),
     }
 }
 
 fn substr(cells: &[&Cell]) -> Result<Cell, Problem> {
-    let (Some(Cell::Text(text)), Some(Cell::Int(start))) = (at(cells, 0), at(cells, 1)) else { return Err(Problem::Kind); };
-    let length = match at(cells, 2) {
+    let (Some(Cell::Text(text)), Some(Cell::Int(start))) = (cell_of(cells, 0), cell_of(cells, 1)) else { return Err(Problem::WrongKind); };
+    let length = match cell_of(cells, 2) {
         Some(Cell::Int(it)) => Some(*it),
-        Some(_) => return Err(Problem::Kind),
+        Some(_) => return Err(Problem::WrongKind),
         None => None,
     };
     let bytes = text.as_bytes();
-    let (first, last) = window(characters(bytes) as i128, *start, length);
+    let (first, last) = window(characters(bytes), *start, length);
     Ok(Cell::Text(spelling(&slice(bytes, first, last))))
 }
 
 fn replace(cells: &[&Cell]) -> Result<Cell, Problem> {
-    let (Some(Cell::Text(text)), Some(Cell::Text(old)), Some(Cell::Text(new))) = (at(cells, 0), at(cells, 1), at(cells, 2))
-        else { return Err(Problem::Kind); };
+    let (Some(Cell::Text(text)), Some(Cell::Text(old)), Some(Cell::Text(new))) = (cell_of(cells, 0), cell_of(cells, 1), cell_of(cells, 2))
+        else { return Err(Problem::WrongKind); };
     Ok(Cell::Text(spelling(&replaced(text.as_bytes(), old.as_bytes(), new.as_bytes()))))
 }
 
-fn at<'a>(cells: &[&'a Cell], place: usize) -> Option<&'a Cell> {
-    if place < cells.len() { Some(cells[place]) } else { None }
+fn cell_of<'a>(cells: &[&'a Cell], place: usize) -> Option<&'a Cell> {
+    match pick(cells, place) { Some(it) => Some(*it), None => None }
 }
 
 /// Every argument, or the first error among them.
@@ -232,7 +215,7 @@ fn concatenated(cells: &[&Cell]) -> Cell {
 }
 
 fn null_if(cells: &[&Cell]) -> Cell {
-    let (Some(first), Some(second)) = (at(cells, 0), at(cells, 1)) else { return Cell::Null; };
+    let (Some(first), Some(second)) = (cell_of(cells, 0), cell_of(cells, 1)) else { return Cell::Null; };
     match compare(first, second) {
         Some(Ordering::Equal) => Cell::Null,
         _ => first.clone(),
@@ -251,7 +234,7 @@ fn on_cells(function: Function, cells: &[&Cell]) -> Result<Cell, Problem> {
     match function {
         Function::Substr => substr(cells),
         Function::Replace => replace(cells),
-        _ => match at(cells, 0) {
+        _ => match cell_of(cells, 0) {
             Some(cell) => single(function, cell),
             None => Err(Problem::Arguments),
         },
@@ -277,11 +260,11 @@ pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Optio
         Function::Least => shared(kinds),
         Function::NullIf => {
             let _ = shared(kinds)?;
-            Ok(first_kind(kinds))
+            Ok(kind_at(kinds, 0))
         }
         Function::Substr => {
-            all_are(&kinds[..one(kinds)], Kind::Text)?;
-            all_are(&kinds[one(kinds)..], Kind::Int)?;
+            is_or_null(kind_at(kinds, 0), Kind::Text)?;
+            all_are(tail(kinds), Kind::Int)?;
             Ok(Some(Kind::Text))
         }
         Function::Replace => texts(kinds, Kind::Text),
@@ -292,19 +275,19 @@ pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Optio
         Function::LTrim => texts(kinds, Kind::Text),
         Function::RTrim => texts(kinds, Kind::Text),
         Function::Sqrt => {
-            let _ = numeric(first_kind(kinds))?;
+            let _ = numeric(kind_at(kinds, 0))?;
             Ok(Some(Kind::Float))
         }
-        _ => numeric(first_kind(kinds)),
+        _ => numeric(kind_at(kinds, 0)),
     }
 }
 
-fn one(kinds: &[Option<Kind>]) -> usize {
-    if kinds.is_empty() { 0 } else { 1 }
+pub(crate) fn tail(kinds: &[Option<Kind>]) -> &[Option<Kind>] {
+    if kinds.is_empty() { kinds } else { &kinds[1..] }
 }
 
-fn first_kind(kinds: &[Option<Kind>]) -> Option<Kind> {
-    if kinds.is_empty() { None } else { kinds[0] }
+pub(crate) fn kind_at(kinds: &[Option<Kind>], place: usize) -> Option<Kind> {
+    match pick(kinds, place) { Some(it) => *it, None => None }
 }
 
 fn texts(kinds: &[Option<Kind>], result: Kind) -> Result<Option<Kind>, Problem> {
@@ -323,15 +306,15 @@ fn all_are(kinds: &[Option<Kind>], wanted: Kind) -> Result<(), Problem> {
 
 pub(crate) fn is_or_null(kind: Option<Kind>, wanted: Kind) -> Result<(), Problem> {
     match kind {
-        Some(it) => if same_kind(it, wanted) { Ok(()) } else { Err(Problem::Kind) },
+        Some(it) => if same_kind(it, wanted) { Ok(()) } else { Err(Problem::WrongKind) },
         None => Ok(()),
     }
 }
 
 pub(crate) fn numeric(kind: Option<Kind>) -> Result<Option<Kind>, Problem> {
     match kind {
-        Some(Kind::Bool) => Err(Problem::Kind),
-        Some(Kind::Text) => Err(Problem::Kind),
+        Some(Kind::Bool) => Err(Problem::WrongKind),
+        Some(Kind::Text) => Err(Problem::WrongKind),
         other => Ok(other),
     }
 }
@@ -343,7 +326,7 @@ pub(crate) fn join_kinds(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind
     match (x, y) {
         (Kind::Int, Kind::Float) => Ok(b),
         (Kind::Float, Kind::Int) => Ok(a),
-        _ => Err(Problem::Kind),
+        _ => Err(Problem::WrongKind),
     }
 }
 

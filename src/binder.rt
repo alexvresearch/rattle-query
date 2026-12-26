@@ -1,6 +1,6 @@
 //! Names to columns, and the kinds of expressions.
 
-use crate::functions::{accepts, answer, is_or_null, join_kinds, numeric};
+use crate::functions::{accepts, answer, is_or_null, join_kinds, kind_at, numeric, tail};
 use crate::lexer::{between, same_name, spelling};
 use crate::syntax::{Binary, Function, Item, Label, Op, Step, Summary, Total, Unary};
 use crate::{Cell, Error, Kind, Problem, Table};
@@ -274,10 +274,6 @@ pub(crate) fn takes(op: &Op) -> usize {
     }
 }
 
-fn kind_at(kinds: &[Option<Kind>], place: usize) -> Option<Kind> {
-    if place < kinds.len() { kinds[place] } else { None }
-}
-
 fn same_group(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem> {
     let _ = crate::functions::shared(kinds)?;
     Ok(Some(Kind::Bool))
@@ -311,10 +307,6 @@ fn step_kind(step: &Step, scope: Scope<'_>, kinds: &[Option<Kind>]) -> Result<Op
         Op::Summary(_) => fault(at, Problem::MisplacedAggregate),
         _ => fault(at, Problem::UnknownColumn),
     }
-}
-
-fn tail(kinds: &[Option<Kind>]) -> &[Option<Kind>] {
-    if kinds.is_empty() { kinds } else { &kinds[1..] }
 }
 
 /// The kind of a bound expression. None means that it is always null.

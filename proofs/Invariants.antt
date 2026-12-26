@@ -2,171 +2,99 @@ from RattleGenerated.Prelude use ThisTarget, None, Some, ⊤
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 use Rattle.query.crate.given {𝓁} as goal
 use Rattle.query.specs as specs
-from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌, ◌-◌
 from native.List use length
 from std.Bool use false
+from std.List use [], ◌++◌, ◌∷◌, map
 from std.Path use ◌≡◌
 
-from Rattle.core.specs.Traits.Iterator.Counted use IsExact
-from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
-from std.List use [], ◌++◌, ◌∷◌
+abbrev pub lexer-raised : goal.lexer-raised-given {0}
+lexer-raised = record {
+  loop-byte = λ now. now.output ++ map specs.raise now.byte-iterator ≡ specs.raised now.bytes.now;
+}
 
-abbrev pub span : goal.span-given {0}
-span = record {
+abbrev pub lexer-filled : goal.lexer-filled-given {0}
+lexer-filled = record {
   loop-byte = λ now. record {
     size : now.count + length now.byte-iterator ≡ length now.bytes.now;
-    prefix : now.count + specs.span now.spaces now.byte-iterator ≡ specs.span now.spaces now.bytes.now;
+    last : now.last ≤ now.count;
+    value : specs.filled now.last now.count now.byte-iterator ≡ specs.filled 0 0 now.bytes.now;
   };
 }
 
-abbrev pub quoted : goal.quoted-given {0}
-quoted = record {
+abbrev pub lexer-span : goal.lexer-span-given {0}
+lexer-span = record {
   loop-byte = λ now. record {
     size : now.count + length now.byte-iterator ≡ length now.bytes.now;
-    value : specs.quoted now.byte-iterator now.pending now.text now.count
-      ≡ specs.quoted now.bytes.now false [] 0;
+    value : now.count + specs.span now.class now.byte-iterator ≡ specs.span now.class now.bytes.now;
   };
 }
 
-abbrev pub decimal : goal.decimal-given {0}
-decimal = record {
+abbrev pub lexer-comment : goal.lexer-comment-given {0}
+lexer-comment = record {
   loop-byte = λ now. record {
-    fits : now.number ≤ 9223372036854775807;
-    value : specs.digits now.number now.byte-iterator ≡ specs.digits 0 now.bytes.now;
+    size : now.count + length now.byte-iterator ≡ length now.bytes.now;
+    value : specs.comment now.star now.count now.byte-iterator ≡ specs.comment false 0 now.bytes.now;
   };
 }
 
-abbrev pub resolve : goal.resolve-given {0}
-resolve = record {
-  loop-field = λ now. record {
-    size : now.index + length now.field-iterator ≡ length now.fields.now;
-    earlier : elim now.found [ Some it ↦ it.0 < now.index | None ↦ ⊤ ];
-    value : specs.resolve now.field-iterator now.name.now now.role now.index now.found
-              ≡ specs.resolve now.fields.now now.name.now now.role 0 None;
+abbrev pub lexer-skip : goal.lexer-skip-given {0}
+lexer-skip = record {
+  loop-_byte = λ now. specs.skip now.bytes.now now.at now._byte-iterator ≡ specs.skip now.bytes.now now.start now.bytes.now;
+}
+
+abbrev pub lexer-quoted : goal.lexer-quoted-given {0}
+lexer-quoted = record {
+  loop-byte = λ now. record {
+    size : now.count + length now.byte-iterator ≡ length now.bytes.now;
+    value : specs.quoted now.quote now.byte-iterator now.pending now.text now.count
+      ≡ specs.quoted now.quote now.bytes.now false [] 0;
   };
 }
 
-abbrev pub schema : goal.schema-given {0}
-schema = record {
-  loop-column = λ now. record {
-    size : length now.fields + length now.column-iterator ≡ length now.columns.now;
-    value : now.fields ++ specs.schema now.column-iterator ≡ specs.schema now.columns.now;
+abbrev pub lexer-whole : goal.lexer-whole-given {0}
+lexer-whole = record {
+  loop-byte = λ now. record {
+    fits : now.number ≤ now.most;
+    value : specs.digits now.most now.number now.byte-iterator ≡ specs.digits now.most 0 now.bytes.now;
   };
 }
 
-abbrev pub check_lengths : goal.check_lengths-given {0}
-check_lengths = record {
-  loop-column = λ now. record {
-    size : now.index + length now.column-iterator ≡ length now.columns.now;
-    value : specs.lengths now.height now.index now.column-iterator ≡ specs.check_lengths now.columns.now;
+abbrev pub lexer-lex : goal.lexer-lex-given {0}
+lexer-lex = record {
+  loop-_byte = λ now. specs.tokens now.bytes.now now.at now.tokens now._byte-iterator ≡ specs.lex now.bytes.now;
+}
+
+abbrev pub cells-first_reached : goal.cells-first_reached-given {0}
+cells-first_reached = record {
+  loop-_place = λ now. now.reached ++ specs.nothing (now.args.size - now._place) ≡ specs.first_reached now.args.size;
+}
+
+abbrev pub cells-after_byte : goal.cells-after_byte-given {0}
+cells-after_byte = record {
+  loop-found = λ now. record {
+    size : now.place + length now.found-iterator ≡ length now.text.now;
+    value : now.next ++ specs.byte_steps now.reached.now now.byte now.place now.found-iterator
+      ≡ specs.after_byte now.reached.now now.text.now now.byte;
   };
 }
 
-abbrev pub gather :
-  ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
-  ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
-  → (generics : _) → goal.gather-given {0} generics
-gather generics = record {
-  loop-key = λ now. record {
-    size : now.row + length now.key-iterator ≡ length now.keys.now;
-    value : specs.gather generics.K-Ord.cmp now.op now.minimum now.key-iterator now.values.now now.row now.groups
-      ≡ specs.gather generics.K-Ord.cmp now.op now.minimum now.keys.now now.values.now 0 [];
+abbrev pub cells-after_any : goal.cells-after_any-given {0}
+cells-after_any = record {
+  loop-found = λ now. now.next ++ specs.flood now.open now.found-iterator ≡ specs.after_any now.reached.now;
+}
+
+abbrev pub cells-after_char : goal.cells-after_char-given {0}
+cells-after_char = record {
+  loop-byte = λ now. record {
+    size : now.place + length now.byte-iterator ≡ length now.text.now;
+    value : now.next ++ specs.char_steps now.reached.now now.text.now now.place now.inside now.byte-iterator
+      ≡ specs.after_char now.reached.now now.text.now;
   };
 }
 
-abbrev pub by_text : goal.by_text-given {0}
-by_text = record {
-  loop-entry = λ now. IsExact now.entry-iterator ×
-    (now.output ++ specs.by_text now.entry-iterator.left ≡ specs.by_text now.entry-iterator-initial.left);
-}
-
-abbrev pub by_number : goal.by_number-given {0}
-by_number = record {
-  loop-entry = λ now. IsExact now.entry-iterator ×
-    (now.output ++ specs.by_number now.entry-iterator.left ≡ specs.by_number now.entry-iterator-initial.left);
-}
-
-abbrev pub outputs : goal.outputs-given {0}
-outputs = record {
-  loop-_byte = λ now. record {
-    nonempty : 0 < length now.selected;
-    value : specs.outputs now.bytes.now now.at now.value.now now.selected now._byte-iterator
-      ≡ specs.outputs now.bytes.now now.start now.value.now [ now.args.first ] now.bytes.now;
-  };
-}
-
-abbrev pub validate_outputs : goal.validate_outputs-given {0}
-validate_outputs = record {
-  loop-item = λ now. specs.aliases now.key.now now.item-iterator now.names
-    ≡ specs.validate_outputs now.key.now now.outputs.now;
-}
-
-abbrev pub needs_sum : goal.needs_sum-given {0}
-needs_sum = record {
-  loop-item = λ now. specs.needs_sum now.item-iterator ≡ specs.needs_sum now.outputs.now;
-}
-
-abbrev pub summarize :
-  ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
-  ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
-  → (generics : _) → goal.summarize-given {0} generics
-summarize generics = record {
-  loop-key = λ now. record {
-    size : now.row + length now.key-iterator ≡ length now.keys.now;
-    value : specs.summarize generics.K-Ord.cmp now.check_sum now.minimum now.key-iterator now.values.now now.row now.groups
-      ≡ specs.summarize generics.K-Ord.cmp now.check_sum now.minimum now.keys.now now.values.now 0 [];
-  };
-}
-
-abbrev pub project : goal.project-given {0}
-project = record {
-  loop-item = λ now. record {
-    size : length now.values + length now.item-iterator ≡ length now.outputs.now;
-    value : now.values ++ specs.project now.item-iterator now.group ≡ specs.project now.outputs.now now.group;
-  };
-}
-
-abbrev pub text_projection : goal.text_projection-given {0}
-text_projection = record {
-  loop-entry = λ now. IsExact now.entry-iterator ×
-    (now.rows ++ specs.text_projection now.outputs.now now.entry-iterator.left
-      ≡ specs.text_projection now.outputs.now now.entry-iterator-initial.left);
-}
-
-abbrev pub number_projection : goal.number_projection-given {0}
-number_projection = record {
-  loop-entry = λ now. IsExact now.entry-iterator ×
-    (now.rows ++ specs.number_projection now.outputs.now now.entry-iterator.left
-      ≡ specs.number_projection now.outputs.now now.entry-iterator-initial.left);
-}
-
-abbrev pub index_rows :
-  ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
-  ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
-  → (generics : _) → goal.index_rows-given {0} generics
-index_rows generics = record {
-  loop-cell = λ now. record {
-    size : now.row + length now.cell-iterator ≡ length now.keys.now;
-    value : specs.index_rows generics.K-Ord.cmp now.cell-iterator now.row now.index
-      ≡ specs.index_rows generics.K-Ord.cmp now.keys.now 0 [];
-  };
-}
-
-abbrev pub append_matches : goal.append_matches-given {0}
-append_matches = record {
-  loop-other = λ now. record {
-    bound : length now.output + length now.other-iterator ≤ now.max_rows;
-    value : now.output ++ specs.pairs now.row now.other-iterator
-      ≡ now.args.prior ++ specs.pairs now.row now.rows.now;
-  };
-}
-
-abbrev pub join_rows : (generics : _) → goal.join_rows-given {0} generics
-join_rows generics = record {
-  loop-cell = λ now. record {
-    size : now.row + length now.cell-iterator ≡ length now.left.now;
-    bound : length now.output ≤ now.max_rows;
-    value : specs.probe generics.K-Ord.cmp now.kind now.max_rows now.index now.cell-iterator now.row now.output
-      ≡ specs.join_rows generics.K-Ord.cmp now.left.now now.right.now now.kind now.max_rows;
-  };
+abbrev pub cells-like : goal.cells-like-given {0}
+cells-like = record {
+  loop-byte = λ now. specs.pattern_steps now.text.now now.reached now.skip now.byte-iterator
+    ≡ specs.pattern_steps now.text.now (specs.first_reached (length now.text.now)) 0 now.pattern.now;
 }

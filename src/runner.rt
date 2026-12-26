@@ -492,7 +492,7 @@ fn select(sql: &[u8], query: &Query, select: &Select, scope: Scope<'_>, tables: 
 fn append(left: &Column, right: &Column, at: usize) -> Result<Column, Error> {
     let kind = match crate::functions::join_kinds(Some(left.kind), Some(right.kind)) {
         Ok(Some(kind)) => kind,
-        _ => return fault(at, Problem::Kind),
+        _ => return fault(at, Problem::WrongKind),
     };
     let mut cells = Vec::with_capacity(left.cells.len());
     for cell in &left.cells { cells.push(crate::cells::settle(cell.clone(), kind)); }

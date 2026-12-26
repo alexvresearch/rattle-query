@@ -3,25 +3,22 @@ mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
+from Rattle.core.specs.Numbers.FloatText use binary64, float_of
 from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.core.specs.Text.Utf8 use IsUtf8
-from Rattle.query.crate.needs use spelling-returns-goal, amount-returns-goal
-from RattleGenerated.Prelude use Err, Ok, Some, None
-from native.List use get_elem?, get_or, length
+from Rattle.query.crate.needs use cells-nearest-returns-goal, lexer-pick-returns-goal, lexer-spelling-returns-goal
+from Rattle.query.specs use seen
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleIeee.Float use Float
+from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌, append-nil, append_assoc
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌↔◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
--- A successful indexed read agrees with the specification's total lookup.
-pub byte-at : (bytes : List ℕ) (index byte : ℕ) → get_elem? bytes index ≡ Some byte → byte ≡ get_or bytes index 0
-byte-at [] _ _ never = absurd (grind only never)
-byte-at (_ ∷ _) zero _ here = grind only here
-byte-at (_ ∷ rest) (suc i) b here = byte-at rest i b here
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
-pub ruleset default_tactic = (auto, byte-at, append-nil, append_assoc)
-
--- Invalid bytes stand for a missing spelling. They cannot begin an identifier.
+-- Bytes that aren't UTF-8 spell nothing.
 invalid : (bytes : List ℕ) → ¬ (IsUtf8 bytes) → is_utf8 bytes ≡ false
 invalid bytes never = decide (is_utf8 bytes) refl
   where
@@ -29,8 +26,8 @@ invalid bytes never = decide (is_utf8 bytes) refl
     decide true is = absurd (never (test_out bytes is))
     decide false _ = refl
 
-pub spelling-returns : spelling-returns-goal {𝓁}
-spelling-returns known =
+pub lexer-spelling-returns : lexer-spelling-returns-goal {𝓁}
+lexer-spelling-returns known =
   let bytes = known.args.bytes.now in
   elim known.match-from_utf8.branch [
       inl way ↦
@@ -41,21 +38,25 @@ spelling-returns known =
         way.value-is ∙ (grind (auto, way.new.ensures.value)) ∙ sym (ap (λ b. cond b bytes []) (invalid bytes never)))
     ]
 
--- Relate the two branches of slice.get to the total nullable lookup.
-past : {A : Type 0} (cells : List A) (row : ℕ) → length cells ≤ row → get_elem? cells row ≡ None
+past : {A : Type 0} (items : List A) (at : ℕ) → length items ≤ at → get_elem? items at ≡ None
 past [] _ _ = refl
 past (_ ∷ _) zero far = absurd (omega only far)
-past (_ ∷ rest) (suc row) far = past rest row (omega only far)
+past (_ ∷ rest) (suc at) far = past rest at (omega only far)
 
-pub amount-returns : amount-returns-goal {𝓁}
-amount-returns known =
-  let cells = known.args.cells.now in
-  let row = known.args.row in
-  elim known.match-get.branch [
-    inl hit ↦
-      let found : get_elem? cells row ≡ Some hit.in-Some.field-0.now = grind auto in
-      hit.value-is ∙ sym (ap (λ it. elim it [ None ↦ None | Some x ↦ x ]) found)
-  | inr miss ↦
-      let far : length cells ≤ row = grind auto in
-      miss.value-is ∙ sym (ap (λ it. elim it [ None ↦ None | Some x ↦ x ]) (past cells row far))
-  ]
+pub lexer-pick-returns : lexer-pick-returns-goal {𝓁}
+lexer-pick-returns generics known = elim known.if-at-len.branch [
+    inl way ↦ ap seen way.value-is ∙ sym way.element-items.is
+  | inr way ↦ ap seen way.value-is ∙ sym (past known.args.items.now known.args.at (grind auto)) ]
+
+pub cells-nearest-returns : cells-nearest-returns-goal {𝓁}
+cells-nearest-returns known =
+  let text = known.args.text.now in
+  elim known.match-parse.branch [
+      inl way ↦ way.value-is ∙ sym (((subst (λ it. (x : Float) → it ≡ Ok x ↔ float_of binary64 text ≡ Some x) way.in-Ok.is known.parse.ensures.value) way.in-Ok.field-0).0 refl)
+    | inr way ↦
+        let never = subst (λ it. (x : Float) → it ≡ Ok x ↔ float_of binary64 text ≡ Some x) way.in-Err.is known.parse.ensures.value in
+        way.value-is ∙ sym (decide text way.in-Err.field-0 never (float_of binary64 text) refl) ]
+  where
+    decide : {E : Type 0} (text : List ℕ) (error : E) → ((x : Float) → (let got : Result Float E = Err error in got ≡ Ok x) ↔ (float_of binary64 text ≡ Some x)) → (it : Option Float) → float_of binary64 text ≡ it → float_of binary64 text ≡ None
+    decide _ _ _ None is = is
+    decide _ _ never (Some x) is = absurd (let bad = (never x).1 is in grind only bad)
