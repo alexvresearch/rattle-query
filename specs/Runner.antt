@@ -1,0 +1,508 @@
+-- Queries over tables: sources, joins, filters, groups and the final order.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
+from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table, Wanted
+from Rattle.query.types use
+    binder-Output, binder-Pair, binder-Place, binder-Scope, keys-Direction, keys-Rank, rows-Env, runner-Rows,
+    runner-Sorting, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Select,
+    syntax-SetOp, syntax-Source, syntax-Summary
+from Rattle.query.specs.Binder use
+    Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, only, or_text,
+    output, outputs, place_of, regroup, table_size, total_kind, using_condition
+from Rattle.query.specs.Cells use known, settle
+from Rattle.query.specs.Functions use join_kinds
+from Rattle.query.specs.Keys use
+    Index, Key, against, buckets, count_from, filtered, firsts, grouped, key_cmp, order_at, rank, row_keys, sorted
+from Rattle.query.specs.Lexing use Parsed, Text, fault, same_name, then_ok
+from Rattle.query.specs.Rows use Steps, column_at, held, holds, passing, value_of, values_of
+from Rattle.query.specs.Summary use total
+from Rattle.std.specs.Collections.BTree use lookup
+from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
+from RattleIntegers.Integer use leb_ℤ, pos, positive_part
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌, map
+
+abbrev pub Columns : Type 0
+Columns = List Column-Type
+
+abbrev pub Groups : Type 0
+Groups = List (List ℕ)
+
+abbrev pub fits : Cell → Kind → Bool
+fits Cell.Null _ = true
+fits (Cell.Bool _) Kind.Bool = true
+fits (Cell.Int _) Kind.Int = true
+fits (Cell.Float _) Kind.Float = true
+fits (Cell.Text _) Kind.Text = true
+fits _ _ = false
+
+abbrev pub all_fit : List Cell → Kind → Bool
+all_fit [] _ = true
+all_fit (cell ∷ rest) kind = fits cell kind && all_fit rest kind
+
+abbrev pub columns_fit : ℕ → Columns → Bool
+columns_fit _ [] = true
+columns_fit size (column ∷ rest) = eqb (length column.cells) size && all_fit column.cells column.kind && columns_fit size rest
+
+abbrev pub is_sound : Table → Bool
+is_sound table = columns_fit (table_size table) table.columns
+
+abbrev pub find : List Table → Text → ℕ → Parsed Table
+find [] _ at = fault at Problem.UnknownTable
+find (table ∷ rest) name at =
+  cond (same_name table.name name) (cond (is_sound table) (Ok table) (fault at Problem.BadTable)) (find rest name at)
+
+abbrev pub table_at : List Table → ℕ → ℕ → Parsed Table
+table_at done index at = elim (get_elem? done index) [ Some table ↦ Ok table | None ↦ fault at Problem.UnknownTable ]
+
+abbrev pub origin_table : syntax-Source → List Table → List Table → Parsed Table
+origin_table source tables done = elim source.origin [
+    syntax-Origin.Named name ↦ find tables name source.at
+  | syntax-Origin.Query index ↦ table_at done index source.at ]
+
+abbrev pub place_for : List Table → List Table → syntax-Source → Parsed binder-Place
+place_for tables done source = then_ok (origin_table source tables done) (λ table.
+  Ok (record { alias = record { now = source.alias }; table = record { now = table }; using = record { now = source.using } }))
+
+abbrev pub places : List syntax-Source → List Table → List Table → Parsed (List binder-Place)
+places sources tables done = each (place_for tables done) sources
+
+abbrev pub some_rows : ℕ → List (Option ℕ)
+some_rows size = map (λ row. Some row) (count_from 0 size)
+
+abbrev pub numbers : ℕ → List ℕ
+numbers size = count_from 0 size
+
+abbrev pub kept_rows : List (Option ℕ) → List ℕ → List (Option ℕ)
+kept_rows rows wanted = map (held rows) wanted
+
+abbrev pub keep : runner-Rows → List ℕ → runner-Rows
+keep rows wanted = record { picks = map (λ source. kept_rows source wanted) rows.picks; size = length wanted }
+
+-- Joins
+
+abbrev pub is_null_rank : keys-Rank → Bool
+is_null_rank keys-Rank.NullFirst = true
+is_null_rank _ = false
+
+abbrev pub has_null : Key → Bool
+has_null [] = false
+has_null (cell ∷ rest) = is_null_rank cell || has_null rest
+
+-- A row's join key, or None if a part of it is null.
+abbrev pub join_key : Key → Option Key
+join_key cells = cond (has_null cells) None (Some cells)
+
+abbrev pub table_rank : Table → ℕ → Option ℕ → keys-Rank
+table_rank _ _ None = keys-Rank.NullFirst
+table_rank table column (Some row) = elim (get_elem? (column_at table column) row) [
+    Some cell ↦ rank cell (order_at [] 0) | None ↦ keys-Rank.NullFirst ]
+
+abbrev pub right_key : Table → Pairs → ℕ → Option Key
+right_key table pairs row = join_key (map (λ (pair : binder-Pair). table_rank table pair.right (Some row)) pairs)
+
+abbrev pub right_keys : Table → Pairs → List (Option Key)
+right_keys table pairs = map (right_key table pairs) (count_from 0 (table_size table))
+
+abbrev pub Picks : Type 0
+Picks = List (List (Option ℕ))
+
+abbrev pub picked : Picks → ℕ → ℕ → Option ℕ
+picked picks source row = elim (get_elem? picks source) [ Some rows ↦ held rows row | None ↦ None ]
+
+abbrev pub left_rank : List binder-Place → Picks → binder-Pair → ℕ → keys-Rank
+left_rank places picks pair row = elim (get_elem? places pair.source) [
+    Some place ↦ table_rank place.table.now pair.left (picked picks pair.source row) | None ↦ keys-Rank.NullFirst ]
+
+abbrev pub left_key : List binder-Place → Picks → Pairs → ℕ → Option Key
+left_key places picks pairs row = join_key (map (λ pair. left_rank places picks pair row) pairs)
+
+-- A row of the join: a row of its left side, one of its right side, or both.
+abbrev pub Match : Type 0
+Match = Option ℕ × Option ℕ
+
+abbrev pub beside : rows-Env → ℕ → rows-Env
+beside env other = record { places = env.places; picks = env.picks; right = Some other; done = env.done }
+
+-- A left row with each candidate for which the condition holds. An outer row without any stays alone.
+abbrev pub matches_from : Steps → rows-Env → ℕ → Bool → Bool → List ℕ → Parsed (List Match)
+matches_from _ _ row outer any [] = Ok (cond (outer && not any) [ (Some row, None) ] [])
+matches_from on env row outer any (other ∷ rest) =
+  then_ok (holds on (beside env other) row) (λ is.
+  then_ok (matches_from on env row outer (is || any) rest) (λ more. Ok (cond is ((Some row, Some other) ∷ more) more)))
+
+abbrev pub matches : Steps → rows-Env → ℕ → List ℕ → Bool → Parsed (List Match)
+matches on env row candidates outer = matches_from on env row outer false candidates
+
+abbrev pub mark_match : List Bool → Match → List Bool
+mark_match flags pair = elim pair.1 [ Some other ↦ cond (ltb other (length flags)) (set flags other true) flags | None ↦ flags ]
+
+abbrev pub marked : List Bool → List Match → List Bool
+marked flags [] = flags
+marked flags (pair ∷ rest) = marked (mark_match flags pair) rest
+
+abbrev pub unmarked : ℕ → List Bool
+unmarked size = map (λ _. false) (count_from 0 size)
+
+abbrev pub matched : List Match → ℕ → List Bool
+matched found size = marked (unmarked size) found
+
+abbrev pub lonely : ℕ → List Bool → List Match
+lonely _ [] = []
+lonely row (flag ∷ rest) = cond flag (lonely (row + 1) rest) ((None, Some row) ∷ lonely (row + 1) rest)
+
+-- The right rows without a match come after all others.
+abbrev pub unmatched : List Match → ℕ → List Match
+unmatched found size = found ++ lonely 0 (matched found size)
+
+abbrev pub left_row : List (Option ℕ) → Match → Option ℕ
+left_row source pair = elim pair.0 [ Some row ↦ held source row | None ↦ None ]
+
+abbrev pub left_rows : List (Option ℕ) → List Match → List (Option ℕ)
+left_rows source found = map (left_row source) found
+
+abbrev pub right_rows : List Match → List (Option ℕ)
+right_rows found = map (λ (pair : Match). pair.1) found
+
+abbrev pub rows_of_matches : runner-Rows → List Match → runner-Rows
+rows_of_matches rows found =
+  record { picks = map (λ source. left_rows source found) rows.picks ++ [ right_rows found ]; size = length found }
+
+abbrev pub keeps_left : syntax-JoinKind → Bool
+keeps_left syntax-JoinKind.Left = true
+keeps_left syntax-JoinKind.Full = true
+keeps_left _ = false
+
+abbrev pub keeps_right : syntax-JoinKind → Bool
+keeps_right syntax-JoinKind.Right = true
+keeps_right syntax-JoinKind.Full = true
+keeps_right _ = false
+
+abbrev pub bucket : Index Key → Option Key → List ℕ
+bucket _ None = []
+bucket index (Some key) = elim (lookup (against key_cmp key) index) [ Some rows ↦ rows | None ↦ [] ]
+
+-- The right rows that a left row may match: those with the same key, or all of them without a key.
+abbrev pub candidates : Pairs → List ℕ → Index Key → Option Key → List ℕ
+candidates pairs all index key = cond (is_empty pairs) all (bucket index key)
+
+abbrev pub matches_of_rows : Steps → rows-Env → Pairs → syntax-Source → List ℕ → Index Key → ℕ → List ℕ → Parsed (List Match)
+matches_of_rows _ _ _ _ _ _ _ [] = Ok []
+matches_of_rows on env pairs source all index left (row ∷ rest) =
+  let others = candidates pairs all index (left_key env.places.now env.picks.now pairs row) in
+  cond (ltb left (length others)) (fault source.at Problem.TooManyRows)
+    (then_ok (matches on env row others (keeps_left source.join)) (λ first.
+     then_ok (matches_of_rows on env pairs source all index (left - length others) rest) (λ more. Ok (first ++ more))))
+
+abbrev pub index_keys : Table → Pairs → List (Option Key)
+index_keys table pairs = cond (is_empty pairs) [] (right_keys table pairs)
+
+abbrev pub index_of : Table → Pairs → Index Key
+index_of table pairs = buckets key_cmp (index_keys table pairs)
+
+abbrev pub all_matches : Steps → rows-Env → ℕ → Pairs → syntax-Source → ℕ → Parsed (List Match)
+all_matches on env size pairs source limit = elim (get_elem? env.places.now (length env.picks.now)) [
+    None ↦ fault source.at Problem.UnknownTable
+  | Some place ↦
+      let table = place.table.now in
+      then_ok (matches_of_rows on env pairs source (numbers (table_size table)) (index_of table pairs) limit (count_from 0 size)) (λ found.
+        Ok (cond (keeps_right source.join) (unmatched found (table_size table)) found)) ]
+
+abbrev pub env_of : List binder-Place → List Table → runner-Rows → rows-Env
+env_of places done rows =
+  record { places = record { now = places }; picks = record { now = rows.picks }; right = None; done = record { now = done } }
+
+abbrev pub join : runner-Rows → List binder-Place → List Table → Steps → syntax-Source → ℕ → Parsed runner-Rows
+join rows places done on source limit =
+  then_ok (all_matches on (env_of places done rows) rows.size (equal_columns on places (length rows.picks)) source limit) (λ found.
+    Ok (rows_of_matches rows found))
+
+abbrev pub scope_of : List binder-Place → binder-Scope → binder-Scope
+scope_of places scope = record { places = record { now = places }; done = scope.done; values = scope.values }
+
+abbrev pub join_condition : syntax-Source → List binder-Place → ℕ → binder-Scope → Parsed Steps
+join_condition source places index scope =
+  cond (is_empty source.using) (condition source.on (scope_of places scope))
+    (elim (get_elem? places index) [
+        None ↦ fault source.at Problem.UnknownTable
+      | Some place ↦ then_ok (using_condition source.using (take index places) place source.at) (λ steps.
+          then_ok (is_condition steps (scope_of places scope)) (λ _. Ok steps)) ])
+
+abbrev pub join_from : List binder-Place → binder-Scope → ℕ → runner-Rows → ℕ → List syntax-Source → Parsed runner-Rows
+join_from _ _ _ rows _ [] = Ok rows
+join_from places scope limit rows index (source ∷ rest) =
+  let seen = take (index + 1) places in
+  then_ok (join_condition source seen index scope) (λ on.
+  then_ok (join rows seen scope.done.now on source limit) (λ next.
+    join_from places scope limit next (index + 1) rest))
+
+abbrev pub join_all : List syntax-Source → List binder-Place → binder-Scope → ℕ → Parsed runner-Rows
+join_all sources places scope limit = join_from places scope limit (record { picks = []; size = 1 }) 0 sources
+
+-- Groups
+
+abbrev pub unnamed : Kind → List Cell → Column-Type
+unnamed kind cells = record { name = []; kind = kind; cells = cells }
+
+abbrev pub column_for : binder-Scope → runner-Rows → Steps → Parsed Column-Type
+column_for scope rows steps = then_ok (infer steps scope) (λ kind.
+  then_ok (values_of steps (env_of scope.places.now scope.done.now rows) rows.size (or_text kind)) (λ cells.
+    Ok (unnamed (or_text kind) cells)))
+
+abbrev pub columns_for : List Steps → binder-Scope → runner-Rows → Parsed Columns
+columns_for list scope rows = each (column_for scope rows) list
+
+abbrev pub cells_of : Columns → List (List Cell)
+cells_of columns = map (λ (column : Column-Type). column.cells) columns
+
+-- Without keys, all rows are one group, even if there are none.
+abbrev pub groups_of : Columns → ℕ → Groups
+groups_of columns size = cond (is_empty columns) [ numbers size ] (grouped key_cmp (row_keys (cells_of columns) [] size))
+
+abbrev pub first_row : List ℕ → ℕ
+first_row group = elim (get_elem? group 0) [ Some row ↦ row | None ↦ 0 ]
+
+abbrev pub cell_or_null : List Cell → ℕ → Cell
+cell_or_null cells row = elim (get_elem? cells row) [ Some cell ↦ cell | None ↦ Cell.Null ]
+
+abbrev pub bound_summary : syntax-Summary → binder-Scope → Parsed syntax-Summary
+bound_summary summary scope =
+  then_ok (bind summary.input scope) (λ input. then_ok (condition summary.filter scope) (λ filter.
+    Ok (record { total = summary.total; distinct = summary.distinct; input = input; filter = filter; at = summary.at })))
+
+abbrev pub totals : syntax-Summary → rows-Env → Groups → Kind → Parsed (List Cell)
+totals summary env groups kind = each (λ group. then_ok (total summary env group) (λ cell. Ok (settle cell kind))) groups
+
+abbrev pub totals_column : syntax-Summary → rows-Env → Groups → Kind → Parsed Column-Type
+totals_column summary env groups kind = then_ok (totals summary env groups kind) (λ cells. Ok (unnamed kind cells))
+
+abbrev pub input_kind : Steps → binder-Scope → Parsed (Option Kind)
+input_kind steps scope = cond (is_empty steps) (Ok None) (infer steps scope)
+
+abbrev pub summary_column : syntax-Summary → binder-Scope → runner-Rows → Groups → Parsed Column-Type
+summary_column given scope rows groups =
+  then_ok (bound_summary given scope) (λ summary.
+  then_ok (input_kind summary.input scope) (λ input.
+  then_ok (total_kind summary input) (λ kind.
+    totals_column summary (env_of scope.places.now scope.done.now rows) groups kind)))
+
+abbrev pub key_cells : List Cell → Groups → List Cell
+key_cells cells groups = map (λ group. cell_or_null cells (first_row group)) groups
+
+abbrev pub key_columns : Columns → Groups → Columns
+key_columns parts groups = map (λ (part : Column-Type). unnamed part.kind (key_cells part.cells groups)) parts
+
+abbrev pub summary_columns : List syntax-Summary → binder-Scope → runner-Rows → Groups → Parsed Columns
+summary_columns summaries scope rows groups = each (λ summary. summary_column summary scope rows groups) summaries
+
+abbrev pub table_of : Columns → Table
+table_of columns = record { name = []; columns = columns }
+
+-- One row for each group: its keys, then its aggregates.
+abbrev pub group_table : List Steps → List syntax-Summary → binder-Scope → runner-Rows → Parsed (Table × ℕ)
+group_table keys summaries scope rows =
+  then_ok (columns_for keys scope rows) (λ parts.
+  let groups = groups_of parts rows.size in
+  then_ok (summary_columns summaries scope rows groups) (λ more.
+    Ok (table_of (key_columns parts groups ++ more), length groups)))
+
+abbrev pub regroup_outputs : List binder-Output → List Steps → Parsed (List binder-Output)
+regroup_outputs found keys = each (λ (it : binder-Output). then_ok (regroup it.steps keys) (λ steps. Ok (output steps it.name))) found
+
+abbrev pub regroup_all : List Steps → List Steps → Parsed (List Steps)
+regroup_all list keys = each (λ steps. regroup steps keys) list
+
+abbrev pub directions : List syntax-Order → List keys-Direction
+directions orders = map (λ (order : syntax-Order). record { descending = order.descending; nulls_first = order.nulls_first }) orders
+
+abbrev pub sorting : List syntax-Order → List binder-Output → binder-Scope → Parsed runner-Sorting
+sorting orders found scope =
+  then_ok (each (λ (order : syntax-Order). bind_order order.steps found scope) orders) (λ steps.
+    Ok (record { steps = steps; directions = directions orders }))
+
+-- Results
+
+abbrev pub limit_of : Cell → ℕ → Parsed (Option ℕ)
+limit_of Cell.Null _ = Ok None
+limit_of (Cell.Int it) at = cond (leb_ℤ (pos 0) it) (Ok (Some (positive_part it))) (fault at Problem.Limit)
+limit_of _ at = fault at Problem.Limit
+
+-- A LIMIT or OFFSET, or None without one.
+abbrev pub row_limit : Steps → binder-Scope → Parsed (Option ℕ)
+row_limit steps given =
+  let scope = scope_of [] given in
+  cond (is_empty steps) (Ok None)
+    (then_ok (bind steps scope) (λ bound.
+     then_ok (infer bound scope) (λ _.
+     then_ok (known (value_of bound (env_of [] given.done.now (record { picks = []; size = 0 })) 0)) (λ cell.
+       limit_of cell (place_of steps)))))
+
+abbrev pub or_zero : Option ℕ → ℕ
+or_zero (Some it) = it
+or_zero None = 0
+
+-- The rows from number `skipped` on, at most `limit` of them.
+abbrev pub page : List ℕ → ℕ → Option ℕ → List ℕ
+page rows skipped None = drop skipped rows
+page rows skipped (Some limit) = take limit (drop skipped rows)
+
+abbrev pub chosen_cells : List Cell → List ℕ → List Cell
+chosen_cells cells rows = map (cell_or_null cells) rows
+
+abbrev pub chosen : Columns → List ℕ → Columns
+chosen columns rows = map (λ (column : Column-Type). record { name = column.name; kind = column.kind; cells = chosen_cells column.cells rows }) columns
+
+abbrev pub name_at : List binder-Output → ℕ → Text
+name_at found index = elim (get_elem? found index) [ Some it ↦ it.name | None ↦ [] ]
+
+abbrev pub named_from : List binder-Output → ℕ → Columns → Columns
+named_from _ _ [] = []
+named_from found index (column ∷ rest) =
+  record { name = name_at found index; kind = column.kind; cells = column.cells } ∷ named_from found (index + 1) rest
+
+abbrev pub named : Columns → List binder-Output → Columns
+named columns found = named_from found 0 columns
+
+abbrev pub steps_of : List binder-Output → List Steps
+steps_of found = map (λ (it : binder-Output). it.steps) found
+
+abbrev pub rows_at : List ℕ → List ℕ → List ℕ
+rows_at _ [] = []
+rows_at rows (place ∷ rest) = elim (get_elem? rows place) [ Some row ↦ row ∷ rows_at rows rest | None ↦ rows_at rows rest ]
+
+-- The order of the answer's rows, after DISTINCT and ORDER BY.
+abbrev pub arranged : Columns → Columns → List keys-Direction → ℕ → Bool → List ℕ
+arranged columns keys directions size distinct =
+  let rows = cond distinct (firsts key_cmp (row_keys (cells_of columns) [] size)) (numbers size) in
+  cond (is_empty keys) rows
+    (rows_at rows (sorted key_cmp (row_keys (cells_of (chosen keys rows)) directions (length rows))))
+
+-- Evaluate the outputs, then apply DISTINCT, ORDER BY, OFFSET and LIMIT.
+abbrev pub finish : List binder-Output → runner-Sorting → Bool → syntax-Query → binder-Scope → runner-Rows → Parsed Table
+finish found order distinct query scope rows =
+  then_ok (columns_for (steps_of found) scope rows) (λ values.
+  then_ok (columns_for order.steps scope rows) (λ keys.
+  then_ok (row_limit query.limit scope) (λ limit.
+  then_ok (row_limit query.offset scope) (λ skipped.
+    let columns = named values found in
+    Ok (table_of (chosen columns (page (arranged columns keys order.directions rows.size distinct) (or_zero skipped) limit)))))))
+
+abbrev pub is_grouped : Steps → List syntax-Summary → List Steps → Bool
+is_grouped having summaries groups = not (is_empty having) || not (is_empty summaries) || not (is_empty groups)
+
+abbrev pub one_place : Table → List binder-Place
+one_place table = [ record { alias = record { now = [] }; table = record { now = table }; using = record { now = [] } } ]
+
+abbrev pub one_source : ℕ → runner-Rows
+one_source size = record { picks = [ some_rows size ]; size = size }
+
+-- The rows that pass WHERE, or HAVING.
+abbrev pub kept_by : Steps → binder-Scope → runner-Rows → Parsed runner-Rows
+kept_by filter scope rows =
+  then_ok (passing filter (env_of scope.places.now scope.done.now rows) rows.size) (λ kept. Ok (keep rows kept))
+
+abbrev pub select_groups : syntax-Query → syntax-Select → List binder-Output → runner-Sorting → binder-Scope → runner-Rows → Parsed Table
+select_groups query select named order scope rows =
+  then_ok (bind_groups select.groups named scope) (λ keys.
+  then_ok (bind select.having scope) (λ bound.
+  then_ok (regroup bound keys) (λ having.
+  then_ok (regroup_outputs named keys) (λ found.
+  then_ok (regroup_all order.steps keys) (λ steps.
+  then_ok (group_table keys query.summaries scope rows) (λ groups.
+    let after = scope_of (one_place groups.0) scope in
+    then_ok (is_condition having after) (λ _.
+    then_ok (kept_by having after (one_source groups.1)) (λ kept.
+      finish found (record { steps = steps; directions = order.directions }) select.distinct query after kept))))))))
+
+abbrev pub answer_rows : syntax-Query → syntax-Select → List binder-Output → runner-Sorting → binder-Scope → runner-Rows → Parsed Table
+answer_rows query select named order scope rows =
+  cond (is_grouped select.having query.summaries select.groups)
+    (select_groups query select named order scope rows)
+    (finish named order select.distinct query scope rows)
+
+abbrev pub select_from : Text → syntax-Query → syntax-Select → binder-Scope → ℕ → Parsed Table
+select_from sql query select scope limit =
+  then_ok (condition select.filter scope) (λ filter.
+  then_ok (outputs sql select.items scope) (λ named.
+  then_ok (join_all select.sources scope.places.now scope limit) (λ joined.
+  then_ok (kept_by filter scope joined) (λ rows.
+  then_ok (sorting query.orders named scope) (λ order. answer_rows query select named order scope rows)))))
+
+abbrev pub select_rows : Text → syntax-Query → syntax-Select → binder-Scope → List Table → ℕ → Parsed Table
+select_rows sql query select given tables limit =
+  then_ok (places select.sources tables given.done.now) (λ found. select_from sql query select (scope_of found given) limit)
+
+-- Set operations
+
+abbrev pub settled_cells : List Cell → Kind → List Cell
+settled_cells cells kind = map (λ cell. settle cell kind) cells
+
+abbrev pub appended : Column-Type → Column-Type → ℕ → Parsed Column-Type
+appended left right at = elim (join_kinds (Some left.kind) (Some right.kind)) [
+    Err _ ↦ fault at Problem.WrongKind
+  | Ok wide ↦ elim wide [
+      None ↦ fault at Problem.WrongKind
+    | Some kind ↦ Ok (record { name = left.name; kind = kind; cells = settled_cells left.cells kind ++ settled_cells right.cells kind }) ] ]
+
+abbrev pub stacked_from : Columns → ℕ → ℕ → Columns → Parsed Columns
+stacked_from _ _ _ [] = Ok []
+stacked_from right at index (column ∷ rest) = elim (get_elem? right index) [
+    None ↦ fault at Problem.ColumnCount
+  | Some other ↦ then_ok (appended column other at) (λ first.
+      then_ok (stacked_from right at (index + 1) rest) (λ more. Ok (first ∷ more))) ]
+
+-- Both tables' rows, the left ones first.
+abbrev pub stacked : Table → Table → ℕ → Parsed Columns
+stacked left right at = cond (eqb (length left.columns) (length right.columns))
+  (stacked_from right.columns at 0 left.columns) (fault at Problem.ColumnCount)
+
+abbrev pub combined_rows : syntax-SetOp → List Key → ℕ → List ℕ
+combined_rows syntax-SetOp.Intersect keys size = filtered key_cmp (take size keys) (drop size keys) true
+combined_rows syntax-SetOp.Except keys size = filtered key_cmp (take size keys) (drop size keys) false
+combined_rows _ keys _ = firsts key_cmp keys
+
+abbrev pub combine : syntax-SetOp → Table → Table → ℕ → Parsed Table
+combine op left right at = then_ok (stacked left right at) (λ columns.
+  let keys = row_keys (cells_of columns) [] (table_size (table_of columns)) in
+  Ok (elim op [
+      syntax-SetOp.UnionAll ↦ table_of columns
+    | other ↦ table_of (chosen columns (combined_rows other keys (table_size left))) ]))
+
+abbrev pub whole_outputs_from : ℕ → ℕ → Columns → List binder-Output
+whole_outputs_from _ _ [] = []
+whole_outputs_from at index (column ∷ rest) = output (only (syntax-Op.Column 0 index) at) column.name ∷ whole_outputs_from at (index + 1) rest
+
+abbrev pub whole_outputs : Columns → ℕ → List binder-Output
+whole_outputs columns at = whole_outputs_from at 0 columns
+
+-- ORDER BY and LIMIT on a finished table.
+abbrev pub whole_table : Table → syntax-Query → binder-Scope → Parsed Table
+whole_table table query given =
+  let scope = scope_of (one_place table) given in
+  let found = whole_outputs table.columns query.at in
+  cond (is_empty query.summaries)
+    (then_ok (sorting query.orders found scope) (λ order. finish found order false query scope (one_source (table_size table))))
+    (fault query.at Problem.MisplacedAggregate)
+
+abbrev pub query_answer : Text → syntax-Query → binder-Scope → List Table → ℕ → Parsed Table
+query_answer sql query scope tables limit = elim query.body [
+    syntax-Body.Select it ↦ select_rows sql query it scope tables limit
+  | syntax-Body.Whole index ↦ then_ok (table_at scope.done.now index query.at) (λ table. whole_table table query scope)
+  | syntax-Body.Combine op left right ↦
+      then_ok (table_at scope.done.now left query.at) (λ first.
+      then_ok (table_at scope.done.now right query.at) (λ second.
+      then_ok (combine op first second query.at) (λ table. whole_table table query scope))) ]
+
+-- Every query's answer, in order.
+abbrev pub answers_from : Text → List Table → List Cell → ℕ → List Table → List syntax-Query → Parsed (List Table)
+answers_from _ _ _ _ done [] = Ok done
+answers_from sql tables values limit done (query ∷ rest) =
+  then_ok (query_answer sql query (record { places = record { now = [] }; done = record { now = done }; values = record { now = values } }) tables limit) (λ table.
+    answers_from sql tables values limit (done ++ [ table ]) rest)
+
+-- The last query's answer is the result.
+abbrev pub run : Text → List syntax-Query → List Table → List Cell → ℕ → Parsed Table
+run sql queries tables values limit = then_ok (answers_from sql tables values limit [] queries) (λ done.
+  elim (get_elem? done (length done - 1)) [ Some table ↦ Ok table | None ↦ fault 0 (Problem.Expected Wanted.Select) ])

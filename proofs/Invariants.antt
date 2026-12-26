@@ -4,6 +4,7 @@ use Rattle.query.crate.given {𝓁} as goal
 use Rattle.query.specs as specs
 from Rattle.core.specs.Traits.Iterator.Counted use IsExact
 from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
+from Rattle.query.types use binder-Pair, syntax-Order
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌, ◌-◌
 from native.List use length
 from std.Bool use false, ◌||◌
@@ -439,4 +440,239 @@ binder-using_condition = record {
 abbrev pub binder-copied : goal.binder-copied-given {0}
 binder-copied = record {
   loop-step = λ now. now.output ++ now.step-iterator ≡ now.steps.now;
+}
+
+abbrev pub runner-all_fit : goal.runner-all_fit-given {0}
+runner-all_fit = record {
+  loop-cell = λ now. specs.all_fit now.cell-iterator now.kind ≡ specs.all_fit now.cells.now now.kind;
+}
+
+abbrev pub runner-is_sound : goal.runner-is_sound-given {0}
+runner-is_sound = record {
+  loop-column = λ now. specs.columns_fit now.size now.column-iterator ≡ specs.is_sound now.table.now;
+}
+
+abbrev pub runner-find : goal.runner-find-given {0}
+runner-find = record {
+  loop-table = λ now. specs.find now.table-iterator now.name.now now.at ≡ specs.find now.tables.now now.name.now now.at;
+}
+
+abbrev pub runner-places : goal.runner-places-given {0}
+runner-places = record {
+  loop-source = λ now. specs.then_ok (specs.places now.source-iterator now.tables.now now.done.now) (λ rest. Ok (now.found ++ rest))
+    ≡ specs.places now.sources.now now.tables.now now.done.now;
+}
+
+abbrev pub runner-some_rows : goal.runner-some_rows-given {0}
+runner-some_rows = record {
+  loop-row = λ now. now.rows ++ map (λ row. Some row) (specs.count_from now.row (now.args.size - now.row)) ≡ specs.some_rows now.args.size;
+}
+
+abbrev pub runner-numbers : goal.runner-numbers-given {0}
+runner-numbers = record {
+  loop-row = λ now. now.rows ++ (specs.count_from now.row (now.args.size - now.row)) ≡ specs.numbers now.args.size;
+}
+
+abbrev pub runner-kept_rows : goal.runner-kept_rows-given {0}
+runner-kept_rows = record {
+  loop-row = λ now. now.kept ++ specs.kept_rows now.rows.now now.row-iterator ≡ specs.kept_rows now.rows.now now.wanted.now;
+}
+
+abbrev pub runner-keep : goal.runner-keep-given {0}
+runner-keep = record {
+  loop-source = λ now. now.picks ++ map (λ source. specs.kept_rows source now.wanted.now) now.source-iterator
+    ≡ map (λ source. specs.kept_rows source now.wanted.now) now.args.rows.picks;
+}
+
+abbrev pub runner-has_null : goal.runner-has_null-given {0}
+runner-has_null = record {
+  loop-cell = λ now. specs.has_null now.cell-iterator ≡ specs.has_null now.cells.now;
+}
+
+abbrev pub runner-right_key : goal.runner-right_key-given {0}
+runner-right_key = record {
+  loop-pair = λ now. now.cells ++ map (λ (pair : binder-Pair). specs.table_rank now.table.now pair.right (Some now.row)) now.pair-iterator
+    ≡ map (λ (pair : binder-Pair). specs.table_rank now.table.now pair.right (Some now.row)) now.pairs.now;
+}
+
+abbrev pub runner-right_keys : goal.runner-right_keys-given {0}
+runner-right_keys = record {
+  loop-row = λ now. now.keys ++ map (specs.right_key now.table.now now.pairs.now) (specs.count_from now.row (specs.table_size now.table.now - now.row))
+    ≡ specs.right_keys now.table.now now.pairs.now;
+}
+
+abbrev pub runner-left_key : goal.runner-left_key-given {0}
+runner-left_key = record {
+  loop-pair = λ now. now.cells ++ map (λ pair. specs.left_rank now.places.now now.picks.now pair now.row) now.pair-iterator
+    ≡ map (λ pair. specs.left_rank now.places.now now.picks.now pair now.row) now.pairs.now;
+}
+
+abbrev pub runner-matches : goal.runner-matches-given {0}
+runner-matches = record {
+  loop-other = λ now. specs.then_ok (specs.matches_from now.on.now now.env now.row now.outer now.any now.other-iterator) (λ rest. Ok (now.found ++ rest))
+    ≡ specs.then_ok (specs.matches now.on.now now.env now.row now.candidates.now now.outer) (λ rest. Ok (now.args.found ++ rest));
+}
+
+abbrev pub runner-matched : goal.runner-matched-given {0}
+runner-matched = record {
+  loop-_row = λ now. now.flags ++ map (λ _. false) (specs.count_from now._row (now.args.size - now._row)) ≡ specs.unmarked now.args.size;
+  loop-pair = λ now. specs.marked now.flags now.pair-iterator ≡ specs.matched now.found.now now.args.size;
+}
+
+abbrev pub runner-unmatched : goal.runner-unmatched-given {0}
+runner-unmatched = record {
+  loop-flag = λ now. record {
+    size : now.row + length now.flag-iterator ≡ length now.flags;
+    value : now.found ++ specs.lonely now.row now.flag-iterator ≡ specs.unmatched now.args.found now.size;
+  };
+}
+
+abbrev pub runner-left_rows : goal.runner-left_rows-given {0}
+runner-left_rows = record {
+  loop-pair = λ now. now.kept ++ specs.left_rows now.source.now now.pair-iterator ≡ specs.left_rows now.source.now now.found.now;
+}
+
+abbrev pub runner-right_rows : goal.runner-right_rows-given {0}
+runner-right_rows = record {
+  loop-pair = λ now. now.kept ++ specs.right_rows now.pair-iterator ≡ specs.right_rows now.found.now;
+}
+
+abbrev pub runner-joined : goal.runner-joined-given {0}
+runner-joined = record {
+  loop-source = λ now. now.picks ++ map (λ source. specs.left_rows source now.found.now) now.source-iterator
+    ≡ map (λ source. specs.left_rows source now.found.now) now.args.rows.picks;
+}
+
+abbrev pub runner-matches_of_rows : goal.runner-matches_of_rows-given {0}
+runner-matches_of_rows = record {
+  loop-row = λ now. specs.then_ok (specs.matches_of_rows now.on.now now.env now.pairs.now now.source.now now.all.now now.index.now now.left (specs.count_from now.row (now.args.size - now.row)))
+      (λ rest. Ok (now.found ++ rest))
+    ≡ specs.matches_of_rows now.on.now now.env now.pairs.now now.source.now now.all.now now.index.now now.max_pairs (specs.count_from 0 now.args.size);
+}
+
+abbrev pub runner-join_all : goal.runner-join_all-given {0}
+runner-join_all = record {
+  loop-source = λ now. record {
+    size : now.index + length now.source-iterator ≡ length now.sources.now;
+    value : specs.join_from now.places.now now.scope now.max_pairs now.rows now.index now.source-iterator
+      ≡ specs.join_all now.sources.now now.places.now now.scope now.max_pairs;
+  };
+}
+
+abbrev pub runner-columns_for : goal.runner-columns_for-given {0}
+runner-columns_for = record {
+  loop-steps = λ now. specs.then_ok (specs.columns_for now.steps-iterator now.scope now.rows.now) (λ rest. Ok (now.columns ++ rest))
+    ≡ specs.columns_for now.list.now now.scope now.rows.now;
+}
+
+abbrev pub runner-copied_cells : goal.runner-copied_cells-given {0}
+runner-copied_cells = record {
+  loop-cell = λ now. now.output ++ now.cell-iterator ≡ now.cells.now;
+}
+
+abbrev pub runner-cells_of : goal.runner-cells_of-given {0}
+runner-cells_of = record {
+  loop-column = λ now. now.cells ++ specs.cells_of now.column-iterator ≡ specs.cells_of now.columns.now;
+}
+
+abbrev pub runner-totals : goal.runner-totals-given {0}
+runner-totals = record {
+  loop-group = λ now. specs.then_ok (specs.totals now.summary.now now.env now.group-iterator now.kind) (λ rest. Ok (now.cells ++ rest))
+    ≡ specs.totals now.summary.now now.env now.groups.now now.kind;
+}
+
+abbrev pub runner-key_cells : goal.runner-key_cells-given {0}
+runner-key_cells = record {
+  loop-group = λ now. now.output ++ specs.key_cells now.cells.now now.group-iterator ≡ specs.key_cells now.cells.now now.groups.now;
+}
+
+abbrev pub runner-group_table : goal.runner-group_table-given {0}
+runner-group_table = record {
+  loop-part = λ now. now.columns ++ specs.key_columns now.part-iterator now.groups ≡ specs.key_columns now.parts now.groups;
+  loop-summary = λ now. specs.then_ok (specs.summary_columns now.summary-iterator now.scope now.rows.now now.groups) (λ rest. Ok (now.columns ++ rest))
+    ≡ specs.then_ok (specs.summary_columns now.summaries.now now.scope now.rows.now now.groups) (λ rest. Ok (specs.key_columns now.parts now.groups ++ rest));
+}
+
+abbrev pub runner-regroup_outputs : goal.runner-regroup_outputs-given {0}
+runner-regroup_outputs = record {
+  loop-it = λ now. specs.then_ok (specs.regroup_outputs now.it-iterator now.keys.now) (λ rest. Ok (now.output ++ rest))
+    ≡ specs.regroup_outputs now.found.now now.keys.now;
+}
+
+abbrev pub runner-regroup_all : goal.runner-regroup_all-given {0}
+runner-regroup_all = record {
+  loop-steps = λ now. specs.then_ok (specs.regroup_all now.steps-iterator now.keys.now) (λ rest. Ok (now.output ++ rest))
+    ≡ specs.regroup_all now.list.now now.keys.now;
+}
+
+abbrev pub runner-sorting : goal.runner-sorting-given {0}
+runner-sorting = record {
+  loop-order = λ now. specs.then_ok (specs.each (λ (order : syntax-Order). specs.bind_order order.steps now.found.now now.scope) now.order-iterator) (λ rest. Ok (now.steps ++ rest))
+    ≡ specs.each (λ (order : syntax-Order). specs.bind_order order.steps now.found.now now.scope) now.orders.now;
+}
+
+abbrev pub runner-directions : goal.runner-directions-given {0}
+runner-directions = record {
+  loop-order = λ now. now.output ++ specs.directions now.order-iterator ≡ specs.directions now.orders.now;
+}
+
+abbrev pub runner-copied_rows : goal.runner-copied_rows-given {0}
+runner-copied_rows = record {
+  loop-row = λ now. now.output ++ now.row-iterator ≡ now.rows.now;
+}
+
+abbrev pub runner-chosen_cells : goal.runner-chosen_cells-given {0}
+runner-chosen_cells = record {
+  loop-row = λ now. now.output ++ specs.chosen_cells now.cells.now now.row-iterator ≡ specs.chosen_cells now.cells.now now.rows.now;
+}
+
+abbrev pub runner-chosen : goal.runner-chosen-given {0}
+runner-chosen = record {
+  loop-column = λ now. now.output ++ specs.chosen now.column-iterator now.rows.now ≡ specs.chosen now.columns.now now.rows.now;
+}
+
+abbrev pub runner-named : goal.runner-named-given {0}
+runner-named = record {
+  loop-column = λ now. record {
+    size : now.index + length now.column-iterator ≡ length now.args.columns;
+    value : now.output ++ specs.named_from now.found.now now.index now.column-iterator ≡ specs.named now.args.columns now.found.now;
+  };
+}
+
+abbrev pub runner-steps_of : goal.runner-steps_of-given {0}
+runner-steps_of = record {
+  loop-output = λ now. now.list ++ specs.steps_of now.output-iterator ≡ specs.steps_of now.found.now;
+}
+
+abbrev pub runner-rows_at : goal.runner-rows_at-given {0}
+runner-rows_at = record {
+  loop-place = λ now. now.output ++ specs.rows_at now.rows.now now.place-iterator ≡ specs.rows_at now.rows.now now.order.now;
+}
+
+abbrev pub runner-settled_cells : goal.runner-settled_cells-given {0}
+runner-settled_cells = record {
+  loop-cell = λ now. now.output ++ specs.settled_cells now.cell-iterator now.kind ≡ specs.settled_cells now.cells.now now.kind;
+}
+
+abbrev pub runner-stacked : goal.runner-stacked-given {0}
+runner-stacked = record {
+  loop-column = λ now. record {
+    size : now.index + length now.column-iterator ≡ length now.left.now.columns;
+    value : specs.then_ok (specs.stacked_from now.right.now.columns now.at now.index now.column-iterator) (λ rest. Ok (now.columns ++ rest))
+      ≡ specs.stacked_from now.right.now.columns now.at 0 now.left.now.columns;
+  };
+}
+
+abbrev pub runner-whole_outputs : goal.runner-whole_outputs-given {0}
+runner-whole_outputs = record {
+  loop-column = λ now. record {
+    size : now.index + length now.column-iterator ≡ length now.columns.now;
+    value : now.found ++ specs.whole_outputs_from now.at now.index now.column-iterator ≡ specs.whole_outputs now.columns.now now.at;
+  };
+}
+
+abbrev pub runner-run : goal.runner-run-given {0}
+runner-run = record {
+  loop-query = λ now. specs.answers_from now.sql.now now.tables.now now.values.now now.max_pairs now.done now.query-iterator
+    ≡ specs.answers_from now.sql.now now.tables.now now.values.now now.max_pairs [] now.queries.now;
 }
