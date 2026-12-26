@@ -1,0 +1,140 @@
+//! A parsed query. Expressions are postfix steps, so they run on a stack without recursion.
+
+use crate::{Cell, Kind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Unary { Not, Negate }
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Binary {
+    Or, And, Equal, NotEqual, Same, Like, ILike, Less, LessEqual, Greater, GreaterEqual,
+    Add, Subtract, Multiply, Divide, Remainder, Concat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Function {
+    Abs, Ceil, Coalesce, Concat, Floor, Greatest, Least, Length, Lower, LTrim,
+    NullIf, Replace, Round, RTrim, Sqrt, Substr, Trim, Upper,
+}
+
+#[derive(Clone, Debug, PartialEq, Drop)]
+pub(crate) enum Op {
+    /// A column as written, with its table's name if that was given.
+    Name(Option<String>, String),
+    /// A column by the number of its source and its place there.
+    Column(usize, usize),
+    Literal(Cell),
+    Parameter(usize),
+    Unary(Unary),
+    Binary(Binary),
+    /// value, low, high
+    Between,
+    /// value, then this many choices
+    In(usize),
+    /// condition and answer this many times, then the answer for the rest
+    Case(usize),
+    /// value, then as in Case
+    Match(usize),
+    Cast(Kind),
+    Call(Function, usize),
+    /// One of the query's aggregates.
+    Summary(usize),
+    /// An earlier query's only value.
+    Scalar(usize),
+    /// Whether an earlier query has rows.
+    Exists(usize),
+    /// Whether the value is among an earlier query's.
+    Within(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Drop)]
+pub(crate) struct Step {
+    pub op: Op,
+    pub at: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Total { Rows, Count, Sum, Avg, Min, Max }
+
+#[derive(Clone, Debug, Drop)]
+pub(crate) struct Summary {
+    pub total: Total,
+    pub distinct: bool,
+    pub input: Vec<Step>,
+    /// Empty if every row counts.
+    pub filter: Vec<Step>,
+    pub at: usize,
+}
+
+#[derive(Clone, Debug, Drop)]
+pub(crate) enum Item {
+    All(usize),
+    AllOf(String, usize),
+    Value(Vec<Step>, Label),
+}
+
+/// An output column's name, or the part of the SQL text that stands for one.
+#[derive(Clone, Debug, Drop)]
+pub(crate) enum Label {
+    Given(String),
+    Text(usize, usize),
+}
+
+#[derive(Clone, Debug, Drop)]
+pub(crate) enum Origin {
+    Named(String),
+    Query(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum JoinKind { Cross, Inner, Left, Right, Full }
+
+#[derive(Clone, Debug, Drop)]
+pub(crate) struct Source {
+    pub origin: Origin,
+    pub alias: String,
+    pub join: JoinKind,
+    /// Empty if every pair matches.
+    pub on: Vec<Step>,
+    pub using: Vec<String>,
+    pub at: usize,
+}
+
+#[derive(Clone, Debug, Drop)]
+pub(crate) struct Order {
+    pub steps: Vec<Step>,
+    pub descending: bool,
+    pub nulls_first: bool,
+}
+
+#[derive(Clone, Debug, Drop)]
+pub(crate) struct Select {
+    pub distinct: bool,
+    pub items: Vec<Item>,
+    pub sources: Vec<Source>,
+    pub filter: Vec<Step>,
+    pub groups: Vec<Vec<Step>>,
+    pub having: Vec<Step>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum SetOp { UnionAll, Union, Intersect, Except }
+
+#[derive(Clone, Debug, Drop)]
+pub(crate) enum Body {
+    Select(Select),
+    /// The rows of an earlier query.
+    Whole(usize),
+    Combine(SetOp, usize, usize),
+}
+
+/// A query comes after every query that it uses.
+#[derive(Clone, Debug, Drop)]
+pub(crate) struct Query {
+    pub body: Body,
+    pub summaries: Vec<Summary>,
+    pub orders: Vec<Order>,
+    pub limit: Vec<Step>,
+    pub offset: Vec<Step>,
+    pub at: usize,
+}

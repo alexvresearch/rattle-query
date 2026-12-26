@@ -1,979 +1,182 @@
-//! Parse, bind and execute grouped aggregate queries.
-//! Table, column and alias names may be double-quoted. Plans contain decoded names.
+//! SQL queries over tables in memory.
 #![targets("x86_64-linux")]
 #![total]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::num::MaybeNan;
-use std::num::casts::FloatCast;
+mod binder;
+mod cells;
+mod functions;
+mod keys;
+mod lexer;
+mod parser;
+mod rows;
+mod runner;
+mod summary;
+mod syntax;
 
-ghost { from Prim.Native.Nat use ◌≤◌, ◌<◌ };
-ghost { from native.List use length };
-ghost { from std.Path use ◌≡◌ };
-ghost { from std.Bool use false, true };
-ghost { from RattleGenerated.Prelude use Some, None, Ok, Err, ⊤, [] };
-
-#[derive(Debug, PartialEq, Drop)]
-pub struct Plan {
-    pub table: String,
-    pub key: String,
-    pub value: String,
-    pub alias: String,
-    pub minimum: i64,
-}
-
-/// The operation applied to each group's filtered values.
+/// The type of a column. Null belongs to every type.
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum Aggregate {
-    Sum, Count, Min, Max, Avg,
+pub enum Kind { Bool, Int, Float, Text }
+
+/// One value of a row.
+#[derive(Clone, Debug, PartialEq, Drop)]
+pub enum Cell {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
 }
 
-/// Bind the shared column references with `bind(&report.plan, table, fields)`.
-#[derive(Debug, PartialEq, Drop)]
-pub struct AggregatePlan {
-    pub aggregate: Aggregate,
-    pub plan: Plan,
-}
-
-/// One named result of an aggregate on the projection's shared value column.
-#[derive(Debug, PartialEq, Drop)]
-pub struct Output {
-    pub aggregate: Aggregate,
-    pub alias: String,
-}
-
-/// The grouping key comes first, followed by the outputs in SELECT order.
-#[derive(Debug, PartialEq, Drop)]
-pub struct ProjectionPlan {
-    pub table: String,
-    pub key: String,
-    pub value: String,
-    pub minimum: i64,
-    pub outputs: Vec<Output>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum Expected {
-    Select, Key, Comma, Sum, Open, Value, Close, As, Alias,
-    From, Table, Where, SameValue, AtLeast, Minimum, Group, By, SameKey, Order, End,
-    AggregateName,
-}
-
-/// The start of the unexpected token, counted in bytes from zero.
-#[derive(Debug, PartialEq, Drop)]
-pub struct ParseError {
-    pub offset: usize,
-    pub expected: Expected,
-}
-
-fn letter(byte: u8) -> bool
-    ensures { result ≡ specs.letter byte }
-{
-    byte == b'_' || (byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z')
-}
-
-fn digit(byte: u8) -> bool
-    ensures value { result ≡ specs.digit byte }
-    ensures range { result ≡ true → (48 ≤ byte) × (byte ≤ 57) }
-{
-    byte >= b'0' && byte <= b'9'
-}
-
-fn accepts(byte: u8, spaces: bool) -> bool
-    ensures { result ≡ specs.accepts spaces byte }
-{
-    if spaces {
-        return byte == b' ' || byte == b'\t' || byte == b'\r' || byte == b'\n';
-    }
-    letter(byte) || digit(byte)
-}
-
-/// Length of the initial run of whitespace or identifier characters.
-fn span(bytes: &[u8], spaces: bool) -> usize
-    ensures value { result ≡ specs.span spaces bytes.now }
-    ensures fits { result ≤ length bytes.now }
-{
-    let mut count = 0usize;
-    for byte in bytes {
-        if !accepts(*byte, spaces) { return count; }
-        count += 1;
-    }
-    count
-}
-
-#[derive(Drop)]
-struct Token {
-    offset: usize,
-    end: usize,
-    text: String,
-}
-
-fn skip(bytes: &[u8], start: usize) -> usize
-    ensures value { result ≡ specs.skip bytes.now start }
-    ensures fits { result ≤ length bytes.now }
-{
-    if start >= bytes.len() { return bytes.len(); }
-    start + span(&bytes[start..], true)
-}
-
-/// A maximal word, a single punctuation mark, or the two-byte operator >=.
-fn width(bytes: &[u8]) -> usize
-    ensures value { result ≡ specs.width bytes.now }
-    ensures fits { result ≤ length bytes.now }
-{
-    if bytes.is_empty() { return 0; }
-    if bytes.len() >= 2 && bytes[0] == b'>' && bytes[1] == b'=' { return 2; }
-    let n = span(bytes, false);
-    if n == 0 { 1 } else { n }
-}
-
-fn spelling(bytes: &[u8]) -> String
-    ensures { result ≡ specs.spelling bytes.now }
-{
-    match std::str::from_utf8(bytes) {
-        Ok(text) => String::from(text),
-        Err(_) => String::new(),
-    }
-}
-
-fn token(bytes: &[u8], start: usize) -> Token
-    ensures { result ≡ specs.token bytes.now start }
-{
-    let offset = skip(bytes, start);
-    let rest = &bytes[offset..];
-    let size = width(rest);
-    let text = spelling(&rest[..size]);
-    Token { offset, end: offset + size, text }
-}
-
-fn same(left: &str, right: &str) -> bool
-    ensures { result ≡ specs.same left.now right.now }
-{
-    PartialEq::eq(&left, &right)
-}
-
-fn expect(bytes: &[u8], start: usize, wanted: &str, expected: Expected) -> Result<usize, ParseError>
-    ensures { result ≡ specs.expect bytes.now start wanted.now expected }
-{
-    let word = token(bytes, start);
-    if same(word.text.as_str(), wanted) { return Ok(word.end); }
-    Err(ParseError { offset: word.offset, expected })
-}
-
-/// Scan after the opening quote. A pending quote closes the name unless
-/// the next byte doubles it. Count the SQL bytes before unescaping.
-fn quoted(bytes: &[u8]) -> Option<(Vec<u8>, usize)>
-    ensures value { result ≡ specs.quoted bytes.now false [] 0 }
-    ensures fits { elim result [ Some pair ↦ pair.1 ≤ length bytes.now | None ↦ ⊤ ] }
-{
-    let mut text = Vec::new();
-    let mut pending = false;
-    let mut count = 0usize;
-    for byte in bytes {
-        if pending {
-            if *byte != b'"' { return Some((text, count)); }
-            text.push(*byte);
-            pending = false;
-        } else if *byte == b'"' {
-            pending = true;
-        } else {
-            if *byte == 0 { return None; }
-            text.push(*byte);
-        }
-        count += 1;
-    }
-    if pending { Some((text, count)) } else { None }
-}
-
-fn name(bytes: &[u8], start: usize, expected: Expected) -> Result<(String, usize), ParseError>
-    ensures { result ≡ specs.name bytes.now start expected }
-{
-    let offset = skip(bytes, start);
-    let rest = &bytes[offset..];
-    if rest.is_empty() { return Err(ParseError { offset, expected }); }
-    if rest[0] == b'"' {
-        match quoted(&rest[1..]) {
-            Some((decoded, count)) => {
-                let text = spelling(&decoded);
-                if text.is_empty() { return Err(ParseError { offset, expected }); }
-                return Ok((text, offset + 1 + count));
-            }
-            None => return Err(ParseError { offset, expected }),
-        }
-    }
-    if !letter(rest[0]) { return Err(ParseError { offset, expected }); }
-    let size = span(rest, false);
-    Ok((spelling(&rest[..size]), offset + size))
-}
-
-/// Compare decoded names while reporting the original token's byte offset.
-fn reference(bytes: &[u8], start: usize, wanted: &str, expected: Expected) -> Result<usize, ParseError>
-    ensures { result ≡ specs.reference bytes.now start wanted.now expected }
-{
-    let (actual, end) = name(bytes, start, expected)?;
-    if same(actual.as_str(), wanted) { return Ok(end); }
-    Err(ParseError { offset: skip(bytes, start), expected })
-}
-
-/// Accumulate in a wider type so the next digit cannot overflow before the check.
-fn decimal(bytes: &[u8]) -> Option<i64>
-    ensures { result ≡ specs.decimal bytes.now }
-{
-    if bytes.is_empty() { return None; }
-    let mut number = 0u128;
-    for byte in bytes {
-        if !digit(*byte) { return None; }
-        number = number * 10 + (*byte - b'0') as u128;
-        if number > 9223372036854775807 { return None; }
-    }
-    Some(number as i64)
-}
-
-fn minimum(bytes: &[u8], start: usize) -> Result<(i64, usize), ParseError>
-    ensures { result ≡ specs.minimum bytes.now start }
-{
-    let word = token(bytes, start);
-    match decimal(word.text.as_bytes()) {
-        Some(number) => Ok((number, word.end)),
-        None => Err(ParseError { offset: word.offset, expected: Expected::Minimum }),
-    }
-}
-
-fn finish(bytes: &[u8], start: usize) -> Result<(), ParseError>
-    ensures { result ≡ specs.finish bytes.now start }
-{
-    let mut offset = skip(bytes, start);
-    if offset < bytes.len() && bytes[offset] == b';' {
-        offset = skip(bytes, offset + 1);
-    }
-    if offset != bytes.len() { return Err(ParseError { offset, expected: Expected::End }); }
-    Ok(())
-}
-
-/// SELECT key, aggregate(value) AS alias
-#[derive(Drop)]
-struct Projection {
-    key: String,
-    aggregate: Aggregate,
-    value: String,
-    alias: String,
-    end: usize,
-}
-
-fn operation(bytes: &[u8], start: usize, sum_only: bool) -> Result<(Aggregate, usize), ParseError>
-    ensures { result ≡ specs.operation bytes.now start sum_only }
-{
-    let word = token(bytes, start);
-    let text = word.text.as_str();
-    if same(text, "SUM") { return Ok((Aggregate::Sum, word.end)); }
-    if sum_only { return Err(ParseError { offset: word.offset, expected: Expected::Sum }); }
-    if same(text, "COUNT") { return Ok((Aggregate::Count, word.end)); }
-    if same(text, "MIN") { return Ok((Aggregate::Min, word.end)); }
-    if same(text, "MAX") { return Ok((Aggregate::Max, word.end)); }
-    if same(text, "AVG") { return Ok((Aggregate::Avg, word.end)); }
-    Err(ParseError { offset: word.offset, expected: Expected::AggregateName })
-}
-
-fn argument(bytes: &[u8], start: usize) -> Result<(String, usize), ParseError>
-    ensures { result ≡ specs.argument bytes.now start }
-{
-    let open = expect(bytes, start, "(", Expected::Open)?;
-    let (value, at) = name(bytes, open, Expected::Value)?;
-    let close = expect(bytes, at, ")", Expected::Close)?;
-    Ok((value, close))
-}
-
-fn projection(bytes: &[u8], sum_only: bool) -> Result<Projection, ParseError>
-    ensures { result ≡ specs.projection bytes.now sum_only }
-{
-    let select = expect(bytes, 0, "SELECT", Expected::Select)?;
-    let (key, at) = name(bytes, select, Expected::Key)?;
-    let comma = expect(bytes, at, ",", Expected::Comma)?;
-    let (aggregate, at_open) = operation(bytes, comma, sum_only)?;
-    let (value, after) = argument(bytes, at_open)?;
-    let next = expect(bytes, after, "AS", Expected::As)?;
-    let (alias, end) = name(bytes, next, Expected::Alias)?;
-    Ok(Projection { key, aggregate, value, alias, end })
-}
-
-fn source(bytes: &[u8], start: usize) -> Result<(String, usize), ParseError>
-    ensures { result ≡ specs.source bytes.now start }
-{
-    let at = expect(bytes, start, "FROM", Expected::From)?;
-    name(bytes, at, Expected::Table)
-}
-
-fn predicate(bytes: &[u8], start: usize, value: &str) -> Result<(i64, usize), ParseError>
-    ensures { result ≡ specs.predicate bytes.now start value.now }
-{
-    let at = expect(bytes, start, "WHERE", Expected::Where)?;
-    let column = reference(bytes, at, value, Expected::SameValue)?;
-    let comparison = expect(bytes, column, ">=", Expected::AtLeast)?;
-    minimum(bytes, comparison)
-}
-
-fn by(bytes: &[u8], start: usize, clause: &str, kind: Expected, key: &str) -> Result<usize, ParseError>
-    ensures { result ≡ specs.by bytes.now start clause.now kind key.now }
-{
-    let at = expect(bytes, start, clause, kind)?;
-    let column = expect(bytes, at, "BY", Expected::By)?;
-    reference(bytes, column, key, Expected::SameKey)
-}
-
-fn grouping(bytes: &[u8], start: usize, key: &str) -> Result<(), ParseError>
-    ensures { result ≡ specs.grouping bytes.now start key.now }
-{
-    let grouped = by(bytes, start, "GROUP", Expected::Group, key)?;
-    let ordered = by(bytes, grouped, "ORDER", Expected::Order, key)?;
-    finish(bytes, ordered)
-}
-
-fn grouped(input: &str, sum_only: bool) -> Result<AggregatePlan, ParseError>
-    ensures { result ≡ specs.grouped input.now sum_only }
-{
-    let bytes = input.as_bytes();
-    let selected = projection(bytes, sum_only)?;
-    let (table, at) = source(bytes, selected.end)?;
-    let (minimum, next) = predicate(bytes, at, selected.value.as_str())?;
-    grouping(bytes, next, selected.key.as_str())?;
-    let plan = Plan { table, key: selected.key, value: selected.value, alias: selected.alias, minimum };
-    Ok(AggregatePlan { aggregate: selected.aggregate, plan })
-}
-
-/// Parse one grouped sum, rejecting any other operation at its name.
-pub fn parse(input: &str) -> Result<Plan, ParseError>
-    ensures { result ≡ specs.query input.now }
-{
-    let report = grouped(input, true)?;
-    Ok(report.plan)
-}
-
-/// Parse one grouped aggregate. WHERE must filter the aggregate argument.
-/// GROUP BY and ORDER BY must both use the projected key.
-pub fn parse_aggregate(input: &str) -> Result<AggregatePlan, ParseError>
-    ensures { result ≡ specs.grouped input.now false }
-{
-    grouped(input, false)
-}
-
-fn next_output(bytes: &[u8], start: usize, value: &str) -> Result<(Output, usize), ParseError>
-    ensures { result ≡ specs.next_output bytes.now start value.now }
-{
-    let (aggregate, at) = operation(bytes, start, false)?;
-    let open = expect(bytes, at, "(", Expected::Open)?;
-    let column = reference(bytes, open, value, Expected::SameValue)?;
-    let close = expect(bytes, column, ")", Expected::Close)?;
-    let next = expect(bytes, close, "AS", Expected::As)?;
-    let (alias, end) = name(bytes, next, Expected::Alias)?;
-    Ok((Output { aggregate, alias }, end))
-}
-
-// Every additional item consumes at least its comma, so the input length
-// bounds the number of iterations without a separate limit on SELECT width.
-fn outputs(bytes: &[u8], start: usize, value: &str, first: Output) -> Result<(Vec<Output>, usize), ParseError>
-    ensures value { result ≡ specs.outputs bytes.now start value.now [ first ] bytes.now }
-    ensures nonempty { elim result [ Ok pair ↦ 0 < length pair.0 | Err _ ↦ ⊤ ] }
-{
-    let mut selected = Vec::new();
-    selected.push(first);
-    let mut at = start;
-    for _byte in bytes {
-        let comma = token(bytes, at);
-        if !same(comma.text.as_str(), ",") { return Ok((selected, at)); }
-        let (item, end) = next_output(bytes, comma.end, value)?;
-        selected.push(item);
-        at = end;
-    }
-    Ok((selected, at))
-}
-
-/// Parse one or more named aggregates on the WHERE column.
-/// As with `parse_aggregate`, output names are checked during binding.
-pub fn parse_projection(input: &str) -> Result<ProjectionPlan, ParseError>
-    ensures value { result ≡ specs.parse_projection input.now }
-    ensures nonempty { elim result [ Ok plan ↦ 0 < length plan.outputs | Err _ ↦ ⊤ ] }
-{
-    let bytes = input.as_bytes();
-    let selected = projection(bytes, false)?;
-    let first = Output { aggregate: selected.aggregate, alias: selected.alias };
-    let (outputs, from) = outputs(bytes, selected.end, selected.value.as_str(), first)?;
-    let (table, at) = source(bytes, from)?;
-    let (minimum, next) = predicate(bytes, at, selected.value.as_str())?;
-    grouping(bytes, next, selected.key.as_str())?;
-    Ok(ProjectionPlan { table, key: selected.key, value: selected.value, minimum, outputs })
-}
-
-/// Types visible to grouped queries. Use Other for unsupported fields.
-#[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum DataType {
-    Utf8, Int64, Other,
-}
-
-/// A column in the source table, in physical order.
-#[derive(Debug, PartialEq, Drop)]
-pub struct Field {
-    pub name: String,
-    pub kind: DataType,
-}
-
-/// The key is selected, grouped and sorted. The value is filtered and aggregated.
-#[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum Role {
-    Key, Value,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum BindError {
-    MissingTable,
-    AliasConflict,
-    EmptyProjection,
-    Missing(Role),
-    Ambiguous(Role),
-    Unsupported(Role, DataType),
-}
-
-/// Zero-based source positions for the two references in a Plan.
-#[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub struct Binding {
-    pub key: usize,
-    pub value: usize,
-}
-
-fn resolve(fields: &[Field], name: &str, role: Role) -> Result<(usize, DataType), BindError>
-    ensures lookup { result ≡ specs.resolve fields.now name.now role 0 None }
-    ensures bounds { elim result [ Ok column ↦ column.0 < length fields.now | Err _ ↦ ⊤ ] }
-{
-    let mut index = 0usize;
-    let mut found = None;
-    for field in fields {
-        if same(field.name.as_str(), name) {
-            match found {
-                Some(_) => return Err(BindError::Ambiguous(role)),
-                None => found = Some((index, field.kind)),
-            }
-        }
-        index += 1;
-    }
-    match found {
-        Some(column) => Ok(column),
-        None => Err(BindError::Missing(role)),
-    }
-}
-
-/// Bind a parsed plan against one named source. Names are case-sensitive.
-/// The output alias must differ from the projected key.
-pub fn bind(plan: &Plan, table: &str, fields: &[Field]) -> Result<Binding, BindError>
-    ensures binding { result ≡ specs.bind plan.now table.now fields.now }
-    ensures bounds {
-        elim result [
-          Ok it ↦ (it.key < length fields.now) × (it.value < length fields.now)
-        | Err _ ↦ ⊤ ]
-    }
-{
-    if !same(plan.table.as_str(), table) { return Err(BindError::MissingTable); }
-    if same(plan.key.as_str(), plan.alias.as_str()) { return Err(BindError::AliasConflict); }
-    bind_columns(plan.key.as_str(), plan.value.as_str(), fields)
-}
-
-fn bind_columns(key_name: &str, value_name: &str, fields: &[Field]) -> Result<Binding, BindError>
-    ensures binding { result ≡ specs.bind_columns fields.now key_name.now value_name.now }
-    ensures bounds {
-        elim result [
-          Ok it ↦ (it.key < length fields.now) × (it.value < length fields.now)
-        | Err _ ↦ ⊤ ]
-    }
-{
-    let (key, key_type) = resolve(fields, key_name, Role::Key)?;
-    match key_type {
-        DataType::Other => return Err(BindError::Unsupported(Role::Key, key_type)),
-        _ => {}
-    }
-    let (value, value_type) = resolve(fields, value_name, Role::Value)?;
-    match value_type {
-        DataType::Int64 => Ok(Binding { key, value }),
-        _ => Err(BindError::Unsupported(Role::Value, value_type)),
-    }
-}
-
-fn validate_outputs(key: &str, outputs: &[Output]) -> Result<(), BindError>
-    ensures { result ≡ specs.validate_outputs key.now outputs.now }
-{
-    if outputs.is_empty() { return Err(BindError::EmptyProjection); }
-    let mut names: BTreeSet<&String> = BTreeSet::new();
-    for item in outputs {
-        if same(key, item.alias.as_str()) { return Err(BindError::AliasConflict); }
-        if !names.insert(&item.alias) { return Err(BindError::AliasConflict); }
-    }
-    Ok(())
-}
-
-/// Require at least one aggregate and distinct, case-sensitive output names.
-pub fn bind_projection(report: &ProjectionPlan, table: &str, fields: &[Field]) -> Result<Binding, BindError>
-    ensures binding { result ≡ specs.bind_projection report.now table.now fields.now }
-    ensures bounds {
-        elim result [
-          Ok it ↦ (it.key < length fields.now) × (it.value < length fields.now)
-        | Err _ ↦ ⊤ ]
-    }
-{
-    if !same(report.table.as_str(), table) { return Err(BindError::MissingTable); }
-    validate_outputs(report.key.as_str(), &report.outputs)?;
-    bind_columns(report.key.as_str(), report.value.as_str(), fields)
-}
-
-/// A nullable column. The variant determines the type seen by bind.
-#[derive(Debug, Drop)]
-pub enum Values {
-    Utf8(Vec<Option<String>>),
-    Int64(Vec<Option<i64>>),
-}
-
-#[derive(Debug, Drop)]
+/// A named column. Every cell is null or has the column's kind.
+#[derive(Clone, Debug, PartialEq, Drop)]
 pub struct Column {
     pub name: String,
-    pub data: Values,
+    pub kind: Kind,
+    pub cells: Vec<Cell>,
 }
 
-/// Null keys form one group, ordered before all non-null keys.
-#[derive(Debug, PartialEq, Drop)]
-pub enum Key {
-    Null,
-    Utf8(String),
-    Int64(i64),
+/// A named table, which is also what a query returns. All columns have the same length.
+#[derive(Clone, Debug, PartialEq, Drop)]
+pub struct Table {
+    pub name: String,
+    pub columns: Vec<Column>,
+}
+
+/// What the parser needs next.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub enum Wanted {
+    Select, Expression, Name, Open, Close, As, By, From, Join, On, And, When, Then, End, Null, Type, Finish,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum Value {
-    Int64(i64),
-    Float64(f64),
-}
-
-/// The two fields have the names plan.key and plan.alias, respectively.
-#[derive(Debug, PartialEq, Drop)]
-pub struct Group {
-    pub key: Key,
-    pub value: Value,
-}
-
-/// Each values[i] is named by ProjectionPlan.outputs[i].alias.
-#[derive(Debug, PartialEq, Drop)]
-pub struct ProjectedGroup {
-    pub key: Key,
-    pub values: Vec<Value>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum ExecuteError {
-    Bind(BindError),
-    /// First column whose length differs from column zero.
-    LengthMismatch(usize),
+pub enum Problem {
+    /// A character that starts no token.
+    Character,
+    /// A quote or a comment without its end.
+    Unclosed,
+    /// An integer above 9223372036854775807.
+    Number,
+    Expected(Wanted),
+    /// Expressions or subqueries nested about 100 levels deep.
+    TooDeep,
+    UnknownTable,
+    UnknownColumn,
+    AmbiguousColumn,
+    UnknownFunction,
+    /// A function called with the wrong number of arguments.
+    Arguments,
+    /// A value of the wrong kind, such as text in a sum.
+    Kind,
+    /// A column that is neither grouped nor inside an aggregate.
+    NotGrouped,
+    /// An aggregate where none is allowed, such as in WHERE or inside another one.
+    MisplacedAggregate,
+    /// A position in GROUP BY or ORDER BY that selects nothing.
+    Position,
+    /// A subquery used as one value, or a set operation, with the wrong number of columns.
+    ColumnCount,
+    /// A subquery used as one value that returned several rows.
+    RowCount,
+    /// A `?` without a value.
+    MissingParameter,
+    /// A LIMIT or OFFSET that isn't a whole number from zero.
+    Limit,
+    /// An integer result that doesn't fit in 64 bits.
     Overflow,
+    /// Text that isn't a value of the kind it is cast to, or a number that doesn't fit it.
+    Cast,
+    /// A join with more candidate pairs than the query may use.
+    TooManyRows,
+    /// An input table whose columns differ in length, or hold a cell of another kind.
+    BadTable,
 }
 
-fn kind_of(data: &Values) -> DataType
-    ensures { result ≡ specs.kind_of data.now }
-{
-    match data {
-        Values::Utf8(_) => DataType::Utf8,
-        Values::Int64(_) => DataType::Int64,
-    }
-}
-
-fn rows(data: &Values) -> usize
-    ensures { result ≡ specs.rows data.now }
-{
-    match data {
-        Values::Utf8(cells) => cells.len(),
-        Values::Int64(cells) => cells.len(),
-    }
-}
-
-fn schema(columns: &[Column]) -> Vec<Field>
-    ensures value { result ≡ specs.schema columns.now }
-    ensures size { length result ≡ length columns.now }
-{
-    let mut fields = Vec::with_capacity(columns.len());
-    for column in columns {
-        fields.push(Field { name: column.name.clone(), kind: kind_of(&column.data) });
-    }
-    fields
-}
-
-fn check_lengths(columns: &[Column]) -> Result<(), ExecuteError>
-    ensures { result ≡ specs.check_lengths columns.now }
-{
-    let Some(first) = columns.first() else { return Ok(()); };
-    let height = rows(&first.data);
-    let mut index = 0usize;
-    for column in columns {
-        if rows(&column.data) != height { return Err(ExecuteError::LengthMismatch(index)); }
-        index += 1;
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy, Drop)]
-enum State {
-    Integer(i64),
-    Average(i128, usize),
-}
-
-fn start(op: Aggregate, value: i64) -> State
-    ensures { result ≡ specs.start op value }
-{
-    match op {
-        Aggregate::Count => State::Integer(1),
-        Aggregate::Avg => State::Average(value as i128, 1),
-        _ => State::Integer(value),
-    }
-}
-
-fn add(a: i64, b: i64) -> Result<State, ExecuteError>
-    ensures { result ≡ specs.add a b }
-{
-    match a.checked_add(b) {
-        Some(sum) => Ok(State::Integer(sum)),
-        None => Err(ExecuteError::Overflow),
-    }
-}
-
-fn advance(op: Aggregate, before: State, value: i64) -> Result<State, ExecuteError>
-    ensures { result ≡ specs.advance op before value }
-{
-    match before {
-        State::Integer(n) => match op {
-            Aggregate::Count => add(n, 1),
-            Aggregate::Min => Ok(State::Integer(if value < n { value } else { n })),
-            Aggregate::Max => Ok(State::Integer(if value > n { value } else { n })),
-            _ => add(n, value),
-        },
-        State::Average(total, count) => {
-            let Some(sum) = total.checked_add(value as i128) else { return Err(ExecuteError::Overflow); };
-            let Some(next) = count.checked_add(1) else { return Err(ExecuteError::Overflow); };
-            Ok(State::Average(sum, next))
-        }
-    }
-}
-
-fn average(total: i128, count: i128) -> Value
-    ensures { result ≡ specs.average total count }
-{
-    let sum: MaybeNan<f64> = FloatCast::cast(total);
-    let n: MaybeNan<f64> = FloatCast::cast(count);
-    let mean = sum / n;
-    Value::Float64(if mean.is_nan() { f64::NAN } else { f64::from_bits(mean.to_bits()) })
-}
-
-fn answer(state: State) -> Value
-    ensures { result ≡ specs.answer state }
-{
-    match state {
-        State::Integer(n) => Value::Int64(n),
-        State::Average(total, count) => average(total, count as i128),
-    }
-}
-
-fn amount(cells: &[Option<i64>], row: usize) -> Option<i64>
-    ensures { result ≡ specs.amount cells.now row }
-{
-    match cells.get(row) {
-        Some(cell) => *cell,
-        None => None,
-    }
-}
-
-// Borrow keys throughout the scan. Only the distinct output keys need copying.
-fn gather<'a, K: Ord + Drop>(op: Aggregate, minimum: i64, keys: &'a [K], values: &[Option<i64>])
-    -> Result<BTreeMap<&'a K, State>, ExecuteError>
-    ensures { result ≡ specs.gather K-Ord.cmp op minimum keys.now values.now 0 [] }
-{
-    let mut groups: BTreeMap<&K, State> = BTreeMap::new();
-    let mut row = 0usize;
-    for key in keys {
-        if let Some(value) = amount(values, row) {
-            if value >= minimum {
-                let next = match groups.get(&key) {
-                    Some(before) => advance(op, *before, value)?,
-                    None => start(op, value),
-                };
-                groups.insert(key, next);
-            }
-        }
-        row += 1;
-    }
-    Ok(groups)
-}
-
-fn by_text(groups: BTreeMap<&Option<String>, State>) -> Vec<Group>
-    ensures { result ≡ specs.by_text groups }
-{
-    let mut output = Vec::with_capacity(groups.len());
-    for entry in groups {
-        let key = match entry.0 {
-            Some(text) => Key::Utf8(text.clone()),
-            None => Key::Null,
-        };
-        output.push(Group { key, value: answer(entry.1) });
-    }
-    output
-}
-
-fn by_number(groups: BTreeMap<&Option<i64>, State>) -> Vec<Group>
-    ensures { result ≡ specs.by_number groups }
-{
-    let mut output = Vec::with_capacity(groups.len());
-    for entry in groups {
-        let key = match *entry.0 {
-            Some(n) => Key::Int64(n),
-            None => Key::Null,
-        };
-        output.push(Group { key, value: answer(entry.1) });
-    }
-    output
-}
-
-fn reduce(report: &AggregatePlan, key: &Values, value: &Values) -> Result<Vec<Group>, ExecuteError>
-    ensures { result ≡ specs.reduce report.now key.now value.now }
-{
-    let Values::Int64(values) = value else {
-        return Err(ExecuteError::Bind(BindError::Unsupported(Role::Value, DataType::Utf8)));
-    };
-    let op = report.aggregate;
-    let minimum = report.plan.minimum;
-    match key {
-        Values::Utf8(keys) => Ok(by_text(gather(op, minimum, keys, values)?)),
-        Values::Int64(keys) => Ok(by_number(gather(op, minimum, keys, values)?)),
-    }
-}
-
-/// Bind, validate all column lengths, filter and aggregate in ascending key order.
-pub fn execute(report: &AggregatePlan, table: &str, columns: &[Column]) -> Result<Vec<Group>, ExecuteError>
-    ensures { result ≡ specs.execute report.now table.now columns.now }
-{
-    let fields = schema(columns);
-    let source = match bind(&report.plan, table, &fields) {
-        Ok(it) => it,
-        Err(error) => return Err(ExecuteError::Bind(error)),
-    };
-    check_lengths(columns)?;
-    reduce(report, &columns[source.key].data, &columns[source.value].data)
-}
-
-// One fixed-size summary per group, independent of SELECT width. A narrow
-// running sum is needed only when SUM was requested. AVG uses the wide total.
-#[derive(Clone, Copy, Drop)]
-struct Summary {
-    sum: i64,
-    total: i128,
-    count: i64,
-    low: i64,
-    high: i64,
-}
-
-fn needs_sum(outputs: &[Output]) -> bool
-    ensures { result ≡ specs.needs_sum outputs.now }
-{
-    for item in outputs {
-        if let Aggregate::Sum = item.aggregate { return true; }
-    }
-    false
-}
-
-fn extend(before: Summary, value: i64, check_sum: bool) -> Result<Summary, ExecuteError>
-    ensures { result ≡ specs.extend before value check_sum }
-{
-    let mut sum = 0i64;
-    if check_sum {
-        let Some(next) = before.sum.checked_add(value) else { return Err(ExecuteError::Overflow); };
-        sum = next;
-    }
-    let Some(total) = before.total.checked_add(value as i128) else { return Err(ExecuteError::Overflow); };
-    let Some(count) = before.count.checked_add(1) else { return Err(ExecuteError::Overflow); };
-    let low = if value < before.low { value } else { before.low };
-    let high = if value > before.high { value } else { before.high };
-    Ok(Summary { sum, total, count, low, high })
-}
-
-fn summarize<'a, K: Ord + Drop>(check_sum: bool, minimum: i64, keys: &'a [K], values: &[Option<i64>])
-    -> Result<BTreeMap<&'a K, Summary>, ExecuteError>
-    ensures { result ≡ specs.summarize K-Ord.cmp check_sum minimum keys.now values.now 0 [] }
-{
-    let mut groups: BTreeMap<&K, Summary> = BTreeMap::new();
-    let mut row = 0usize;
-    for key in keys {
-        if let Some(value) = amount(values, row) {
-            if value >= minimum {
-                let next = match groups.get(&key) {
-                    Some(before) => extend(*before, value, check_sum)?,
-                    None => Summary { sum: value, total: value as i128, count: 1, low: value, high: value },
-                };
-                groups.insert(key, next);
-            }
-        }
-        row += 1;
-    }
-    Ok(groups)
-}
-
-fn project(outputs: &[Output], group: Summary) -> Vec<Value>
-    ensures value { result ≡ specs.project outputs.now group }
-    ensures size { length result ≡ length outputs.now }
-{
-    let mut values = Vec::with_capacity(outputs.len());
-    for item in outputs {
-        let value = match item.aggregate {
-            Aggregate::Sum => Value::Int64(group.sum),
-            Aggregate::Count => Value::Int64(group.count),
-            Aggregate::Min => Value::Int64(group.low),
-            Aggregate::Max => Value::Int64(group.high),
-            Aggregate::Avg => average(group.total, group.count as i128),
-        };
-        values.push(value);
-    }
-    values
-}
-
-fn text_projection(outputs: &[Output], groups: BTreeMap<&Option<String>, Summary>) -> Vec<ProjectedGroup>
-    ensures { result ≡ specs.text_projection outputs.now groups }
-{
-    let mut rows = Vec::with_capacity(groups.len());
-    for entry in groups {
-        let key = match entry.0 {
-            Some(text) => Key::Utf8(text.clone()),
-            None => Key::Null,
-        };
-        rows.push(ProjectedGroup { key, values: project(outputs, entry.1) });
-    }
-    rows
-}
-
-fn number_projection(outputs: &[Output], groups: BTreeMap<&Option<i64>, Summary>) -> Vec<ProjectedGroup>
-    ensures { result ≡ specs.number_projection outputs.now groups }
-{
-    let mut rows = Vec::with_capacity(groups.len());
-    for entry in groups {
-        let key = match *entry.0 {
-            Some(n) => Key::Int64(n),
-            None => Key::Null,
-        };
-        rows.push(ProjectedGroup { key, values: project(outputs, entry.1) });
-    }
-    rows
-}
-
-fn reduce_projection(report: &ProjectionPlan, key: &Values, value: &Values) -> Result<Vec<ProjectedGroup>, ExecuteError>
-    ensures { result ≡ specs.reduce_projection report.now key.now value.now }
-{
-    let Values::Int64(values) = value else {
-        return Err(ExecuteError::Bind(BindError::Unsupported(Role::Value, DataType::Utf8)));
-    };
-    let check_sum = needs_sum(&report.outputs);
-    match key {
-        Values::Utf8(keys) => Ok(text_projection(&report.outputs, summarize(check_sum, report.minimum, keys, values)?)),
-        Values::Int64(keys) => Ok(number_projection(&report.outputs, summarize(check_sum, report.minimum, keys, values)?)),
-    }
-}
-
-/// Bind and validate once, scan the rows once and return each group's values in SELECT order.
-pub fn execute_projection(report: &ProjectionPlan, table: &str, columns: &[Column]) -> Result<Vec<ProjectedGroup>, ExecuteError>
-    ensures { result ≡ specs.execute_projection report.now table.now columns.now }
-{
-    let fields = schema(columns);
-    let source = match bind_projection(report, table, &fields) {
-        Ok(it) => it,
-        Err(error) => return Err(ExecuteError::Bind(error)),
-    };
-    check_lengths(columns)?;
-    reduce_projection(report, &columns[source.key].data, &columns[source.value].data)
-}
-
+/// Why a query failed, and the byte in the SQL text where that shows.
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum JoinKind {
-    Inner,
-    Left,
+pub struct Error {
+    pub at: usize,
+    pub problem: Problem,
 }
 
-/// Zero-based row positions. A left join uses None for an unmatched left row.
-#[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub struct RowPair {
-    pub left: usize,
-    pub right: Option<usize>,
+/// A parsed query, to run any number of times.
+#[derive(Clone, Debug, Drop)]
+pub struct Statement {
+    sql: String,
+    queries: Vec<syntax::Query>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum JoinError {
-    TypeMismatch,
-    RowLimitExceeded,
+impl Statement {
+    pub fn parse(sql: &str) -> Result<Statement, Error> {
+        let tokens = lexer::lex(sql.as_bytes())?;
+        let queries = parser::statement(&tokens)?;
+        Ok(Statement { sql: String::from(sql), queries })
+    }
+
+    /// Run the query. The values replace each `?` in order.
+    /// A join fails if it has to look at more than `max_pairs` pairs of rows.
+    pub fn run(&self, tables: &[Table], values: &[Cell], max_pairs: usize) -> Result<Table, Error> {
+        runner::run(self.sql.as_bytes(), &self.queries, tables, values, max_pairs)
+    }
 }
 
-// Borrow keys from the right column and preserve the source order of duplicate rows.
-fn index_rows<'a, K: Ord + Drop>(keys: &'a [Option<K>]) -> BTreeMap<&'a K, Vec<usize>>
-    ensures { result ≡ specs.index_rows K-Ord.cmp keys.now 0 [] }
-{
-    let mut index: BTreeMap<&K, Vec<usize>> = BTreeMap::new();
-    let mut row = 0usize;
-    for cell in keys {
-        if let Some(key) = cell {
-            if let Some(matches) = index.get_mut(&key) {
-                matches.push(row);
-            } else {
-                index.insert(key, vec![row]);
-            }
+/// Parse and run one query. A join may look at 100 million pairs of rows.
+pub fn query(sql: &str, tables: &[Table], values: &[Cell]) -> Result<Table, Error> {
+    let statement = Statement::parse(sql)?;
+    statement.run(tables, values, 100_000_000)
+}
+
+impl Column {
+    pub fn ints(name: &str, values: Vec<Option<i64>>) -> Column {
+        let mut cells = Vec::with_capacity(values.len());
+        for value in values {
+            cells.push(match value { Some(it) => Cell::Int(it), None => Cell::Null });
         }
-        row += 1;
+        Column { name: String::from(name), kind: Kind::Int, cells }
     }
-    index
-}
 
-// Check the entire bucket against the remaining capacity before emitting it.
-fn append_matches(prior: Vec<RowPair>, row: usize, rows: &[usize], max_rows: usize)
-    -> Result<Vec<RowPair>, JoinError>
-    requires { length prior ≤ max_rows }
-    ensures value { result ≡ specs.append_matches prior row rows.now max_rows }
-    ensures size { elim result [ Ok pairs ↦ length pairs ≤ max_rows | Err _ ↦ ⊤ ] }
-{
-    if rows.len() > max_rows - prior.len() { return Err(JoinError::RowLimitExceeded); }
-    let mut output = prior;
-    for other in rows {
-        output.push(RowPair { left: row, right: Some(*other) });
-    }
-    Ok(output)
-}
-
-fn join_rows<K: Ord + Drop>(left: &[Option<K>], right: &[Option<K>], kind: JoinKind, max_rows: usize)
-    -> Result<Vec<RowPair>, JoinError>
-    ensures value { result ≡ specs.join_rows K-Ord.cmp left.now right.now kind max_rows }
-    ensures size { elim result [ Ok pairs ↦ length pairs ≤ max_rows | Err _ ↦ ⊤ ] }
-{
-    let index = index_rows(right);
-    let mut output = Vec::new();
-    let mut row = 0usize;
-    for cell in left {
-        let matches = match cell {
-            Some(key) => index.get(&key),
-            None => None,
-        };
-        if let Some(rows) = matches {
-            output = append_matches(output, row, rows, max_rows)?;
-        } else if let JoinKind::Left = kind {
-            if output.len() == max_rows { return Err(JoinError::RowLimitExceeded); }
-            output.push(RowPair { left: row, right: None });
+    pub fn floats(name: &str, values: Vec<Option<f64>>) -> Column {
+        let mut cells = Vec::with_capacity(values.len());
+        for value in values {
+            cells.push(match value { Some(it) => Cell::Float(it), None => Cell::Null });
         }
-        row += 1;
+        Column { name: String::from(name), kind: Kind::Float, cells }
     }
-    Ok(output)
+
+    pub fn texts(name: &str, values: Vec<Option<String>>) -> Column {
+        let mut cells = Vec::with_capacity(values.len());
+        for value in values {
+            cells.push(match value { Some(it) => Cell::Text(it), None => Cell::Null });
+        }
+        Column { name: String::from(name), kind: Kind::Text, cells }
+    }
+
+    pub fn bools(name: &str, values: Vec<Option<bool>>) -> Column {
+        let mut cells = Vec::with_capacity(values.len());
+        for value in values {
+            cells.push(match value { Some(it) => Cell::Bool(it), None => Cell::Null });
+        }
+        Column { name: String::from(name), kind: Kind::Bool, cells }
+    }
 }
 
-/// Match non-null keys of the same type in left row order, then right row order.
-/// Return an error if the complete result would exceed max_rows.
-pub fn equijoin(left: &Values, right: &Values, kind: JoinKind, max_rows: usize)
-    -> Result<Vec<RowPair>, JoinError>
-    ensures value { result ≡ specs.equijoin left.now right.now kind max_rows }
-    ensures size { elim result [ Ok pairs ↦ length pairs ≤ max_rows | Err _ ↦ ⊤ ] }
-{
-    match (left, right) {
-        (Values::Int64(a), Values::Int64(b)) => join_rows(a, b, kind, max_rows),
-        (Values::Utf8(a), Values::Utf8(b)) => join_rows(a, b, kind, max_rows),
-        _ => Err(JoinError::TypeMismatch),
+impl Table {
+    pub fn new(name: &str, columns: Vec<Column>) -> Table {
+        Table { name: String::from(name), columns }
+    }
+
+    /// The number of rows, which is the length of the first column.
+    pub fn len(&self) -> usize {
+        match self.columns.first() {
+            Some(column) => column.cells.len(),
+            None => 0,
+        }
+    }
+
+    /// The first column with this name, in any ASCII case.
+    pub fn column(&self, name: &str) -> Option<&Column> {
+        for column in &self.columns {
+            if lexer::same_name(column.name.as_str(), name) { return Some(column); }
+        }
+        None
     }
 }

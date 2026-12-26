@@ -1,0 +1,125 @@
+"""Runs the same queries here and in SQLite, and lists every difference.
+
+usage: python3 tools/against_sqlite.py [random queries] [seed]
+"""
+import math, pathlib, random, sqlite3, subprocess, sys
+
+root = pathlib.Path(__file__).resolve().parent.parent
+count, seed = int(sys.argv[1]) if len(sys.argv) > 1 else 300, int(sys.argv[2]) if len(sys.argv) > 2 else 1
+rng = random.Random(seed)
+words = ["Ada", "Ben", "", "ada", "Zoë", "100%", "a_b", "日本", "Ben Li", None]
+floats = [0.0, -0.0, 1.5, -2.25, 1e300, 3.0, 0.1, None]
+def ints(n, low, high, null): return [None if rng.random() < null else rng.randint(low, high) for _ in range(n)]
+tables = {
+    "a": {"id": ("INTEGER", ints(23, 0, 9, .1)), "k": ("INTEGER", ints(23, -3, 3, .2)),
+          "s": ("TEXT", [rng.choice(words) for _ in range(23)]), "x": ("REAL", [rng.choice(floats) for _ in range(23)])},
+    "b": {"id": ("INTEGER", ints(17, 0, 9, .1)), "v": ("INTEGER", ints(17, -50, 50, .1)),
+          "t": ("TEXT", [rng.choice(words) for _ in range(17)])},
+    "e": {"id": ("INTEGER", []), "s": ("TEXT", [])},
+}
+fixed = [q.strip() for q in (root / "tools" / "queries.sql").read_text().split(";") if q.strip()]
+
+def number(d, cols):
+    r = rng.random()
+    if d == 0 or r < .45: return rng.choice(cols["i"]) if rng.random() < .75 else str(rng.randint(-4, 9))
+    if r < .75: return f"({number(d-1, cols)} {rng.choice('+-*/%')} {number(d-1, cols)})"
+    if r < .8: return f"(- {number(d-1, cols)})"
+    if r < .87: return f"CASE WHEN {test(d-1, cols)} THEN {number(d-1, cols)} ELSE {number(d-1, cols)} END"
+    if r < .92: return f"COALESCE({number(d-1, cols)}, {number(d-1, cols)})"
+    if r < .96: return f"ABS({number(d-1, cols)})"
+    return f"LENGTH({text(d-1, cols)})"
+def text(d, cols):
+    r = rng.random()
+    if d == 0 or r < .6: return rng.choice(cols["t"]) if rng.random() < .8 else rng.choice(["'Ada'", "'b'", "''", "'%'"])
+    if r < .7: return f"({text(d-1, cols)} || {text(d-1, cols)})"
+    if r < .8: return f"SUBSTR({text(d-1, cols)}, {rng.randint(-4, 4)}, {rng.randint(-2, 4)})"
+    if r < .87: return f"UPPER({text(d-1, cols)})"
+    if r < .94: return f"REPLACE({text(d-1, cols)}, 'a', 'bb')"
+    return f"TRIM({text(d-1, cols)})"
+def test(d, cols):
+    r = rng.random()
+    if d == 0 or r < .4: return f"{number(max(d-1,0), cols)} {rng.choice(['=','<>','<','<=','>','>='])} {number(max(d-1,0), cols)}"
+    if r < .5: return f"{text(d-1, cols)} {rng.choice(['=','<>','<','>='])} {text(d-1, cols)}"
+    if r < .6: return f"({test(d-1, cols)} {rng.choice(['AND','OR'])} {test(d-1, cols)})"
+    if r < .66: return f"NOT ({test(d-1, cols)})"
+    if r < .74: return f"{number(d-1, cols)} IS {rng.choice(['','NOT '])}NULL"
+    if r < .82: return f"{number(d-1, cols)} {rng.choice(['','NOT '])}IN ({number(0, cols)}, {number(0, cols)}, NULL)" 
+    if r < .9: return f"{number(d-1, cols)} {rng.choice(['','NOT '])}BETWEEN {number(0, cols)} AND {number(0, cols)}"
+    return f"{text(d-1, cols)} LIKE {rng.choice(['%', '_da', 'A%', '%n%', '__', '%_%', '日_']).join([chr(39)]*2)}"
+one = {"i": ["a.id", "a.k"], "t": ["a.s"]}
+two = {"i": ["a.id", "a.k", "b.v", "b.id"], "t": ["a.s", "b.t"]}
+def random_query():
+    joined = rng.random() < .5
+    cols = two if joined else one
+    source = "a" + (f" {rng.choice(['JOIN','LEFT JOIN','RIGHT JOIN','FULL JOIN'])} b ON {rng.choice(['a.id = b.id', 'a.id = b.id AND a.k < b.v', 'b.id = a.k AND a.s = b.t', test(1, two)])}" if joined else "")
+    where = f" WHERE {test(2, cols)}" if rng.random() < .6 else ""
+    if rng.random() < .5:
+        keys = [rng.choice([number(1, cols), text(1, cols)]) for _ in range(rng.randint(0, 2))]
+        keys = [k for k in keys if ("." in k) and not k.lstrip("-").isdigit() and not k.startswith("'")]
+        sums = [f"{rng.choice(['COUNT','SUM','MIN','MAX','AVG','COUNT(DISTINCT','SUM(DISTINCT'])}" for _ in range(rng.randint(1, 3))]
+        sums = [(s if "(" in s else s + "(") + (" " + number(1, cols)) + ")" for s in sums] + ["COUNT(*)"]
+        having = f" HAVING COUNT(*) > {rng.randint(0, 2)}" if rng.random() < .4 else ""
+        return f"SELECT {', '.join(keys + sums)} FROM {source}{where}" + (f" GROUP BY {', '.join(keys)}" if keys else "") + having
+    items = [rng.choice([number, text])(2, cols) for _ in range(rng.randint(1, 3))]
+    items += [f"CASE WHEN {test(2, cols)} THEN 1 ELSE 0 END"]
+    order = " ORDER BY " + ", ".join(f"{i+1}{rng.choice(['', ' DESC'])}" for i in range(len(items))) if rng.random() < .5 else ""
+    limit = f" LIMIT {rng.randint(0, 9)} OFFSET {rng.randint(0, 5)}" if order and rng.random() < .5 else ""
+    return f"SELECT {rng.choice(['', 'DISTINCT '])}{', '.join(items)} FROM {source}{where}{order}{limit}"
+queries = fixed + [random_query() for _ in range(count)]
+
+base = sqlite3.connect(":memory:")
+base.execute("PRAGMA case_sensitive_like = ON")
+for name, cols in tables.items():
+    base.execute(f"CREATE TABLE {name} ({', '.join(f'{c} {t}' for c, (t, _) in cols.items())})")
+    base.executemany(f"INSERT INTO {name} VALUES ({','.join('?' * len(cols))})", list(zip(*[v for _, v in cols.values()])))
+
+def quoted(s): return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+def cell(v, kind):
+    if v is None: return "None"
+    return f"Some({quoted(v)}.to_string())" if kind == "TEXT" else f"Some({float(v)!r})" if kind == "REAL" else f"Some({v})"
+make = {"INTEGER": "ints", "REAL": "floats", "TEXT": "texts"}
+lines = ["use query::{Cell, Column, Table, query};", (root / "tools" / "show.rt").read_text(), "fn tables() -> Vec<Table> { vec!["]
+for name, cols in tables.items():
+    lines.append(f"Table::new({quoted(name)}, vec![")
+    for c, (t, v) in cols.items(): lines.append(f"Column::{make[t]}({quoted(c)}, vec![{', '.join(cell(x, t) for x in v)}]),")
+    lines.append("]),")
+lines.append("] }")
+for start in range(0, len(queries), 50):
+    lines.append(f"fn part{start}(t: &[Table]) {{")
+    lines += [f"show({i}, {quoted(q)}, t);" for i, q in list(enumerate(queries))[start:start + 50]]
+    lines.append("}")
+lines.append("fn main() { let t = tables(); " + " ".join(f"part{s}(&t);" for s in range(0, len(queries), 50)) + " }")
+work = root / "examples" / "against_sqlite_generated.rt"
+work.write_text("\n".join(lines))
+try: run = subprocess.run(["./run", "examples/against_sqlite_generated.rt"], cwd=root, capture_output=True, text=True)
+finally: work.unlink()
+if run.returncode: sys.exit(run.stderr[-3000:])
+
+ours = {}
+for line in run.stdout.split("\n"):
+    if "\x1f" in line:
+        index, *rest = line.split("\x1f"); ours.setdefault(int(index), []).append(rest)
+def norm(v):
+    if v is None: return ("n",)
+    if isinstance(v, (int, float)): return ("f", float(f"{v:.12g}") + 0.0)
+    return ("t", v)
+def parse(c):
+    if c == "n": return ("n",)
+    return ("f", float(f"{float(c[1:]):.12g}") + 0.0) if c[0] in "if" else ("f", 1.0 if c[1:] == "true" else 0.0) if c[0] == "b" else ("t", c[1:])
+wrong = errors = 0
+for i, q in enumerate(queries):
+    mine = ours.get(i, [["missing"]])
+    try: theirs = [tuple(map(norm, r)) for r in base.execute(q).fetchall()]
+    except sqlite3.Error as e: theirs = f"error {e}"
+    if mine[0][0] == "error":
+        errors += 1
+        if isinstance(theirs, str) or i >= len(fixed) and "Overflow" in mine[0][1]: continue
+        print(f"#{i} {q}\n  here   {mine[0][1:]}\n  sqlite {theirs[:4]}"); wrong += 1; continue
+    got = [tuple(map(parse, r[1:])) for r in mine if r[0] == "row"]
+    same = got == theirs if " ORDER BY " in q.upper() else sorted(got) == sorted(theirs) if not isinstance(theirs, str) else False
+    if not same:
+        wrong += 1
+        if isinstance(theirs, str): print(f"#{i} {q}\n  here   {got[:3]}\n  sqlite {theirs}"); continue
+        if wrong <= 25: print(f"#{i} {q}\n  here   {len(got)} {[r for r in got if r not in theirs][:3]}\n  sqlite {len(theirs) if not isinstance(theirs, str) else theirs} {[r for r in theirs if r not in got][:3]}")
+print(f"{len(queries)} queries, {wrong} differ, {errors} errors in both or overflows")
+sys.exit(wrong > 0)

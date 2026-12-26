@@ -1,0 +1,128 @@
+//! Aggregates over the rows of a group.
+
+use crate::cells::{Item, compare, known, maybe, owned, real, rounded};
+use crate::functions::is_beyond;
+use crate::keys::{Direction, Rank, firsts, rank};
+use crate::rows::{Env, holds, not_null, value};
+use crate::syntax::{Summary, Total};
+use crate::{Cell, Error, Problem};
+use std::cmp::Ordering;
+use std::num::MaybeNan;
+use std::num::casts::FloatCast;
+
+/// The rows that pass the aggregate's own filter.
+fn counted<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Vec<usize>, Error> {
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        if holds(&summary.filter, env, *row)? { kept.push(*row); }
+    }
+    Ok(kept)
+}
+
+/// The values that aren't null, from first to last.
+fn inputs<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Vec<Item<'a>>, Error> {
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item = value(&summary.input, env, *row);
+        if not_null(&item)? { items.push(item); }
+    }
+    Ok(items)
+}
+
+fn ranks<'b>(items: &'b [Item<'_>]) -> Result<Vec<Rank<'b>>, Error> {
+    let mut keys = Vec::with_capacity(items.len());
+    for item in items { keys.push(rank(known(item)?, Direction { descending: false, nulls_first: true })); }
+    Ok(keys)
+}
+
+/// The first of each group of equal values.
+fn distinct<'a>(items: Vec<Item<'a>>) -> Result<Vec<Item<'a>>, Error> {
+    let keys = ranks(&items)?;
+    let mut kept = Vec::new();
+    for place in &firsts(&keys) {
+        if *place < items.len() { kept.push(items[*place].clone()); }
+    }
+    Ok(kept)
+}
+
+/// The exact sum of the integers, which 128 bits always hold.
+fn whole_sum(items: &[Item<'_>]) -> Result<i128, Problem> {
+    let mut sum = 0i128;
+    for item in items {
+        if let Ok(Cell::Int(it)) = known(item) {
+            match sum.checked_add(*it as i128) { Some(next) => sum = next, None => return Err(Problem::Overflow) }
+        }
+    }
+    Ok(sum)
+}
+
+/// The sum of the numbers as floats, from first to last.
+fn float_sum(items: &[Item<'_>]) -> MaybeNan<f64> {
+    let mut sum: MaybeNan<f64> = maybe(0.0);
+    for item in items {
+        match known(item) {
+            Ok(Cell::Float(it)) => sum = sum + maybe(*it),
+            Ok(Cell::Int(it)) => sum = sum + maybe(rounded(*it)),
+            _ => {}
+        }
+    }
+    sum
+}
+
+fn all_ints(items: &[Item<'_>]) -> bool {
+    for item in items {
+        match known(item) {
+            Ok(Cell::Int(_)) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn sum(items: &[Item<'_>]) -> Result<Cell, Problem> {
+    if items.is_empty() { return Ok(Cell::Null); }
+    if !all_ints(items) { return Ok(real(float_sum(items))); }
+    let exact = whole_sum(items)?;
+    if exact < -9223372036854775808 || exact > 9223372036854775807 { return Err(Problem::Overflow); }
+    Ok(Cell::Int(exact as i64))
+}
+
+fn average(items: &[Item<'_>]) -> Result<Cell, Problem> {
+    if items.is_empty() { return Ok(Cell::Null); }
+    let count: MaybeNan<f64> = FloatCast::cast(items.len());
+    if !all_ints(items) { return Ok(real(float_sum(items) / count)); }
+    let exact: MaybeNan<f64> = FloatCast::cast(whole_sum(items)?);
+    Ok(real(exact / count))
+}
+
+/// The least or greatest value, and the first of equals.
+fn extreme(items: Vec<Item<'_>>, wanted: Ordering) -> Result<Cell, Error> {
+    let mut best = Item::Own(Cell::Null);
+    for item in items {
+        let first = !not_null(&best)?;
+        if first || is_beyond(known(&item)?, known(&best)?, wanted) { best = item; }
+    }
+    owned(best)
+}
+
+fn placed(answer: Result<Cell, Problem>, at: usize) -> Result<Cell, Error> {
+    match answer {
+        Ok(cell) => Ok(cell),
+        Err(problem) => Err(Error { at, problem }),
+    }
+}
+
+/// An aggregate's answer for some rows. Without values it is null, except that a count is zero.
+pub(crate) fn total<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Cell, Error> {
+    let rows = counted(summary, env, rows)?;
+    if let Total::Rows = summary.total { return Ok(Cell::Int(rows.len() as i64)); }
+    let all = inputs(summary, env, &rows)?;
+    let items = if summary.distinct { distinct(all)? } else { all };
+    match summary.total {
+        Total::Sum => placed(sum(&items), summary.at),
+        Total::Avg => placed(average(&items), summary.at),
+        Total::Min => extreme(items, Ordering::Less),
+        Total::Max => extreme(items, Ordering::Greater),
+        _ => Ok(Cell::Int(items.len() as i64)),
+    }
+}

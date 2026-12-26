@@ -1,0 +1,645 @@
+//! Names to columns, and the kinds of expressions.
+
+use crate::functions::{accepts, answer, is_or_null, join_kinds, numeric};
+use crate::lexer::{between, same_name, spelling};
+use crate::syntax::{Binary, Function, Item, Label, Op, Step, Summary, Total, Unary};
+use crate::{Cell, Error, Kind, Problem, Table};
+
+/// A table that a query reads, by its name there.
+#[derive(Clone, Copy, Drop)]
+pub(crate) struct Place<'a> {
+    pub alias: &'a str,
+    pub table: &'a Table,
+    /// The columns that its join shares with the sources before it.
+    pub using: &'a [String],
+}
+
+/// What a query may refer to.
+#[derive(Clone, Copy, Drop)]
+pub(crate) struct Scope<'a> {
+    pub places: &'a [Place<'a>],
+    /// The answers of the queries before this one.
+    pub done: &'a [Table],
+    pub values: &'a [Cell],
+}
+
+pub(crate) fn fault<T>(at: usize, problem: Problem) -> Result<T, Error> {
+    Err(Error { at, problem })
+}
+
+fn located<T: Drop>(answer: Result<T, Problem>, at: usize) -> Result<T, Error> {
+    match answer {
+        Ok(it) => Ok(it),
+        Err(problem) => Err(Error { at, problem }),
+    }
+}
+
+pub(crate) fn has_name(names: &[String], name: &str) -> bool {
+    for other in names {
+        if same_name(other.as_str(), name) { return true; }
+    }
+    false
+}
+
+/// The column with this name in one table. A second one is an error.
+fn in_table(table: &Table, name: &str, at: usize) -> Result<Option<usize>, Error> {
+    let mut found = None;
+    let mut index = 0usize;
+    for column in &table.columns {
+        if same_name(column.name.as_str(), name) {
+            if found.is_some() { return fault(at, Problem::AmbiguousColumn); }
+            found = Some(index);
+        }
+        index += 1;
+    }
+    Ok(found)
+}
+
+/// Whether a source counts for a column that may be written with a table's name.
+fn allows(place: &Place<'_>, table: Option<&String>) -> bool {
+    match table {
+        Some(name) => same_name(place.alias, name.as_str()),
+        None => true,
+    }
+}
+
+/// Every column that a name stands for. Several do after a join with USING, and only then.
+fn resolve(places: &[Place<'_>], table: Option<&String>, name: &str, at: usize) -> Result<Vec<(usize, usize)>, Error> {
+    let mut found = Vec::new();
+    let mut source = 0usize;
+    for place in places {
+        if allows(place, table) {
+            match in_table(place.table, name, at)? {
+                Some(column) => {
+                    if !found.is_empty() && (table.is_some() || !has_name(place.using, name)) {
+                        return fault(at, Problem::AmbiguousColumn);
+                    }
+                    found.push((source, column));
+                }
+                None => {}
+            }
+        }
+        source += 1;
+    }
+    if found.is_empty() { return fault(at, Problem::UnknownColumn); }
+    Ok(found)
+}
+
+/// The steps for a name: its column, or the first of several that isn't null.
+fn columns_of(steps: Vec<Step>, found: &[(usize, usize)], at: usize) -> Vec<Step> {
+    let mut steps = steps;
+    for column in found { steps.push(Step { op: Op::Column(column.0, column.1), at }); }
+    if found.len() > 1 { steps.push(Step { op: Op::Call(Function::Coalesce, found.len()), at }); }
+    steps
+}
+
+/// The value of a query that is used as one.
+fn scalar(done: &[Table], index: usize, at: usize) -> Result<Cell, Error> {
+    let column = only_column(done, index, at)?;
+    if column.len() > 1 { return fault(at, Problem::RowCount); }
+    match column.first() {
+        Some(cell) => Ok(cell.clone()),
+        None => Ok(Cell::Null),
+    }
+}
+
+fn only_column<'a>(done: &'a [Table], index: usize, at: usize) -> Result<&'a Vec<Cell>, Error> {
+    match done.get(index) {
+        Some(table) => match table.columns.first() {
+            Some(column) => if table.columns.len() == 1 { Ok(&column.cells) } else { fault(at, Problem::ColumnCount) },
+            None => fault(at, Problem::ColumnCount),
+        },
+        None => fault(at, Problem::UnknownTable),
+    }
+}
+
+fn has_rows(done: &[Table], index: usize) -> bool {
+    match done.get(index) {
+        Some(table) => table.len() > 0,
+        None => false,
+    }
+}
+
+/// Replace names, parameters and finished queries by columns and values.
+pub(crate) fn bind(steps: &[Step], scope: Scope<'_>) -> Result<Vec<Step>, Error> {
+    let mut bound = Vec::with_capacity(steps.len());
+    for step in steps {
+        let at = step.at;
+        match &step.op {
+            Op::Name(table, name) => {
+                let found = resolve(scope.places, table.as_ref(), name.as_str(), at)?;
+                bound = columns_of(bound, &found, at);
+            }
+            Op::Parameter(index) => match scope.values.get(*index) {
+                Some(cell) => bound.push(Step { op: Op::Literal(cell.clone()), at }),
+                None => return fault(at, Problem::MissingParameter),
+            },
+            Op::Scalar(index) => {
+                let cell = scalar(scope.done, *index, at)?;
+                bound.push(Step { op: Op::Literal(cell), at });
+            }
+            Op::Exists(index) => {
+                let cell = Cell::Bool(has_rows(scope.done, *index));
+                bound.push(Step { op: Op::Literal(cell), at });
+            }
+            _ => bound.push(step.clone()),
+        }
+    }
+    Ok(bound)
+}
+
+// ---- Kinds
+
+pub(crate) fn kind_of(cell: &Cell) -> Option<Kind> {
+    match cell {
+        Cell::Null => None,
+        Cell::Bool(_) => Some(Kind::Bool),
+        Cell::Int(_) => Some(Kind::Int),
+        Cell::Float(_) => Some(Kind::Float),
+        Cell::Text(_) => Some(Kind::Text),
+    }
+}
+
+pub(crate) fn column_kind(places: &[Place<'_>], source: usize, column: usize) -> Option<Kind> {
+    match places.get(source) {
+        Some(place) => match place.table.columns.get(column) {
+            Some(it) => Some(it.kind),
+            None => None,
+        },
+        None => None,
+    }
+}
+
+fn within_kind(done: &[Table], index: usize, at: usize) -> Result<Option<Kind>, Error> {
+    let _ = only_column(done, index, at)?;
+    match done.get(index) {
+        Some(table) => match table.columns.first() {
+            Some(column) => Ok(Some(column.kind)),
+            None => Ok(None),
+        },
+        None => Ok(None),
+    }
+}
+
+fn logical(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+    is_or_null(a, Kind::Bool)?;
+    is_or_null(b, Kind::Bool)?;
+    Ok(Some(Kind::Bool))
+}
+
+fn arithmetic(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+    let left = numeric(a)?;
+    let right = numeric(b)?;
+    join_kinds(left, right)
+}
+
+fn matching(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+    is_or_null(a, Kind::Text)?;
+    is_or_null(b, Kind::Text)?;
+    Ok(Some(Kind::Bool))
+}
+
+fn binary_kind(op: Binary, a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+    match op {
+        Binary::And => logical(a, b),
+        Binary::Or => logical(a, b),
+        Binary::Like => matching(a, b),
+        Binary::ILike => matching(a, b),
+        Binary::Concat => Ok(Some(Kind::Text)),
+        Binary::Add => arithmetic(a, b),
+        Binary::Subtract => arithmetic(a, b),
+        Binary::Multiply => arithmetic(a, b),
+        Binary::Divide => arithmetic(a, b),
+        Binary::Remainder => {
+            is_or_null(a, Kind::Int)?;
+            is_or_null(b, Kind::Int)?;
+            Ok(Some(Kind::Int))
+        }
+        _ => {
+            let _ = join_kinds(a, b)?;
+            Ok(Some(Kind::Bool))
+        }
+    }
+}
+
+fn unary_kind(op: Unary, a: Option<Kind>) -> Result<Option<Kind>, Problem> {
+    match op {
+        Unary::Negate => numeric(a),
+        Unary::Not => logical(a, a),
+    }
+}
+
+/// The kinds of the answers in WHEN a THEN b … ELSE z, whose conditions fit the wanted kind.
+fn arms_kind(kinds: &[Option<Kind>], wanted: Option<Kind>) -> Result<Option<Kind>, Problem> {
+    let mut found = None;
+    let mut is_test = true;
+    let mut left = kinds.len();
+    for kind in kinds {
+        if is_test && left > 1 {
+            let _ = join_kinds(wanted, *kind)?;
+        } else {
+            found = join_kinds(found, *kind)?;
+        }
+        is_test = !is_test;
+        left -= 1;
+    }
+    Ok(found)
+}
+
+/// The last `count` entries and the ones before them.
+pub(crate) fn last<T: Drop>(stack: Vec<T>, count: usize) -> (Vec<T>, Vec<T>) {
+    let mut stack = stack;
+    let place = if count <= stack.len() { stack.len() - count } else { 0 };
+    let tail = stack.split_off(place);
+    (stack, tail)
+}
+
+fn twice(count: usize) -> usize {
+    if count < 1000000000 { count * 2 } else { 0 }
+}
+
+/// How many values a step takes from the stack.
+pub(crate) fn takes(op: &Op) -> usize {
+    match op {
+        Op::Unary(_) => 1,
+        Op::Binary(_) => 2,
+        Op::Between => 3,
+        Op::In(count) => crate::lexer::go(usize::MAX, *count, 1),
+        Op::Case(count) => twice(*count) + 1,
+        Op::Match(count) => twice(*count) + 2,
+        Op::Cast(_) => 1,
+        Op::Call(_, count) => *count,
+        Op::Within(_) => 1,
+        _ => 0,
+    }
+}
+
+fn kind_at(kinds: &[Option<Kind>], place: usize) -> Option<Kind> {
+    if place < kinds.len() { kinds[place] } else { None }
+}
+
+fn same_group(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem> {
+    let _ = crate::functions::shared(kinds)?;
+    Ok(Some(Kind::Bool))
+}
+
+fn call_kind(function: Function, count: usize, kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem> {
+    if !accepts(function, count) { return Err(Problem::Arguments); }
+    answer(function, kinds)
+}
+
+/// The kind that a step gives for arguments of these kinds.
+fn step_kind(step: &Step, scope: Scope<'_>, kinds: &[Option<Kind>]) -> Result<Option<Kind>, Error> {
+    let at = step.at;
+    let first = kind_at(kinds, 0);
+    match &step.op {
+        Op::Column(source, column) => Ok(column_kind(scope.places, *source, *column)),
+        Op::Literal(cell) => Ok(kind_of(cell)),
+        Op::Unary(op) => located(unary_kind(*op, first), at),
+        Op::Binary(op) => located(binary_kind(*op, first, kind_at(kinds, 1)), at),
+        Op::Between => located(same_group(kinds), at),
+        Op::In(_) => located(same_group(kinds), at),
+        Op::Case(_) => located(arms_kind(kinds, Some(Kind::Bool)), at),
+        Op::Match(_) => located(arms_kind(tail(kinds), first), at),
+        Op::Cast(kind) => Ok(Some(*kind)),
+        Op::Call(function, count) => located(call_kind(*function, *count, kinds), at),
+        Op::Within(index) => {
+            let other = within_kind(scope.done, *index, at)?;
+            let _ = located(join_kinds(first, other), at)?;
+            Ok(Some(Kind::Bool))
+        }
+        Op::Summary(_) => fault(at, Problem::MisplacedAggregate),
+        _ => fault(at, Problem::UnknownColumn),
+    }
+}
+
+fn tail(kinds: &[Option<Kind>]) -> &[Option<Kind>] {
+    if kinds.is_empty() { kinds } else { &kinds[1..] }
+}
+
+/// The kind of a bound expression. None means that it is always null.
+pub(crate) fn infer(steps: &[Step], scope: Scope<'_>) -> Result<Option<Kind>, Error> {
+    let mut stack: Vec<Option<Kind>> = Vec::new();
+    for step in steps {
+        let (rest, kinds) = last(stack, takes(&step.op));
+        let kind = step_kind(step, scope, &kinds)?;
+        stack = rest;
+        stack.push(kind);
+    }
+    Ok(kind_at(&stack, 0))
+}
+
+/// Bind a condition and check that it is one.
+pub(crate) fn condition(steps: &[Step], scope: Scope<'_>) -> Result<Vec<Step>, Error> {
+    let bound = bind(steps, scope)?;
+    is_condition(&bound, scope)?;
+    Ok(bound)
+}
+
+pub(crate) fn is_condition(steps: &[Step], scope: Scope<'_>) -> Result<(), Error> {
+    if steps.is_empty() { return Ok(()); }
+    let kind = infer(steps, scope)?;
+    located(is_or_null(kind, Kind::Bool), place_of(steps))
+}
+
+/// Where an expression's last operator is.
+pub(crate) fn place_of(steps: &[Step]) -> usize {
+    match steps.last() {
+        Some(step) => step.at,
+        None => 0,
+    }
+}
+
+pub(crate) fn or_text(kind: Option<Kind>) -> Kind {
+    match kind {
+        Some(it) => it,
+        None => Kind::Text,
+    }
+}
+
+/// The kind of an aggregate's answer.
+pub(crate) fn total_kind(summary: &Summary, input: Option<Kind>) -> Result<Kind, Error> {
+    match summary.total {
+        Total::Rows => Ok(Kind::Int),
+        Total::Count => Ok(Kind::Int),
+        Total::Sum => Ok(match located(numeric(input), summary.at)? { Some(it) => it, None => Kind::Int }),
+        Total::Avg => {
+            let _ = located(numeric(input), summary.at)?;
+            Ok(Kind::Float)
+        }
+        _ => Ok(or_text(input)),
+    }
+}
+
+// ---- Outputs
+
+/// One output column: its steps and its name.
+#[derive(Clone, Debug, Drop)]
+pub(crate) struct Output {
+    pub steps: Vec<Step>,
+    pub name: String,
+}
+
+fn label(sql: &[u8], label: &Label, steps: &[Step]) -> String {
+    match label {
+        Label::Given(name) => name.clone(),
+        Label::Text(start, end) => {
+            if let [Step { op: Op::Name(_, name), at: _ }] = steps { return name.clone(); }
+            spelling(between(sql, *start, *end))
+        }
+    }
+}
+
+/// Whether a later source shares this column through USING.
+fn shared_later(places: &[Place<'_>], source: usize, name: &str) -> bool {
+    let mut index = 0usize;
+    for place in places {
+        if index > source && has_name(place.using, name) { return true; }
+        index += 1;
+    }
+    false
+}
+
+/// Every column of a source. In a whole star, a column shared by USING comes once, from the first source.
+fn star(outputs: Vec<Output>, places: &[Place<'_>], source: usize, place: &Place<'_>, whole: bool, at: usize)
+    -> Vec<Output>
+{
+    let mut outputs = outputs;
+    let mut index = 0usize;
+    for column in &place.table.columns {
+        let name = column.name.as_str();
+        if !whole || !has_name(place.using, name) {
+            let is_shared = whole && shared_later(places, source, name);
+            let op = if is_shared { Op::Name(None, column.name.clone()) } else { Op::Column(source, index) };
+            outputs.push(Output { steps: vec![Step { op, at }], name: column.name.clone() });
+        }
+        index += 1;
+    }
+    outputs
+}
+
+/// The columns of the sources that a star covers.
+fn stars(outputs: Vec<Output>, places: &[Place<'_>], table: Option<&String>, at: usize) -> Result<Vec<Output>, Error> {
+    let mut outputs = outputs;
+    let mut source = 0usize;
+    let mut any = false;
+    for place in places {
+        if allows(place, table) {
+            outputs = star(outputs, places, source, place, table.is_none(), at);
+            any = true;
+        }
+        source += 1;
+    }
+    if any { Ok(outputs) } else { fault(at, Problem::UnknownTable) }
+}
+
+/// The output columns, bound, with each star replaced by what it covers.
+pub(crate) fn outputs(sql: &[u8], items: &[Item], scope: Scope<'_>) -> Result<Vec<Output>, Error> {
+    let mut found = Vec::new();
+    for item in items {
+        match item {
+            Item::All(at) => found = stars(found, scope.places, None, *at)?,
+            Item::AllOf(table, at) => found = stars(found, scope.places, Some(table), *at)?,
+            Item::Value(steps, given) => found.push(Output { steps: steps.clone(), name: label(sql, given, steps) }),
+        }
+    }
+    let mut bound = Vec::with_capacity(found.len());
+    for output in &found {
+        bound.push(Output { steps: bind(&output.steps, scope)?, name: output.name.clone() });
+    }
+    Ok(bound)
+}
+
+fn output_named(outputs: &[Output], name: &str) -> Option<Vec<Step>> {
+    for output in outputs {
+        if same_name(output.name.as_str(), name) { return Some(output.steps.clone()); }
+    }
+    None
+}
+
+fn output_at(outputs: &[Output], position: i64, at: usize) -> Result<Vec<Step>, Error> {
+    let mut index = 0i64;
+    for output in outputs {
+        index += 1;
+        if index == position { return Ok(output.steps.clone()); }
+    }
+    fault(at, Problem::Position)
+}
+
+/// Bind an expression of ORDER BY: a position, an output's name or anything else.
+pub(crate) fn bind_order(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Step>, Error> {
+    if let [step] = steps {
+        match &step.op {
+            Op::Literal(Cell::Int(position)) => return output_at(outputs, *position, step.at),
+            Op::Name(None, name) => match output_named(outputs, name.as_str()) {
+                Some(found) => return Ok(found),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+    bind(steps, scope)
+}
+
+/// Bind an expression of GROUP BY: a position, or a column before an output's name.
+fn bind_group(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Step>, Error> {
+    match bind(steps, scope) {
+        Ok(bound) => {
+            if let [Step { op: Op::Literal(Cell::Int(position)), at }] = steps {
+                return output_at(outputs, *position, *at);
+            }
+            Ok(bound)
+        }
+        Err(error) => {
+            if let [Step { op: Op::Name(None, name), at: _ }] = steps {
+                if let Some(found) = output_named(outputs, name.as_str()) { return Ok(found); }
+            }
+            Err(error)
+        }
+    }
+}
+
+pub(crate) fn bind_groups(groups: &[Vec<Step>], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Vec<Step>>, Error> {
+    let mut bound = Vec::with_capacity(groups.len());
+    for steps in groups { bound.push(bind_group(steps, outputs, scope)?); }
+    Ok(bound)
+}
+
+// ---- Grouping
+
+/// Whether the steps start with these, wherever both are written.
+fn begins(steps: &[Step], key: &[Step]) -> bool {
+    if key.len() > steps.len() { return false; }
+    let mut place = 0usize;
+    for step in key {
+        if place >= steps.len() || steps[place].op != step.op { return false; }
+        place += 1;
+    }
+    true
+}
+
+/// The longest key that the steps start with, and its length.
+fn key_at(steps: &[Step], keys: &[Vec<Step>]) -> Option<(usize, usize)> {
+    let mut best = None;
+    let mut size = 0usize;
+    let mut index = 0usize;
+    for key in keys {
+        if key.len() > size && begins(steps, key) {
+            size = key.len();
+            best = Some((index, size));
+        }
+        index += 1;
+    }
+    best
+}
+
+/// Rewrite an expression to read the table of groups: first its keys, then its aggregates.
+pub(crate) fn regroup(steps: &[Step], keys: &[Vec<Step>]) -> Result<Vec<Step>, Error> {
+    let mut output = Vec::with_capacity(steps.len());
+    let mut skip = 0usize;
+    let mut place = 0usize;
+    for step in steps {
+        if skip > 0 {
+            skip -= 1;
+        } else {
+            match key_at(&steps[place..], keys) {
+                Some((index, size)) => {
+                    output.push(Step { op: Op::Column(0, index), at: step.at });
+                    skip = if size > 0 { size - 1 } else { 0 };
+                }
+                None => match &step.op {
+                    Op::Column(_, _) => return fault(step.at, Problem::NotGrouped),
+                    Op::Summary(index) => {
+                        let column = crate::lexer::go(usize::MAX, keys.len(), *index);
+                        output.push(Step { op: Op::Column(0, column), at: step.at });
+                    }
+                    _ => output.push(step.clone()),
+                },
+            }
+        }
+        place += 1;
+    }
+    Ok(output)
+}
+
+// ---- Join keys
+
+/// A column of a join's left side and the column of its right side that it has to equal.
+#[derive(Clone, Copy, Drop)]
+pub(crate) struct Pair {
+    pub source: usize,
+    pub left: usize,
+    pub right: usize,
+}
+
+/// What a condition's parts say about the join: a column, or pairs that are equal where it is true.
+#[derive(Clone, Drop)]
+enum Clue {
+    Column(usize, usize),
+    Pairs(Vec<Pair>),
+}
+
+fn equal_pair(a: &Clue, b: &Clue, places: &[Place<'_>], right: usize) -> Vec<Pair> {
+    let (Clue::Column(x, i), Clue::Column(y, j)) = (a, b) else { return Vec::new(); };
+    let (Some(first), Some(second)) = (column_kind(places, *x, *i), column_kind(places, *y, *j)) else { return Vec::new(); };
+    if !crate::functions::same_kind(first, second) { return Vec::new(); }
+    if *y == right && *x < right { return vec![Pair { source: *x, left: *i, right: *j }]; }
+    if *x == right && *y < right { return vec![Pair { source: *y, left: *j, right: *i }]; }
+    Vec::new()
+}
+
+fn pairs_of(clue: &Clue) -> Vec<Pair> {
+    match clue {
+        Clue::Pairs(pairs) => pairs.clone(),
+        Clue::Column(_, _) => Vec::new(),
+    }
+}
+
+fn clue(op: &Op, parts: &[Clue], places: &[Place<'_>], right: usize) -> Clue {
+    match op {
+        Op::Column(source, column) => Clue::Column(*source, *column),
+        Op::Binary(Binary::Equal) => match parts {
+            [a, b] => Clue::Pairs(equal_pair(a, b, places, right)),
+            _ => Clue::Pairs(Vec::new()),
+        },
+        Op::Binary(Binary::And) => match parts {
+            [a, b] => {
+                let mut pairs = pairs_of(a);
+                let mut more = pairs_of(b);
+                pairs.append(&mut more);
+                Clue::Pairs(pairs)
+            }
+            _ => Clue::Pairs(Vec::new()),
+        },
+        _ => Clue::Pairs(Vec::new()),
+    }
+}
+
+/// Pairs of columns that are equal wherever the condition holds. An index on them finds every match.
+pub(crate) fn equal_columns(steps: &[Step], places: &[Place<'_>], right: usize) -> Vec<Pair> {
+    let mut stack: Vec<Clue> = Vec::new();
+    for step in steps {
+        let (rest, parts) = last(stack, takes(&step.op));
+        let found = clue(&step.op, &parts, places, right);
+        stack = rest;
+        stack.push(found);
+    }
+    match stack.first() { Some(it) => pairs_of(it), None => Vec::new() }
+}
+
+/// The condition that USING stands for.
+pub(crate) fn using_condition(names: &[String], before: &[Place<'_>], place: &Place<'_>, at: usize)
+    -> Result<Vec<Step>, Error>
+{
+    let mut steps = Vec::new();
+    for name in names {
+        let found = resolve(before, None, name.as_str(), at)?;
+        let Some(column) = in_table(place.table, name.as_str(), at)? else { return fault(at, Problem::UnknownColumn); };
+        let is_first = steps.is_empty();
+        steps = columns_of(steps, &found, at);
+        steps.push(Step { op: Op::Column(before.len(), column), at });
+        steps.push(Step { op: Op::Binary(Binary::Equal), at });
+        if !is_first { steps.push(Step { op: Op::Binary(Binary::And), at }); }
+    }
+    Ok(steps)
+}

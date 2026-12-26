@@ -1,0 +1,582 @@
+//! Queries over tables: sources, joins, filters, groups and the final order.
+
+use crate::binder::{
+    Output, Pair, Place, Scope, bind, bind_groups, bind_order, condition, equal_columns, fault, infer, is_condition,
+    or_text, outputs, place_of, regroup, total_kind, using_condition,
+};
+use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, rank, row_keys, sorted};
+use crate::lexer::same_name;
+use crate::rows::{Env, Picks, column, holds, passing, value};
+use crate::summary::total;
+use crate::syntax::{Body, JoinKind, Op, Order, Origin, Query, Select, SetOp, Source, Step, Summary};
+use crate::{Cell, Column, Error, Kind, Problem, Table};
+use std::collections::BTreeMap;
+
+fn fits(cell: &Cell, kind: Kind) -> bool {
+    match (cell, kind) {
+        (Cell::Null, _) => true,
+        (Cell::Bool(_), Kind::Bool) => true,
+        (Cell::Int(_), Kind::Int) => true,
+        (Cell::Float(_), Kind::Float) => true,
+        (Cell::Text(_), Kind::Text) => true,
+        _ => false,
+    }
+}
+
+fn is_sound(table: &Table) -> bool {
+    let size = table.len();
+    for column in &table.columns {
+        if column.cells.len() != size { return false; }
+        for cell in &column.cells {
+            if !fits(cell, column.kind) { return false; }
+        }
+    }
+    true
+}
+
+fn find<'a>(tables: &'a [Table], name: &str, at: usize) -> Result<&'a Table, Error> {
+    for table in tables {
+        if same_name(table.name.as_str(), name) {
+            return if is_sound(table) { Ok(table) } else { fault(at, Problem::BadTable) };
+        }
+    }
+    fault(at, Problem::UnknownTable)
+}
+
+fn place<'a>(source: &'a Source, tables: &'a [Table], done: &'a [Table]) -> Result<Place<'a>, Error> {
+    let table = match &source.origin {
+        Origin::Named(name) => find(tables, name.as_str(), source.at)?,
+        Origin::Query(index) => match done.get(*index) {
+            Some(table) => table,
+            None => return fault(source.at, Problem::UnknownTable),
+        },
+    };
+    Ok(Place { alias: source.alias.as_str(), table, using: &source.using })
+}
+
+fn places<'a>(sources: &'a [Source], tables: &'a [Table], done: &'a [Table]) -> Result<Vec<Place<'a>>, Error> {
+    let mut found = Vec::with_capacity(sources.len());
+    for source in sources { found.push(place(source, tables, done)?); }
+    Ok(found)
+}
+
+/// Rows made of one row from each source.
+#[derive(Drop)]
+struct Rows {
+    picks: Picks,
+    size: usize,
+}
+
+fn some_rows(size: usize) -> Vec<Option<usize>> {
+    let mut rows = Vec::with_capacity(size);
+    let mut row = 0usize;
+    while row < size {
+        rows.push(Some(row));
+        row += 1;
+    }
+    rows
+}
+
+fn numbers(size: usize) -> Vec<usize> {
+    let mut rows = Vec::with_capacity(size);
+    let mut row = 0usize;
+    while row < size {
+        rows.push(row);
+        row += 1;
+    }
+    rows
+}
+
+fn kept_rows(rows: &[Option<usize>], wanted: &[usize]) -> Vec<Option<usize>> {
+    let mut kept = Vec::with_capacity(wanted.len());
+    for row in wanted { kept.push(if *row < rows.len() { rows[*row] } else { None }); }
+    kept
+}
+
+fn keep(rows: Rows, wanted: &[usize]) -> Rows {
+    let mut picks = Vec::with_capacity(rows.picks.len());
+    for source in &rows.picks { picks.push(kept_rows(source, wanted)); }
+    Rows { picks, size: wanted.len() }
+}
+
+// ---- Joins
+
+/// A row's join key, or None if a part of it is null.
+fn join_key<'a>(cells: Vec<Rank<'a>>) -> Option<Vec<Rank<'a>>> {
+    for cell in &cells {
+        if let Rank::NullFirst = cell { return None; }
+    }
+    Some(cells)
+}
+
+fn ranked(cell: &Cell) -> Rank<'_> {
+    rank(cell, Direction { descending: false, nulls_first: true })
+}
+
+fn table_rank<'a>(table: &'a Table, column: usize, row: Option<usize>) -> Rank<'a> {
+    let Some(row) = row else { return Rank::NullFirst; };
+    if column >= table.columns.len() { return Rank::NullFirst; }
+    let cells = &table.columns[column].cells;
+    if row < cells.len() { ranked(&cells[row]) } else { Rank::NullFirst }
+}
+
+fn right_key<'a>(table: &'a Table, pairs: &[Pair], row: usize) -> Option<Vec<Rank<'a>>> {
+    let mut cells = Vec::with_capacity(pairs.len());
+    for pair in pairs { cells.push(table_rank(table, pair.right, Some(row))); }
+    join_key(cells)
+}
+
+fn right_keys<'a>(table: &'a Table, pairs: &[Pair]) -> Vec<Option<Vec<Rank<'a>>>> {
+    let mut keys = Vec::with_capacity(table.len());
+    let mut row = 0usize;
+    let size = table.len();
+    while row < size {
+        keys.push(right_key(table, pairs, row));
+        row += 1;
+    }
+    keys
+}
+
+fn picked(picks: &[Vec<Option<usize>>], source: usize, row: usize) -> Option<usize> {
+    if source >= picks.len() { return None; }
+    let rows = &picks[source];
+    if row < rows.len() { rows[row] } else { None }
+}
+
+fn left_key<'a>(places: &[Place<'a>], picks: &[Vec<Option<usize>>], pairs: &[Pair], row: usize) -> Option<Vec<Rank<'a>>> {
+    let mut cells = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        cells.push(match places.get(pair.source) {
+            Some(place) => table_rank(place.table, pair.left, picked(picks, pair.source, row)),
+            None => Rank::NullFirst,
+        });
+    }
+    join_key(cells)
+}
+
+/// A row of the join: a row of its left side, one of its right side, or both.
+type Match = (Option<usize>, Option<usize>);
+
+/// Add the pairs of a left row with each candidate for which the condition holds.
+fn matches<'a>(found: Vec<Match>, on: &'a [Step], env: Env<'a>, row: usize, candidates: &[usize], outer: bool)
+    -> Result<Vec<Match>, Error>
+{
+    let mut found = found;
+    let mut any = false;
+    for other in candidates {
+        let Env { places, picks, right: _, done } = env;
+        if holds(on, Env { places, picks, right: Some(*other), done }, row)? {
+            found.push((Some(row), Some(*other)));
+            any = true;
+        }
+    }
+    if outer && !any { found.push((Some(row), None)); }
+    Ok(found)
+}
+
+/// Mark the right rows that have a match.
+fn matched(found: &[Match], size: usize) -> Vec<bool> {
+    let mut flags = Vec::with_capacity(size);
+    let mut row = 0usize;
+    while row < size {
+        flags.push(false);
+        row += 1;
+    }
+    for pair in found {
+        if let Some(other) = pair.1 {
+            if other < flags.len() { flags[other] = true; }
+        }
+    }
+    flags
+}
+
+/// Add the right rows without a match, after all others.
+fn unmatched(found: Vec<Match>, size: usize) -> Vec<Match> {
+    let flags = matched(&found, size);
+    let mut found = found;
+    let mut row = 0usize;
+    for flag in &flags {
+        if !*flag { found.push((None, Some(row))); }
+        row += 1;
+    }
+    found
+}
+
+fn joined(rows: Rows, found: &[Match]) -> Rows {
+    let mut picks = Vec::with_capacity(rows.picks.len());
+    for source in &rows.picks {
+        let mut kept = Vec::with_capacity(found.len());
+        for pair in found {
+            kept.push(match pair.0 { Some(row) => if row < source.len() { source[row] } else { None }, None => None });
+        }
+        picks.push(kept);
+    }
+    let mut last = Vec::with_capacity(found.len());
+    for pair in found { last.push(pair.1); }
+    picks.push(last);
+    Rows { picks, size: found.len() }
+}
+
+fn keeps_left(join: JoinKind) -> bool {
+    match join { JoinKind::Left => true, JoinKind::Full => true, _ => false }
+}
+
+fn keeps_right(join: JoinKind) -> bool {
+    match join { JoinKind::Right => true, JoinKind::Full => true, _ => false }
+}
+
+/// Join the rows so far with the last place, in the order of the left rows and then the right rows.
+fn join(rows: Rows, places: &[Place<'_>], done: &[Table], on: &[Step], source: &Source, max_pairs: usize)
+    -> Result<Rows, Error>
+{
+    let count = rows.picks.len();
+    if count >= places.len() { return Ok(rows); }
+    let table = places[count].table;
+    let pairs = equal_columns(on, places, count);
+    let all = numbers(table.len());
+    let keys = if pairs.is_empty() { Vec::new() } else { right_keys(table, &pairs) };
+    let index = buckets(&keys);
+    let env = Env { places, picks: &rows.picks, right: None, done };
+    let mut left = max_pairs;
+    let mut found = Vec::new();
+    let mut row = 0usize;
+    while row < rows.size {
+        let key = left_key(places, &rows.picks, &pairs, row);
+        let candidates: &[usize] = if pairs.is_empty() { &all } else { bucket(&index, &key) };
+        if candidates.len() > left { return fault(source.at, Problem::TooManyRows); }
+        left -= candidates.len();
+        found = matches(found, on, env, row, candidates, keeps_left(source.join))?;
+        row += 1;
+    }
+    if keeps_right(source.join) { found = unmatched(found, table.len()); }
+    Ok(joined(rows, &found))
+}
+
+fn bucket<'b, 'a>(index: &'b BTreeMap<&'b Vec<Rank<'a>>, Vec<usize>>, key: &'b Option<Vec<Rank<'a>>>) -> &'b [usize] {
+    match key {
+        Some(it) => match index.get(&it) { Some(rows) => rows, None => &[] },
+        None => &[],
+    }
+}
+
+/// The rows of all sources joined from left to right.
+fn join_all(sources: &[Source], places: &[Place<'_>], scope: Scope<'_>, max_pairs: usize) -> Result<Rows, Error> {
+    let mut rows = Rows { picks: Vec::new(), size: 1 };
+    let mut index = 0usize;
+    for source in sources {
+        if index >= places.len() { return Ok(rows); }
+        let seen = &places[..index + 1];
+        let part = Scope { places: seen, done: scope.done, values: scope.values };
+        let on = if source.using.is_empty() {
+            condition(&source.on, part)?
+        } else {
+            let steps = using_condition(&source.using, &places[..index], &places[index], source.at)?;
+            is_condition(&steps, part)?;
+            steps
+        };
+        rows = join(rows, seen, scope.done, &on, source, max_pairs)?;
+        index += 1;
+    }
+    Ok(rows)
+}
+
+// ---- Groups
+
+fn columns_for<'a>(list: &'a [Vec<Step>], scope: Scope<'a>, rows: &'a Rows) -> Result<Vec<Column>, Error> {
+    let env = Env { places: scope.places, picks: &rows.picks, right: None, done: scope.done };
+    let mut columns = Vec::with_capacity(list.len());
+    for steps in list {
+        let kind = or_text(infer(steps, scope)?);
+        columns.push(Column { name: String::new(), kind, cells: column(steps, env, rows.size, kind)? });
+    }
+    Ok(columns)
+}
+
+fn cells_of(columns: &[Column]) -> Vec<Vec<Cell>> {
+    let mut cells = Vec::with_capacity(columns.len());
+    for column in columns { cells.push(column.cells.clone()); }
+    cells
+}
+
+/// Each group's rows, in the order of the keys. Without keys, all rows are one group, even if there are none.
+fn groups_of(columns: &[Column], size: usize) -> Vec<Vec<usize>> {
+    if columns.is_empty() { return vec![numbers(size)]; }
+    let cells = cells_of(columns);
+    grouped(row_keys(&cells, &[], size))
+}
+
+fn first_row(group: &[usize]) -> usize {
+    match group.first() { Some(row) => *row, None => 0 }
+}
+
+fn cell(cells: &[Cell], row: usize) -> Cell {
+    if row < cells.len() { cells[row].clone() } else { Cell::Null }
+}
+
+fn bound_summary(summary: &Summary, scope: Scope<'_>) -> Result<Summary, Error> {
+    let input = bind(&summary.input, scope)?;
+    let filter = condition(&summary.filter, scope)?;
+    Ok(Summary { total: summary.total, distinct: summary.distinct, input, filter, at: summary.at })
+}
+
+fn summary_column(summary: &Summary, scope: Scope<'_>, rows: &Rows, groups: &[Vec<usize>]) -> Result<Column, Error> {
+    let summary = bound_summary(summary, scope)?;
+    let input = if summary.input.is_empty() { None } else { infer(&summary.input, scope)? };
+    let kind = total_kind(&summary, input)?;
+    let env = Env { places: scope.places, picks: &rows.picks, right: None, done: scope.done };
+    let mut cells = Vec::with_capacity(groups.len());
+    for group in groups { cells.push(crate::cells::settle(total(&summary, env, group)?, kind)); }
+    Ok(Column { name: String::new(), kind, cells })
+}
+
+/// One row for each group: its keys, then its aggregates.
+fn group_table(keys: &[Vec<Step>], summaries: &[Summary], scope: Scope<'_>, rows: &Rows) -> Result<(Table, usize), Error> {
+    let parts = columns_for(keys, scope, rows)?;
+    let groups = groups_of(&parts, rows.size);
+    let mut columns = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let mut cells = Vec::with_capacity(groups.len());
+        for group in &groups { cells.push(cell(&part.cells, first_row(group))); }
+        columns.push(Column { name: String::new(), kind: part.kind, cells });
+    }
+    for summary in summaries { columns.push(summary_column(summary, scope, rows, &groups)?); }
+    Ok((Table { name: String::new(), columns }, groups.len()))
+}
+
+fn regroup_outputs(found: &[Output], keys: &[Vec<Step>]) -> Result<Vec<Output>, Error> {
+    let mut output = Vec::with_capacity(found.len());
+    for it in found { output.push(Output { steps: regroup(&it.steps, keys)?, name: it.name.clone() }); }
+    Ok(output)
+}
+
+/// An ORDER BY expression with its direction.
+#[derive(Drop)]
+struct Sorting {
+    steps: Vec<Vec<Step>>,
+    directions: Vec<Direction>,
+}
+
+fn sorting(orders: &[Order], found: &[Output], scope: Scope<'_>) -> Result<Sorting, Error> {
+    let mut steps = Vec::with_capacity(orders.len());
+    let mut directions = Vec::with_capacity(orders.len());
+    for order in orders {
+        steps.push(bind_order(&order.steps, found, scope)?);
+        directions.push(Direction { descending: order.descending, nulls_first: order.nulls_first });
+    }
+    Ok(Sorting { steps, directions })
+}
+
+fn regroup_all(list: &[Vec<Step>], keys: &[Vec<Step>]) -> Result<Vec<Vec<Step>>, Error> {
+    let mut output = Vec::with_capacity(list.len());
+    for steps in list { output.push(regroup(steps, keys)?); }
+    Ok(output)
+}
+
+// ---- Results
+
+/// A LIMIT or OFFSET, or None without one.
+fn count(steps: &[Step], scope: Scope<'_>) -> Result<Option<usize>, Error> {
+    if steps.is_empty() { return Ok(None); }
+    let part = Scope { places: &[], done: scope.done, values: scope.values };
+    let bound = bind(steps, part)?;
+    let _ = infer(&bound, part)?;
+    let env = Env { places: &[], picks: &[], right: None, done: scope.done };
+    match crate::cells::owned(value(&bound, env, 0))? {
+        Cell::Null => Ok(None),
+        Cell::Int(it) => if it >= 0 { Ok(Some(it as usize)) } else { fault(place_of(steps), Problem::Limit) },
+        _ => fault(place_of(steps), Problem::Limit),
+    }
+}
+
+/// The rows from number `skipped` on, at most `limit` of them.
+fn part(rows: &[usize], skipped: usize, limit: usize) -> Vec<usize> {
+    let mut output = Vec::new();
+    let mut place = 0usize;
+    for row in rows {
+        if place >= skipped && place - skipped < limit { output.push(*row); }
+        place += 1;
+    }
+    output
+}
+
+fn pick_cells(cells: &[Cell], rows: &[usize]) -> Vec<Cell> {
+    let mut output = Vec::with_capacity(rows.len());
+    for row in rows { output.push(cell(cells, *row)); }
+    output
+}
+
+fn pick(columns: &[Column], rows: &[usize]) -> Vec<Column> {
+    let mut output = Vec::with_capacity(columns.len());
+    for column in columns {
+        output.push(Column { name: column.name.clone(), kind: column.kind, cells: pick_cells(&column.cells, rows) });
+    }
+    output
+}
+
+fn named(columns: Vec<Column>, found: &[Output]) -> Vec<Column> {
+    let mut output = Vec::with_capacity(columns.len());
+    let mut index = 0usize;
+    for column in columns {
+        let name = match found.get(index) { Some(it) => it.name.clone(), None => String::new() };
+        output.push(Column { name, kind: column.kind, cells: column.cells });
+        index += 1;
+    }
+    output
+}
+
+fn steps_of(found: &[Output]) -> Vec<Vec<Step>> {
+    let mut list = Vec::with_capacity(found.len());
+    for output in found { list.push(output.steps.clone()); }
+    list
+}
+
+/// The order of the answer's rows, after DISTINCT and ORDER BY.
+fn arranged(columns: &[Column], keys: &[Column], directions: &[Direction], size: usize, distinct: bool) -> Vec<usize> {
+    let rows = if distinct {
+        let cells = cells_of(columns);
+        firsts(&row_keys(&cells, &[], size))
+    } else {
+        numbers(size)
+    };
+    if keys.is_empty() { return rows; }
+    let cells = cells_of(&pick(keys, &rows));
+    let order = sorted(row_keys(&cells, directions, rows.len()));
+    let mut output = Vec::with_capacity(order.len());
+    for place in &order { if *place < rows.len() { output.push(rows[*place]); } }
+    output
+}
+
+/// Evaluate the outputs, then apply DISTINCT, ORDER BY, OFFSET and LIMIT.
+fn finish(found: &[Output], order: &Sorting, distinct: bool, query: &Query, scope: Scope<'_>, rows: &Rows) -> Result<Table, Error> {
+    let steps = steps_of(found);
+    let columns = named(columns_for(&steps, scope, rows)?, found);
+    let keys = columns_for(&order.steps, scope, rows)?;
+    let limit = match count(&query.limit, scope)? { Some(it) => it, None => usize::MAX };
+    let skipped = match count(&query.offset, scope)? { Some(it) => it, None => 0 };
+    let places = arranged(&columns, &keys, &order.directions, rows.size, distinct);
+    Ok(Table { name: String::new(), columns: pick(&columns, &part(&places, skipped, limit)) })
+}
+
+fn is_grouped(having: &[Step], summaries: &[Summary], groups: &[Vec<Step>]) -> bool {
+    !having.is_empty() || !summaries.is_empty() || !groups.is_empty()
+}
+
+fn select(sql: &[u8], query: &Query, select: &Select, scope: Scope<'_>, tables: &[Table], max_pairs: usize) -> Result<Table, Error> {
+    let found = places(&select.sources, tables, scope.done)?;
+    let scope = Scope { places: &found, done: scope.done, values: scope.values };
+    let filter = condition(&select.filter, scope)?;
+    let named = outputs(sql, &select.items, scope)?;
+    let rows = join_all(&select.sources, &found, scope, max_pairs)?;
+    let kept = passing(&filter, Env { places: &found, picks: &rows.picks, right: None, done: scope.done }, rows.size)?;
+    let rows = keep(rows, &kept);
+    let order = sorting(&query.orders, &named, scope)?;
+    if !is_grouped(&select.having, &query.summaries, &select.groups) {
+        return finish(&named, &order, select.distinct, query, scope, &rows);
+    }
+    let keys = bind_groups(&select.groups, &named, scope)?;
+    let having = regroup(&bind(&select.having, scope)?, &keys)?;
+    let named = regroup_outputs(&named, &keys)?;
+    let order = Sorting { steps: regroup_all(&order.steps, &keys)?, directions: order.directions };
+    let (table, size) = group_table(&keys, &query.summaries, scope, &rows)?;
+    let one = [Place { alias: "", table: &table, using: &[] }];
+    let scope = Scope { places: &one, done: scope.done, values: scope.values };
+    is_condition(&having, scope)?;
+    let rows = Rows { picks: vec![some_rows(size)], size };
+    let kept = passing(&having, Env { places: &one, picks: &rows.picks, right: None, done: scope.done }, size)?;
+    let rows = keep(rows, &kept);
+    finish(&named, &order, select.distinct, query, scope, &rows)
+}
+
+// ---- Set operations
+
+fn append(left: &Column, right: &Column, at: usize) -> Result<Column, Error> {
+    let kind = match crate::functions::join_kinds(Some(left.kind), Some(right.kind)) {
+        Ok(Some(kind)) => kind,
+        _ => return fault(at, Problem::Kind),
+    };
+    let mut cells = Vec::with_capacity(left.cells.len());
+    for cell in &left.cells { cells.push(crate::cells::settle(cell.clone(), kind)); }
+    for cell in &right.cells { cells.push(crate::cells::settle(cell.clone(), kind)); }
+    Ok(Column { name: left.name.clone(), kind, cells })
+}
+
+/// Both tables' rows, the left ones first.
+fn stacked(left: &Table, right: &Table, at: usize) -> Result<Vec<Column>, Error> {
+    if left.columns.len() != right.columns.len() { return fault(at, Problem::ColumnCount); }
+    let mut columns = Vec::with_capacity(left.columns.len());
+    let mut index = 0usize;
+    for column in &left.columns {
+        match right.columns.get(index) {
+            Some(other) => columns.push(append(column, other, at)?),
+            None => return fault(at, Problem::ColumnCount),
+        }
+        index += 1;
+    }
+    Ok(columns)
+}
+
+fn combine(op: SetOp, left: &Table, right: &Table, at: usize) -> Result<Table, Error> {
+    let columns = stacked(left, right, at)?;
+    let size = left.len();
+    let whole = crate::lexer::go(usize::MAX, size, right.len());
+    if let SetOp::UnionAll = op { return Ok(Table { name: String::new(), columns }); }
+    let cells = cells_of(&columns);
+    let keys = row_keys(&cells, &[], whole);
+    let middle = if size <= keys.len() { size } else { keys.len() };
+    let (first, second) = (&keys[..middle], &keys[middle..]);
+    let rows = match op {
+        SetOp::Intersect => filtered(first, second, true),
+        SetOp::Except => filtered(first, second, false),
+        _ => firsts(&keys),
+    };
+    Ok(Table { name: String::new(), columns: pick(&columns, &rows) })
+}
+
+/// ORDER BY and LIMIT on a finished table.
+fn whole(table: &Table, query: &Query, scope: Scope<'_>) -> Result<Table, Error> {
+    let one = [Place { alias: "", table, using: &[] }];
+    let scope = Scope { places: &one, done: scope.done, values: scope.values };
+    if !query.summaries.is_empty() { return fault(query.at, Problem::MisplacedAggregate); }
+    let mut found = Vec::with_capacity(table.columns.len());
+    let mut index = 0usize;
+    for column in &table.columns {
+        found.push(Output { steps: vec![Step { op: Op::Column(0, index), at: query.at }], name: column.name.clone() });
+        index += 1;
+    }
+    let order = sorting(&query.orders, &found, scope)?;
+    let rows = Rows { picks: vec![some_rows(table.len())], size: table.len() };
+    finish(&found, &order, false, query, scope, &rows)
+}
+
+fn table_at(done: &[Table], index: usize, at: usize) -> Result<&Table, Error> {
+    match done.get(index) {
+        Some(table) => Ok(table),
+        None => fault(at, Problem::UnknownTable),
+    }
+}
+
+fn answer(sql: &[u8], query: &Query, scope: Scope<'_>, tables: &[Table], max_pairs: usize) -> Result<Table, Error> {
+    match &query.body {
+        Body::Select(it) => select(sql, query, it, scope, tables, max_pairs),
+        Body::Whole(index) => whole(table_at(scope.done, *index, query.at)?, query, scope),
+        Body::Combine(op, left, right) => {
+            let first = table_at(scope.done, *left, query.at)?;
+            let second = table_at(scope.done, *right, query.at)?;
+            let table = combine(*op, first, second, query.at)?;
+            whole(&table, query, scope)
+        }
+    }
+}
+
+/// Run every query in order. The last one's answer is the result.
+pub(crate) fn run(sql: &[u8], queries: &[Query], tables: &[Table], values: &[Cell], max_pairs: usize) -> Result<Table, Error> {
+    let mut done: Vec<Table> = Vec::with_capacity(queries.len());
+    for query in queries {
+        let table = answer(sql, query, Scope { places: &[], done: &done, values }, tables, max_pairs)?;
+        done.push(table);
+    }
+    match done.pop() {
+        Some(table) => Ok(table),
+        None => fault(0, Problem::Expected(crate::Wanted::Select)),
+    }
+}

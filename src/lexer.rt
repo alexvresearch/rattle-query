@@ -1,0 +1,361 @@
+//! Text to tokens.
+
+use crate::{Error, Problem};
+
+/// Reserved words, except that a few may still name a column.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Key {
+    Plain,
+    Select, Distinct, All, From, As, Where, Group, By, Having, Order, Asc, Desc,
+    Nulls, First, Last, Limit, Offset, Join, Inner, Left, Right, Full, Outer, Cross,
+    On, Using, Union, Intersect, Except, With, Case, When, Then, Else, End, And,
+    Or, Not, In, Is, Null, True, False, Between, Like, ILike, Cast, Exists,
+    Filter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Mark {
+    Open, Close, Comma, Dot, Semicolon, Parameter, Star, Plus, Minus, Slash, Percent, Pipes,
+    Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
+}
+
+#[derive(Clone, Debug, PartialEq, Drop)]
+pub(crate) enum Token {
+    Word(Key, String),
+    Quoted(String),
+    Text(String),
+    Int(i64),
+    Float(f64),
+    Mark(Mark),
+    End,
+}
+
+#[derive(Clone, Debug, PartialEq, Drop)]
+pub(crate) struct Lexeme {
+    pub token: Token,
+    pub at: usize,
+    pub end: usize,
+}
+
+pub(crate) fn same(left: &str, right: &str) -> bool {
+    PartialEq::eq(&left, &right)
+}
+
+fn raise(byte: u8) -> u8 {
+    if byte >= b'a' && byte <= b'z' { byte - 32 } else { byte }
+}
+
+/// Letters a to z as capitals. Other bytes stay.
+pub(crate) fn raised(bytes: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(bytes.len());
+    for byte in bytes { output.push(raise(*byte)); }
+    output
+}
+
+/// Whether two names are the same in any ASCII case.
+pub(crate) fn same_name(left: &str, right: &str) -> bool {
+    same(spelling(&raised(left.as_bytes())).as_str(), spelling(&raised(right.as_bytes())).as_str())
+}
+
+pub(crate) fn spelling(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => String::from(text),
+        Err(_) => String::new(),
+    }
+}
+
+/// The word in capitals.
+pub(crate) fn keyword(word: &str) -> Key {
+    if same(word, "SELECT") { return Key::Select; }
+    if same(word, "DISTINCT") { return Key::Distinct; }
+    if same(word, "ALL") { return Key::All; }
+    if same(word, "FROM") { return Key::From; }
+    if same(word, "AS") { return Key::As; }
+    if same(word, "WHERE") { return Key::Where; }
+    if same(word, "GROUP") { return Key::Group; }
+    if same(word, "BY") { return Key::By; }
+    if same(word, "HAVING") { return Key::Having; }
+    if same(word, "ORDER") { return Key::Order; }
+    if same(word, "ASC") { return Key::Asc; }
+    if same(word, "DESC") { return Key::Desc; }
+    if same(word, "NULLS") { return Key::Nulls; }
+    if same(word, "FIRST") { return Key::First; }
+    if same(word, "LAST") { return Key::Last; }
+    if same(word, "LIMIT") { return Key::Limit; }
+    if same(word, "OFFSET") { return Key::Offset; }
+    if same(word, "JOIN") { return Key::Join; }
+    if same(word, "INNER") { return Key::Inner; }
+    if same(word, "LEFT") { return Key::Left; }
+    if same(word, "RIGHT") { return Key::Right; }
+    if same(word, "FULL") { return Key::Full; }
+    if same(word, "OUTER") { return Key::Outer; }
+    if same(word, "CROSS") { return Key::Cross; }
+    if same(word, "ON") { return Key::On; }
+    if same(word, "USING") { return Key::Using; }
+    if same(word, "UNION") { return Key::Union; }
+    if same(word, "INTERSECT") { return Key::Intersect; }
+    if same(word, "EXCEPT") { return Key::Except; }
+    if same(word, "WITH") { return Key::With; }
+    if same(word, "CASE") { return Key::Case; }
+    if same(word, "WHEN") { return Key::When; }
+    if same(word, "THEN") { return Key::Then; }
+    if same(word, "ELSE") { return Key::Else; }
+    if same(word, "END") { return Key::End; }
+    if same(word, "AND") { return Key::And; }
+    if same(word, "OR") { return Key::Or; }
+    if same(word, "NOT") { return Key::Not; }
+    if same(word, "IN") { return Key::In; }
+    if same(word, "IS") { return Key::Is; }
+    if same(word, "NULL") { return Key::Null; }
+    if same(word, "TRUE") { return Key::True; }
+    if same(word, "FALSE") { return Key::False; }
+    if same(word, "BETWEEN") { return Key::Between; }
+    if same(word, "LIKE") { return Key::Like; }
+    if same(word, "ILIKE") { return Key::ILike; }
+    if same(word, "CAST") { return Key::Cast; }
+    if same(word, "EXISTS") { return Key::Exists; }
+    if same(word, "FILTER") { return Key::Filter; }
+    Key::Plain
+}
+
+fn letter(byte: u8) -> bool {
+    byte == b'_' || (byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z') || byte >= 128
+}
+
+fn digit(byte: u8) -> bool {
+    byte >= b'0' && byte <= b'9'
+}
+
+fn space(byte: u8) -> bool {
+    byte == b' ' || byte == b'\t' || byte == b'\r' || byte == b'\n'
+}
+
+#[derive(Clone, Copy, Drop)]
+enum Class { Digits, Word, Line }
+
+fn belongs(class: Class, byte: u8) -> bool {
+    match class {
+        Class::Digits => digit(byte),
+        Class::Word => letter(byte) || digit(byte),
+        Class::Line => byte != b'\n',
+    }
+}
+
+/// `at + count`, but at most `limit`.
+pub(crate) fn go(limit: usize, at: usize, count: usize) -> usize {
+    if at < limit && count <= limit - at { at + count } else { limit }
+}
+
+/// How many bytes at the start belong to the class.
+fn span(bytes: &[u8], class: Class) -> usize {
+    let mut count = 0usize;
+    for byte in bytes {
+        if !belongs(class, *byte) { return count; }
+        count += 1;
+    }
+    count
+}
+
+/// Where the bytes of a class that begin at `start` end.
+fn past(bytes: &[u8], start: usize, class: Class) -> usize {
+    go(bytes.len(), start, span(rest(bytes, start), class))
+}
+
+fn rest(bytes: &[u8], start: usize) -> &[u8] {
+    if start <= bytes.len() { &bytes[start..] } else { &bytes[bytes.len()..] }
+}
+
+pub(crate) fn byte_at(bytes: &[u8], at: usize) -> u8 {
+    if at < bytes.len() { bytes[at] } else { 0 }
+}
+
+/// The length of a comment's text and its end mark.
+fn comment(bytes: &[u8]) -> Option<usize> {
+    let mut star = false;
+    let mut count = 0usize;
+    for byte in bytes {
+        count += 1;
+        if star && *byte == b'/' { return Some(count); }
+        star = *byte == b'*';
+    }
+    None
+}
+
+/// Past one white space or comment, or None at a token.
+fn gap(bytes: &[u8], at: usize) -> Result<Option<usize>, Error> {
+    let size = bytes.len();
+    let first = byte_at(bytes, at);
+    if space(first) { return Ok(Some(go(size, at, 1))); }
+    let second = byte_at(bytes, go(size, at, 1));
+    if first == b'-' && second == b'-' { return Ok(Some(past(bytes, at, Class::Line))); }
+    if first == b'/' && second == b'*' {
+        let inside = go(size, at, 2);
+        return match comment(rest(bytes, inside)) {
+            Some(count) => Ok(Some(go(size, inside, count))),
+            None => Err(Error { at, problem: Problem::Unclosed }),
+        };
+    }
+    Ok(None)
+}
+
+/// The first token's place, after white space and comments.
+fn skip(bytes: &[u8], start: usize) -> Result<usize, Error> {
+    let mut at = start;
+    for _byte in bytes {
+        match gap(bytes, at)? {
+            Some(next) => at = next,
+            None => return Ok(at),
+        }
+    }
+    Ok(at)
+}
+
+/// Scan after the opening quote. Two quotes stand for one. The count includes the last quote.
+fn quoted(bytes: &[u8], quote: u8) -> Option<(Vec<u8>, usize)> {
+    let mut text = Vec::new();
+    let mut pending = false;
+    let mut count = 0usize;
+    for byte in bytes {
+        if pending {
+            if *byte != quote { return Some((text, count)); }
+            text.push(*byte);
+            pending = false;
+        } else if *byte == quote {
+            pending = true;
+        } else {
+            text.push(*byte);
+        }
+        count += 1;
+    }
+    if pending { Some((text, count)) } else { None }
+}
+
+/// Accumulate in a wider type so the next digit can't overflow before the check.
+pub(crate) fn whole(bytes: &[u8], most: u128) -> Option<u128> {
+    if bytes.is_empty() { return None; }
+    let mut number = 0u128;
+    for byte in bytes {
+        if !digit(*byte) { return None; }
+        number = number * 10 + (*byte - b'0') as u128;
+        if number > most { return None; }
+    }
+    Some(number)
+}
+
+fn fraction(bytes: &[u8], at: usize) -> (usize, bool) {
+    if byte_at(bytes, at) != b'.' { return (at, false); }
+    (past(bytes, go(bytes.len(), at, 1), Class::Digits), true)
+}
+
+/// The end of an exponent, or None if there is none.
+fn exponent(bytes: &[u8], at: usize) -> Option<usize> {
+    let size = bytes.len();
+    let mark = byte_at(bytes, at);
+    if mark != b'e' && mark != b'E' { return None; }
+    let next = go(size, at, 1);
+    let sign = byte_at(bytes, next);
+    let start = if sign == b'+' || sign == b'-' { go(size, next, 1) } else { next };
+    if digit(byte_at(bytes, start)) { Some(past(bytes, start, Class::Digits)) } else { None }
+}
+
+/// The end of a number, and whether it has a fraction or an exponent.
+fn number_end(bytes: &[u8], start: usize) -> (usize, bool) {
+    let (end, real) = fraction(bytes, past(bytes, start, Class::Digits));
+    match exponent(bytes, end) {
+        Some(last) => (last, true),
+        None => (end, real),
+    }
+}
+
+fn number(bytes: &[u8], real: bool, at: usize) -> Result<Token, Error> {
+    if real {
+        return match crate::cells::read_float(bytes) {
+            Some(value) => Ok(Token::Float(value)),
+            None => Err(Error { at, problem: Problem::Number }),
+        };
+    }
+    match whole(bytes, 9223372036854775807) {
+        Some(value) => Ok(Token::Int(value as i64)),
+        None => Err(Error { at, problem: Problem::Number }),
+    }
+}
+
+fn mark(first: u8, second: u8) -> Option<(Mark, usize)> {
+    match first {
+        b'(' => Some((Mark::Open, 1)),
+        b')' => Some((Mark::Close, 1)),
+        b',' => Some((Mark::Comma, 1)),
+        b'.' => Some((Mark::Dot, 1)),
+        b';' => Some((Mark::Semicolon, 1)),
+        b'?' => Some((Mark::Parameter, 1)),
+        b'*' => Some((Mark::Star, 1)),
+        b'+' => Some((Mark::Plus, 1)),
+        b'-' => Some((Mark::Minus, 1)),
+        b'/' => Some((Mark::Slash, 1)),
+        b'%' => Some((Mark::Percent, 1)),
+        b'|' => if second == b'|' { Some((Mark::Pipes, 2)) } else { None },
+        b'=' => Some((Mark::Equal, if second == b'=' { 2 } else { 1 })),
+        b'!' => if second == b'=' { Some((Mark::NotEqual, 2)) } else { None },
+        b'<' => {
+            if second == b'=' { return Some((Mark::LessEqual, 2)); }
+            if second == b'>' { return Some((Mark::NotEqual, 2)); }
+            Some((Mark::Less, 1))
+        }
+        b'>' => if second == b'=' { Some((Mark::GreaterEqual, 2)) } else { Some((Mark::Greater, 1)) },
+        _ => None,
+    }
+}
+
+fn quote_token(bytes: &[u8], at: usize, quote: u8) -> Result<Lexeme, Error> {
+    match quoted(rest(bytes, go(bytes.len(), at, 1)), quote) {
+        Some((text, count)) => {
+            let text = spelling(&text);
+            let token = if quote == b'"' { Token::Quoted(text) } else { Token::Text(text) };
+            Ok(Lexeme { token, at, end: go(bytes.len(), go(bytes.len(), at, 1), count) })
+        }
+        None => Err(Error { at, problem: Problem::Unclosed }),
+    }
+}
+
+/// The bytes from `at` up to `end`.
+pub(crate) fn between(bytes: &[u8], at: usize, end: usize) -> &[u8] {
+    if at <= end && end <= bytes.len() { &bytes[at..end] } else { rest(bytes, bytes.len()) }
+}
+
+fn word(bytes: &[u8], at: usize) -> Lexeme {
+    let end = past(bytes, at, Class::Word);
+    let text = between(bytes, at, end);
+    let key = keyword(spelling(&raised(text)).as_str());
+    Lexeme { token: Token::Word(key, spelling(text)), at, end }
+}
+
+/// The token at this place, which isn't the end.
+fn scan(bytes: &[u8], at: usize) -> Result<Lexeme, Error> {
+    let first = byte_at(bytes, at);
+    let second = byte_at(bytes, go(bytes.len(), at, 1));
+    if first == b'"' || first == b'\'' { return quote_token(bytes, at, first); }
+    if letter(first) { return Ok(word(bytes, at)); }
+    if digit(first) || (first == b'.' && digit(second)) {
+        let (end, real) = number_end(bytes, at);
+        let token = number(between(bytes, at, end), real, at)?;
+        return Ok(Lexeme { token, at, end });
+    }
+    match mark(first, second) {
+        Some((found, size)) => Ok(Lexeme { token: Token::Mark(found), at, end: go(bytes.len(), at, size) }),
+        None => Err(Error { at, problem: Problem::Character }),
+    }
+}
+
+/// All tokens, with one last End.
+pub(crate) fn lex(bytes: &[u8]) -> Result<Vec<Lexeme>, Error> {
+    let mut tokens = Vec::new();
+    let mut at = skip(bytes, 0)?;
+    for _byte in bytes {
+        if at >= bytes.len() { break; }
+        let found = scan(bytes, at)?;
+        at = skip(bytes, found.end)?;
+        tokens.push(found);
+    }
+    tokens.push(Lexeme { token: Token::End, at, end: at });
+    Ok(tokens)
+}

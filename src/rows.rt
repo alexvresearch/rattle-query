@@ -1,0 +1,176 @@
+//! An expression's value for one row.
+
+use crate::binder::{Place, last, takes};
+use crate::cells::{Item, Truth, binary, casted, is_null, known, owned, ranged, truth, unary};
+use crate::functions::call;
+use crate::syntax::{Binary, Op, Step};
+use crate::{Cell, Error, Table};
+
+/// For each source, the row that each joined row takes from it. None is a row of nulls.
+pub(crate) type Picks = Vec<Vec<Option<usize>>>;
+
+#[derive(Clone, Copy, Drop)]
+pub(crate) struct Env<'a> {
+    pub places: &'a [Place<'a>],
+    pub picks: &'a [Vec<Option<usize>>],
+    /// The row of the source after the ones with picks, while a join tests a pair.
+    pub right: Option<usize>,
+    pub done: &'a [Table],
+}
+
+fn row_of(env: Env<'_>, source: usize, row: usize) -> Option<usize> {
+    if source >= env.picks.len() { return env.right; }
+    let rows = &env.picks[source];
+    if row < rows.len() { rows[row] } else { None }
+}
+
+pub(crate) fn cell_at<'a>(places: &'a [Place<'a>], source: usize, column: usize, row: Option<usize>) -> Item<'a> {
+    let Some(row) = row else { return Item::Own(Cell::Null); };
+    if source >= places.len() { return Item::Own(Cell::Null); }
+    let columns = &places[source].table.columns;
+    if column >= columns.len() { return Item::Own(Cell::Null); }
+    let cells = &columns[column].cells;
+    if row < cells.len() { Item::View(&cells[row]) } else { Item::Own(Cell::Null) }
+}
+
+/// Whether a value equals one of the choices. Null means that a null leaves it open.
+fn among<'a>(value: &Item<'_>, choices: &[Item<'_>], at: usize) -> Item<'a> {
+    let mut open = false;
+    for choice in choices {
+        let same: Item<'a> = binary(Binary::Equal, value, choice, at);
+        match truth(&same) {
+            Truth::Yes => return Item::Own(Cell::Bool(true)),
+            Truth::No => {}
+            Truth::Unknown => open = true,
+            Truth::Fault(error) => return Item::Fault(error),
+        }
+    }
+    Item::Own(if open { Cell::Null } else { Cell::Bool(false) })
+}
+
+fn among_cells<'a>(value: &Item<'_>, choices: &[Cell], at: usize) -> Item<'a> {
+    let mut open = false;
+    for choice in choices {
+        let same: Item<'a> = binary(Binary::Equal, value, &Item::View(choice), at);
+        match truth(&same) {
+            Truth::Yes => return Item::Own(Cell::Bool(true)),
+            Truth::No => {}
+            Truth::Unknown => open = true,
+            Truth::Fault(error) => return Item::Fault(error),
+        }
+    }
+    Item::Own(if open { Cell::Null } else { Cell::Bool(false) })
+}
+
+fn first_cells(done: &[Table], index: usize) -> &[Cell] {
+    match done.get(index) {
+        Some(table) => match table.columns.first() {
+            Some(column) => &column.cells,
+            None => &[],
+        },
+        None => &[],
+    }
+}
+
+/// Whether a WHEN applies: its condition holds, or it equals the value after CASE.
+fn applies(value: Option<&Item<'_>>, item: &Item<'_>, at: usize) -> Truth {
+    match value {
+        None => truth(item),
+        Some(it) => {
+            let same = binary(Binary::Equal, it, item, at);
+            truth(&same)
+        }
+    }
+}
+
+/// The answer of the first WHEN that applies, or the last item.
+fn choose<'a>(value: Option<&Item<'_>>, items: &[Item<'a>], at: usize) -> Item<'a> {
+    let mut hit = false;
+    let mut is_test = true;
+    let mut left = items.len();
+    for item in items {
+        if hit || left == 1 { return item.clone(); }
+        if is_test {
+            match applies(value, item, at) {
+                Truth::Yes => hit = true,
+                Truth::Fault(error) => return Item::Fault(error),
+                _ => {}
+            }
+        }
+        is_test = !is_test;
+        left -= 1;
+    }
+    Item::Own(Cell::Null)
+}
+
+/// A step's answer for its arguments.
+fn step_value<'a>(step: &'a Step, env: Env<'a>, row: usize, args: &[Item<'a>]) -> Item<'a> {
+    let at = step.at;
+    match &step.op {
+        Op::Column(source, column) => return cell_at(env.places, *source, *column, row_of(env, *source, row)),
+        Op::Literal(cell) => return Item::View(cell),
+        _ => {}
+    }
+    match (&step.op, args) {
+        (Op::Unary(op), [a]) => unary(*op, a, at),
+        (Op::Binary(op), [a, b]) => binary(*op, a, b, at),
+        (Op::Between, [a, b, c]) => ranged(a, b, c, at),
+        (Op::Cast(kind), [a]) => casted(a, *kind, at),
+        (Op::Within(index), [a]) => among_cells(a, first_cells(env.done, *index), at),
+        (Op::In(_), [a, rest @ ..]) => among(a, rest, at),
+        (Op::Match(_), [a, rest @ ..]) => choose(Some(a), rest, at),
+        (Op::Case(_), _) => choose(None, args, at),
+        (Op::Call(function, _), _) => call(*function, args, at),
+        _ => Item::Own(Cell::Null),
+    }
+}
+
+/// The value of a bound expression for one row.
+pub(crate) fn value<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Item<'a> {
+    let mut stack: Vec<Item<'a>> = Vec::new();
+    for step in steps {
+        let (rest, args) = last(stack, takes(&step.op));
+        let item = step_value(step, env, row, &args);
+        stack = rest;
+        stack.push(item);
+    }
+    match stack.pop() { Some(it) => it, None => Item::Own(Cell::Null) }
+}
+
+/// Whether a condition holds. An empty one always does.
+pub(crate) fn holds<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Result<bool, Error> {
+    if steps.is_empty() { return Ok(true); }
+    let answer = value(steps, env, row);
+    match truth(&answer) {
+        Truth::Yes => Ok(true),
+        Truth::Fault(error) => Err(error),
+        _ => Ok(false),
+    }
+}
+
+/// A column with the expression's value for each row.
+pub(crate) fn column<'a>(steps: &'a [Step], env: Env<'a>, size: usize, kind: crate::Kind) -> Result<Vec<Cell>, Error> {
+    let mut cells = Vec::with_capacity(size);
+    let mut row = 0usize;
+    while row < size {
+        cells.push(crate::cells::settle(owned(value(steps, env, row))?, kind));
+        row += 1;
+    }
+    Ok(cells)
+}
+
+/// The rows for which a condition holds.
+pub(crate) fn passing<'a>(steps: &'a [Step], env: Env<'a>, size: usize) -> Result<Vec<usize>, Error> {
+    let mut rows = Vec::new();
+    let mut row = 0usize;
+    while row < size {
+        if holds(steps, env, row)? { rows.push(row); }
+        row += 1;
+    }
+    Ok(rows)
+}
+
+pub(crate) fn not_null(item: &Item<'_>) -> Result<bool, Error> {
+    let cell = known(item)?;
+    Ok(!is_null(cell))
+}

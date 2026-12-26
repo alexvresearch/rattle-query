@@ -1,0 +1,354 @@
+//! The named functions.
+
+use crate::cells::{Item, compare, concat, give, is_null, known, like, real};
+use crate::lexer::{between, raised, spelling};
+use crate::syntax::Function;
+use crate::{Cell, Error, Kind, Problem};
+use std::cmp::Ordering;
+
+/// Whether a function takes this many arguments.
+pub(crate) fn accepts(function: Function, count: usize) -> bool {
+    match function {
+        Function::Coalesce => count >= 1,
+        Function::Concat => count >= 1,
+        Function::Greatest => count >= 1,
+        Function::Least => count >= 1,
+        Function::NullIf => count == 2,
+        Function::Replace => count == 3,
+        Function::Round => count == 1,
+        Function::Substr => count == 2 || count == 3,
+        _ => count == 1,
+    }
+}
+
+/// The part without spaces at its ends.
+pub(crate) fn strip(text: &[u8], left: bool, right: bool) -> &[u8] {
+    let mut start = 0usize;
+    if left {
+        for byte in text {
+            if *byte != b' ' { break; }
+            start += 1;
+        }
+    }
+    let mut end = text.len();
+    if right {
+        for _byte in text {
+            if end <= start || text[end - 1] != b' ' { break; }
+            end -= 1;
+        }
+    }
+    between(text, start, end)
+}
+
+fn lower(byte: u8) -> u8 {
+    if byte >= b'A' && byte <= b'Z' { byte + 32 } else { byte }
+}
+
+fn lowered(bytes: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(bytes.len());
+    for byte in bytes { output.push(lower(*byte)); }
+    output
+}
+
+fn starts(byte: u8) -> bool {
+    byte < 128 || byte >= 192
+}
+
+/// The number of characters.
+fn characters(text: &[u8]) -> usize {
+    let mut count = 0usize;
+    for byte in text {
+        if starts(*byte) { count += 1; }
+    }
+    count
+}
+
+/// The characters from number `first` up to number `last`, counted from zero.
+fn slice(text: &[u8], first: i128, last: i128) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut place = -1i128;
+    for byte in text {
+        if starts(*byte) { place += 1; }
+        if place >= first && place < last { output.push(*byte); }
+    }
+    output
+}
+
+/// SQLite's rule: positions start at 1, a negative one counts from the end,
+/// and a negative length takes the characters before the position.
+fn window(size: i128, start: i64, length: Option<i64>) -> (i128, i128) {
+    let start = start as i128;
+    let mut first = start - 1;
+    let mut count = match length { Some(it) => it as i128, None => 9223372036854775807 };
+    if start < 0 { first = size + start; }
+    if start == 0 && length.is_some() && count > 0 { count = count - 1; first = 0; }
+    if start == 0 && length.is_none() { first = 0; }
+    if count < 0 { return (first + count, first); }
+    (first, first + count)
+}
+
+/// Replace each part that equals `old`, from left to right. An empty `old` changes nothing.
+fn replaced(text: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
+    if old.is_empty() {
+        output.extend_from_slice(text);
+        return output;
+    }
+    let mut skip = 0usize;
+    let mut place = 0usize;
+    for byte in text {
+        if skip > 0 {
+            skip -= 1;
+        } else if begins(between(text, place, text.len()), old) {
+            output.extend_from_slice(new);
+            skip = old.len() - 1;
+        } else {
+            output.push(*byte);
+        }
+        place += 1;
+    }
+    output
+}
+
+fn begins(text: &[u8], start: &[u8]) -> bool {
+    start.len() <= text.len() && same_bytes(&text[..start.len()], start)
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a == b
+}
+
+fn on_text(function: Function, text: &[u8]) -> Result<Cell, Problem> {
+    match function {
+        Function::Length => Ok(Cell::Int(characters(text) as i64)),
+        Function::Lower => Ok(Cell::Text(spelling(&lowered(text)))),
+        Function::Upper => Ok(Cell::Text(spelling(&raised(text)))),
+        Function::Trim => Ok(Cell::Text(spelling(strip(text, true, true)))),
+        Function::LTrim => Ok(Cell::Text(spelling(strip(text, true, false)))),
+        Function::RTrim => Ok(Cell::Text(spelling(strip(text, false, true)))),
+        _ => Err(Problem::Kind),
+    }
+}
+
+fn on_float(function: Function, value: f64) -> Result<Cell, Problem> {
+    match function {
+        Function::Abs => Ok(Cell::Float(if value < 0.0 { -value } else { value })),
+        Function::Ceil => Ok(Cell::Float(value.ceil())),
+        Function::Floor => Ok(Cell::Float(value.floor())),
+        Function::Round => Ok(Cell::Float(value.round())),
+        Function::Sqrt => if value < 0.0 { Ok(Cell::Null) } else { Ok(Cell::Float(value.sqrt())) },
+        _ => Err(Problem::Kind),
+    }
+}
+
+fn on_int(function: Function, value: i64) -> Result<Cell, Problem> {
+    match function {
+        Function::Abs => match value.checked_abs() { Some(it) => Ok(Cell::Int(it)), None => Err(Problem::Overflow) },
+        Function::Sqrt => on_float(function, crate::cells::rounded(value)),
+        Function::Ceil => Ok(Cell::Int(value)),
+        Function::Floor => Ok(Cell::Int(value)),
+        Function::Round => Ok(Cell::Int(value)),
+        _ => Err(Problem::Kind),
+    }
+}
+
+/// A function of one value, which gives null for null.
+fn single(function: Function, cell: &Cell) -> Result<Cell, Problem> {
+    match cell {
+        Cell::Null => Ok(Cell::Null),
+        Cell::Int(it) => on_int(function, *it),
+        Cell::Float(it) => on_float(function, *it),
+        Cell::Text(it) => on_text(function, it.as_bytes()),
+        Cell::Bool(_) => Err(Problem::Kind),
+    }
+}
+
+fn substr(cells: &[&Cell]) -> Result<Cell, Problem> {
+    let (Some(Cell::Text(text)), Some(Cell::Int(start))) = (at(cells, 0), at(cells, 1)) else { return Err(Problem::Kind); };
+    let length = match at(cells, 2) {
+        Some(Cell::Int(it)) => Some(*it),
+        Some(_) => return Err(Problem::Kind),
+        None => None,
+    };
+    let bytes = text.as_bytes();
+    let (first, last) = window(characters(bytes) as i128, *start, length);
+    Ok(Cell::Text(spelling(&slice(bytes, first, last))))
+}
+
+fn replace(cells: &[&Cell]) -> Result<Cell, Problem> {
+    let (Some(Cell::Text(text)), Some(Cell::Text(old)), Some(Cell::Text(new))) = (at(cells, 0), at(cells, 1), at(cells, 2))
+        else { return Err(Problem::Kind); };
+    Ok(Cell::Text(spelling(&replaced(text.as_bytes(), old.as_bytes(), new.as_bytes()))))
+}
+
+fn at<'a>(cells: &[&'a Cell], place: usize) -> Option<&'a Cell> {
+    if place < cells.len() { Some(cells[place]) } else { None }
+}
+
+/// Every argument, or the first error among them.
+fn all_known<'b>(items: &'b [Item<'_>]) -> Result<Vec<&'b Cell>, Error> {
+    let mut cells = Vec::with_capacity(items.len());
+    for item in items { cells.push(known(item)?); }
+    Ok(cells)
+}
+
+fn any_null(cells: &[&Cell]) -> bool {
+    for cell in cells {
+        if is_null(*cell) { return true; }
+    }
+    false
+}
+
+/// The first value that isn't null. Errors after it don't matter.
+fn coalesce(items: &[Item<'_>]) -> Result<Cell, Error> {
+    for item in items {
+        let cell = known(item)?;
+        if !is_null(cell) { return Ok(cell.clone()); }
+    }
+    Ok(Cell::Null)
+}
+
+/// The greatest or least value that isn't null, and the first of equals.
+pub(crate) fn extreme(cells: &[&Cell], wanted: Ordering) -> Cell {
+    let mut best = &Cell::Null;
+    for cell in cells {
+        if is_null(best) || is_beyond(*cell, best, wanted) { best = *cell; }
+    }
+    best.clone()
+}
+
+pub(crate) fn is_beyond(cell: &Cell, best: &Cell, wanted: Ordering) -> bool {
+    match (compare(cell, best), wanted) {
+        (Some(Ordering::Less), Ordering::Less) => true,
+        (Some(Ordering::Greater), Ordering::Greater) => true,
+        _ => false,
+    }
+}
+
+fn concatenated(cells: &[&Cell]) -> Cell {
+    let mut text = Cell::Text(String::new());
+    for cell in cells { text = concat(&text, *cell); }
+    text
+}
+
+fn null_if(cells: &[&Cell]) -> Cell {
+    let (Some(first), Some(second)) = (at(cells, 0), at(cells, 1)) else { return Cell::Null; };
+    match compare(first, second) {
+        Some(Ordering::Equal) => Cell::Null,
+        _ => first.clone(),
+    }
+}
+
+fn on_cells(function: Function, cells: &[&Cell]) -> Result<Cell, Problem> {
+    match function {
+        Function::Concat => return Ok(concatenated(cells)),
+        Function::Greatest => return Ok(extreme(cells, Ordering::Greater)),
+        Function::Least => return Ok(extreme(cells, Ordering::Less)),
+        Function::NullIf => return Ok(null_if(cells)),
+        _ => {}
+    }
+    if any_null(cells) { return Ok(Cell::Null); }
+    match function {
+        Function::Substr => substr(cells),
+        Function::Replace => replace(cells),
+        _ => match at(cells, 0) {
+            Some(cell) => single(function, cell),
+            None => Err(Problem::Arguments),
+        },
+    }
+}
+
+pub(crate) fn call<'a>(function: Function, items: &[Item<'_>], at: usize) -> Item<'a> {
+    if let Function::Coalesce = function {
+        return match coalesce(items) { Ok(cell) => Item::Own(cell), Err(error) => Item::Fault(error) };
+    }
+    match all_known(items) {
+        Ok(cells) => give(on_cells(function, &cells), at),
+        Err(error) => Item::Fault(error),
+    }
+}
+
+/// What a function returns for arguments of these kinds. None stands for a null whose kind is open.
+pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem> {
+    match function {
+        Function::Concat => Ok(Some(Kind::Text)),
+        Function::Coalesce => shared(kinds),
+        Function::Greatest => shared(kinds),
+        Function::Least => shared(kinds),
+        Function::NullIf => {
+            let _ = shared(kinds)?;
+            Ok(first_kind(kinds))
+        }
+        Function::Substr => {
+            all_are(&kinds[..one(kinds)], Kind::Text)?;
+            all_are(&kinds[one(kinds)..], Kind::Int)?;
+            Ok(Some(Kind::Text))
+        }
+        Function::Replace => texts(kinds, Kind::Text),
+        Function::Length => texts(kinds, Kind::Int),
+        Function::Lower => texts(kinds, Kind::Text),
+        Function::Upper => texts(kinds, Kind::Text),
+        Function::Trim => texts(kinds, Kind::Text),
+        Function::LTrim => texts(kinds, Kind::Text),
+        Function::RTrim => texts(kinds, Kind::Text),
+        Function::Sqrt => {
+            let _ = numeric(first_kind(kinds))?;
+            Ok(Some(Kind::Float))
+        }
+        _ => numeric(first_kind(kinds)),
+    }
+}
+
+fn one(kinds: &[Option<Kind>]) -> usize {
+    if kinds.is_empty() { 0 } else { 1 }
+}
+
+fn first_kind(kinds: &[Option<Kind>]) -> Option<Kind> {
+    if kinds.is_empty() { None } else { kinds[0] }
+}
+
+fn texts(kinds: &[Option<Kind>], result: Kind) -> Result<Option<Kind>, Problem> {
+    all_are(kinds, Kind::Text)?;
+    Ok(Some(result))
+}
+
+pub(crate) fn same_kind(a: Kind, b: Kind) -> bool {
+    a == b
+}
+
+fn all_are(kinds: &[Option<Kind>], wanted: Kind) -> Result<(), Problem> {
+    for kind in kinds { is_or_null(*kind, wanted)?; }
+    Ok(())
+}
+
+pub(crate) fn is_or_null(kind: Option<Kind>, wanted: Kind) -> Result<(), Problem> {
+    match kind {
+        Some(it) => if same_kind(it, wanted) { Ok(()) } else { Err(Problem::Kind) },
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn numeric(kind: Option<Kind>) -> Result<Option<Kind>, Problem> {
+    match kind {
+        Some(Kind::Bool) => Err(Problem::Kind),
+        Some(Kind::Text) => Err(Problem::Kind),
+        other => Ok(other),
+    }
+}
+
+/// The kind that holds both. An integer fits in a float.
+pub(crate) fn join_kinds(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem> {
+    let (Some(x), Some(y)) = (a, b) else { return Ok(if a.is_none() { b } else { a }); };
+    if same_kind(x, y) { return Ok(a); }
+    match (x, y) {
+        (Kind::Int, Kind::Float) => Ok(b),
+        (Kind::Float, Kind::Int) => Ok(a),
+        _ => Err(Problem::Kind),
+    }
+}
+
+pub(crate) fn shared(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem> {
+    let mut found = None;
+    for kind in kinds { found = join_kinds(found, *kind)?; }
+    Ok(found)
+}

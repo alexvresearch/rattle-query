@@ -1,0 +1,23 @@
+fn show(index: usize, sql: &str, tables: &[Table]) {
+    let mark = "\u{1f}";
+    match query(sql, tables, &[]) {
+        Err(error) => println!("{}{}error{}{:?} at {}", index, mark, mark, error.problem, error.at),
+        Ok(table) => {
+            println!("{}{}ok", index, mark);
+            for row in 0..table.len() {
+                print!("{}{}row", index, mark);
+                for column in &table.columns {
+                    print!("{}", mark);
+                    match &column.cells[row] {
+                        Cell::Null => print!("n"),
+                        Cell::Bool(it) => print!("b{}", it),
+                        Cell::Int(it) => print!("i{}", it),
+                        Cell::Float(it) => print!("f{:?}", it),
+                        Cell::Text(it) => print!("t{}", it),
+                    }
+                }
+                println!("");
+            }
+        }
+    }
+}

@@ -1,0 +1,492 @@
+//! What the operators do with single cells.
+
+use crate::lexer::{between, raised, same, spelling, whole};
+use crate::syntax::{Binary, Unary};
+use crate::{Cell, Error, Kind, Problem};
+use std::cmp::Ordering;
+use std::num::MaybeNan;
+
+/// A value on the stack. An error stays there until something needs the value,
+/// so a CASE fails only for the answer that it picks.
+#[derive(Clone, Debug, Drop)]
+pub(crate) enum Item<'a> {
+    View(&'a Cell),
+    Own(Cell),
+    Fault(Error),
+}
+
+/// The cell, or the error in its place.
+pub(crate) fn known<'b>(item: &'b Item<'_>) -> Result<&'b Cell, Error> {
+    match item {
+        Item::View(cell) => Ok(*cell),
+        Item::Own(cell) => Ok(cell),
+        Item::Fault(error) => Err(*error),
+    }
+}
+
+/// The cell itself, copied if it belongs to a table.
+pub(crate) fn owned(item: Item<'_>) -> Result<Cell, Error> {
+    match item {
+        Item::View(cell) => Ok(cell.clone()),
+        Item::Own(cell) => Ok(cell),
+        Item::Fault(error) => Err(error),
+    }
+}
+
+fn from<'a>(answer: Result<Cell, Problem>, at: usize) -> Item<'a> {
+    match answer {
+        Ok(cell) => Item::Own(cell),
+        Err(problem) => Item::Fault(Error { at, problem }),
+    }
+}
+
+pub(crate) fn rounded(value: i64) -> f64 {
+    f64::rounded_from(value)
+}
+
+/// A number that isn't one, such as infinity minus infinity, is null.
+pub(crate) fn real(value: MaybeNan<f64>) -> Cell {
+    if value.is_nan() { Cell::Null } else { Cell::Float(f64::from_bits(value.to_bits())) }
+}
+
+pub(crate) fn maybe(value: f64) -> MaybeNan<f64> {
+    MaybeNan::<f64>::new(value)
+}
+
+fn integer(value: Option<i64>) -> Result<Cell, Problem> {
+    match value {
+        Some(it) => Ok(Cell::Int(it)),
+        None => Err(Problem::Overflow),
+    }
+}
+
+/// Division truncates toward zero. Dividing by zero gives null, as in SQLite.
+fn on_ints(op: Binary, a: i64, b: i64) -> Result<Cell, Problem> {
+    match op {
+        Binary::Add => integer(a.checked_add(b)),
+        Binary::Subtract => integer(a.checked_sub(b)),
+        Binary::Multiply => integer(a.checked_mul(b)),
+        Binary::Divide => if b == 0 { Ok(Cell::Null) } else { integer(a.checked_div(b)) },
+        Binary::Remainder => {
+            if b == 0 { return Ok(Cell::Null); }
+            if b == -1 { return Ok(Cell::Int(0)); }
+            Ok(Cell::Int(a % b))
+        }
+        _ => Err(Problem::Kind),
+    }
+}
+
+fn on_floats(op: Binary, a: f64, b: f64) -> Result<Cell, Problem> {
+    let (a, b) = (maybe(a), maybe(b));
+    match op {
+        Binary::Add => Ok(real(a + b)),
+        Binary::Subtract => Ok(real(a - b)),
+        Binary::Multiply => Ok(real(a * b)),
+        Binary::Divide => if b == maybe(0.0) { Ok(Cell::Null) } else { Ok(real(a / b)) },
+        _ => Err(Problem::Kind),
+    }
+}
+
+fn calculate(op: Binary, a: &Cell, b: &Cell) -> Result<Cell, Problem> {
+    match (a, b) {
+        (Cell::Int(x), Cell::Int(y)) => on_ints(op, *x, *y),
+        (Cell::Float(x), Cell::Float(y)) => on_floats(op, *x, *y),
+        (Cell::Int(x), Cell::Float(y)) => on_floats(op, rounded(*x), *y),
+        (Cell::Float(x), Cell::Int(y)) => on_floats(op, *x, rounded(*y)),
+        _ => Err(Problem::Kind),
+    }
+}
+
+fn order_floats(a: f64, b: f64) -> Ordering {
+    if a < b { return Ordering::Less; }
+    if b < a { return Ordering::Greater; }
+    Ordering::Equal
+}
+
+/// How two cells compare, or None if either is null or their kinds don't.
+/// An integer next to a float is rounded to one.
+pub(crate) fn compare(a: &Cell, b: &Cell) -> Option<Ordering> {
+    match (a, b) {
+        (Cell::Int(x), Cell::Int(y)) => Some(Ord::cmp(x, y)),
+        (Cell::Float(x), Cell::Float(y)) => Some(order_floats(*x, *y)),
+        (Cell::Int(x), Cell::Float(y)) => Some(order_floats(rounded(*x), *y)),
+        (Cell::Float(x), Cell::Int(y)) => Some(order_floats(*x, rounded(*y))),
+        (Cell::Text(x), Cell::Text(y)) => Some(Ord::cmp(&x.as_str(), &y.as_str())),
+        (Cell::Bool(x), Cell::Bool(y)) => Some(Ord::cmp(x, y)),
+        _ => None,
+    }
+}
+
+fn passes(op: Binary, order: Ordering) -> bool {
+    match order {
+        Ordering::Less => match op {
+            Binary::Less => true, Binary::LessEqual => true, Binary::NotEqual => true, _ => false,
+        },
+        Ordering::Equal => match op {
+            Binary::Equal => true, Binary::LessEqual => true, Binary::GreaterEqual => true, _ => false,
+        },
+        Ordering::Greater => match op {
+            Binary::Greater => true, Binary::GreaterEqual => true, Binary::NotEqual => true, _ => false,
+        },
+    }
+}
+
+fn compared(op: Binary, a: &Cell, b: &Cell) -> Cell {
+    match compare(a, b) {
+        Some(order) => Cell::Bool(passes(op, order)),
+        None => Cell::Null,
+    }
+}
+
+pub(crate) fn is_null(cell: &Cell) -> bool {
+    match cell {
+        Cell::Null => true,
+        _ => false,
+    }
+}
+
+/// IS NOT DISTINCT FROM, in which null equals null.
+fn alike(a: &Cell, b: &Cell) -> bool {
+    if is_null(a) || is_null(b) { return is_null(a) && is_null(b); }
+    match compare(a, b) {
+        Some(order) => passes(Binary::Equal, order),
+        None => false,
+    }
+}
+
+fn digits(value: u64) -> Vec<u8> {
+    let mut reversed = Vec::new();
+    let mut left = value;
+    for _place in 0..20 {
+        reversed.push(b'0' + (left % 10) as u8);
+        left = left / 10;
+        if left == 0 { break; }
+    }
+    let mut text = Vec::with_capacity(reversed.len());
+    while let Some(digit) = reversed.pop() { text.push(digit); }
+    text
+}
+
+fn show_int(value: i64) -> Vec<u8> {
+    let mut text = Vec::new();
+    if value < 0 { text.push(b'-'); }
+    text.extend_from_slice(&digits(value.unsigned_abs()));
+    text
+}
+
+/// A cell as text. Floats have as many digits as it takes to read the same number back.
+pub(crate) fn show(cell: &Cell) -> String {
+    match cell {
+        Cell::Null => String::new(),
+        Cell::Bool(it) => String::from(if *it { "true" } else { "false" }),
+        Cell::Int(it) => spelling(&show_int(*it)),
+        Cell::Float(it) => (*it).to_string(),
+        Cell::Text(it) => it.clone(),
+    }
+}
+
+fn joined(a: &str, b: &str) -> String {
+    let mut bytes = Vec::with_capacity(a.len());
+    bytes.extend_from_slice(a.as_bytes());
+    bytes.extend_from_slice(b.as_bytes());
+    spelling(&bytes)
+}
+
+pub(crate) fn concat(a: &Cell, b: &Cell) -> Cell {
+    Cell::Text(joined(show(a).as_str(), show(b).as_str()))
+}
+
+/// The size of the UTF-8 character that starts with this byte.
+pub(crate) fn char_size(byte: u8) -> usize {
+    if byte < 192 { return 1; }
+    if byte < 224 { return 2; }
+    if byte < 240 { return 3; }
+    4
+}
+
+/// Match a pattern in which % is any text and _ is any character.
+///
+/// It keeps the places in the text that the pattern so far can reach, one flag for each.
+pub(crate) fn like(text: &[u8], pattern: &[u8]) -> bool {
+    let mut reached = first_reached(text.len());
+    let mut skip = 0usize;
+    for byte in pattern {
+        if skip > 0 {
+            skip -= 1;
+            reached = after_byte(&reached, text, *byte);
+        } else if *byte == b'%' {
+            reached = after_any(&reached);
+        } else if *byte == b'_' {
+            reached = after_char(&reached, text);
+        } else {
+            skip = char_size(*byte) - 1;
+            reached = after_byte(&reached, text, *byte);
+        }
+    }
+    match reached.last() { Some(it) => *it, None => false }
+}
+
+fn first_reached(size: usize) -> Vec<bool> {
+    let mut reached = Vec::with_capacity(size);
+    reached.push(true);
+    for _place in 0..size { reached.push(false); }
+    reached
+}
+
+fn after_byte(reached: &[bool], text: &[u8], byte: u8) -> Vec<bool> {
+    let mut next = Vec::with_capacity(reached.len());
+    next.push(false);
+    let mut place = 0usize;
+    for found in text {
+        next.push(flag(reached, place) && *found == byte);
+        place += 1;
+    }
+    next
+}
+
+fn after_any(reached: &[bool]) -> Vec<bool> {
+    let mut next = Vec::with_capacity(reached.len());
+    let mut open = false;
+    for found in reached {
+        open = open || *found;
+        next.push(open);
+    }
+    next
+}
+
+fn after_char(reached: &[bool], text: &[u8]) -> Vec<bool> {
+    let mut next = Vec::with_capacity(reached.len());
+    next.push(false);
+    let mut place = 0usize;
+    let mut inside = false;
+    for byte in text {
+        // A character ends before a byte that doesn't continue it.
+        let starts = *byte < 128 || *byte >= 192;
+        inside = if starts { flag(reached, place) } else { inside };
+        next.push(inside && ends_char(text, place));
+        place += 1;
+    }
+    next
+}
+
+/// Whether a character ends with the byte at this place.
+fn ends_char(text: &[u8], place: usize) -> bool {
+    match text.get(place + 1) {
+        Some(byte) => *byte < 128 || *byte >= 192,
+        None => true,
+    }
+}
+
+fn flag(flags: &[bool], place: usize) -> bool {
+    if place < flags.len() { flags[place] } else { false }
+}
+
+fn liked(op: Binary, a: &Cell, b: &Cell) -> Result<Cell, Problem> {
+    match (a, b) {
+        (Cell::Text(text), Cell::Text(pattern)) => match op {
+            Binary::ILike => Ok(Cell::Bool(like(&raised(text.as_bytes()), &raised(pattern.as_bytes())))),
+            _ => Ok(Cell::Bool(like(text.as_bytes(), pattern.as_bytes()))),
+        },
+        _ => Err(Problem::Kind),
+    }
+}
+
+/// An operator on two cells, except AND and OR.
+fn apply(op: Binary, a: &Cell, b: &Cell) -> Result<Cell, Problem> {
+    if let Binary::Same = op { return Ok(Cell::Bool(alike(a, b))); }
+    if is_null(a) || is_null(b) { return Ok(Cell::Null); }
+    match op {
+        Binary::Equal => Ok(compared(op, a, b)),
+        Binary::NotEqual => Ok(compared(op, a, b)),
+        Binary::Less => Ok(compared(op, a, b)),
+        Binary::LessEqual => Ok(compared(op, a, b)),
+        Binary::Greater => Ok(compared(op, a, b)),
+        Binary::GreaterEqual => Ok(compared(op, a, b)),
+        Binary::Concat => Ok(concat(a, b)),
+        Binary::Like => liked(op, a, b),
+        Binary::ILike => liked(op, a, b),
+        _ => calculate(op, a, b),
+    }
+}
+
+/// A condition's value. Null is unknown.
+#[derive(Clone, Copy, Drop)]
+pub(crate) enum Truth { Yes, No, Unknown, Fault(Error) }
+
+pub(crate) fn truth(item: &Item<'_>) -> Truth {
+    match known(item) {
+        Err(error) => Truth::Fault(error),
+        Ok(cell) => match cell {
+            Cell::Bool(it) => if *it { Truth::Yes } else { Truth::No },
+            _ => Truth::Unknown,
+        },
+    }
+}
+
+/// FALSE AND anything is false, even an error. A fault on the left comes before one on the right.
+fn both<'a>(a: Truth, b: Truth) -> Item<'a> {
+    match (a, b) {
+        (Truth::No, _) => Item::Own(Cell::Bool(false)),
+        (_, Truth::No) => Item::Own(Cell::Bool(false)),
+        (Truth::Fault(error), _) => Item::Fault(error),
+        (_, Truth::Fault(error)) => Item::Fault(error),
+        (Truth::Yes, Truth::Yes) => Item::Own(Cell::Bool(true)),
+        _ => Item::Own(Cell::Null),
+    }
+}
+
+fn either<'a>(a: Truth, b: Truth) -> Item<'a> {
+    match (a, b) {
+        (Truth::Yes, _) => Item::Own(Cell::Bool(true)),
+        (_, Truth::Yes) => Item::Own(Cell::Bool(true)),
+        (Truth::Fault(error), _) => Item::Fault(error),
+        (_, Truth::Fault(error)) => Item::Fault(error),
+        (Truth::No, Truth::No) => Item::Own(Cell::Bool(false)),
+        _ => Item::Own(Cell::Null),
+    }
+}
+
+pub(crate) fn binary<'a>(op: Binary, a: &Item<'_>, b: &Item<'_>, at: usize) -> Item<'a> {
+    match op {
+        Binary::And => return both(truth(a), truth(b)),
+        Binary::Or => return either(truth(a), truth(b)),
+        _ => {}
+    }
+    match known(a) {
+        Err(error) => Item::Fault(error),
+        Ok(left) => match known(b) {
+            Err(error) => Item::Fault(error),
+            Ok(right) => from(apply(op, left, right), at),
+        },
+    }
+}
+
+fn negate(cell: &Cell) -> Result<Cell, Problem> {
+    match cell {
+        Cell::Null => Ok(Cell::Null),
+        Cell::Int(it) => integer(it.checked_neg()),
+        Cell::Float(it) => Ok(Cell::Float(-*it)),
+        _ => Err(Problem::Kind),
+    }
+}
+
+pub(crate) fn unary<'a>(op: Unary, item: &Item<'_>, at: usize) -> Item<'a> {
+    match op {
+        Unary::Not => match truth(item) {
+            Truth::Yes => Item::Own(Cell::Bool(false)),
+            Truth::No => Item::Own(Cell::Bool(true)),
+            Truth::Unknown => Item::Own(Cell::Null),
+            Truth::Fault(error) => Item::Fault(error),
+        },
+        Unary::Negate => match known(item) {
+            Ok(cell) => from(negate(cell), at),
+            Err(error) => Item::Fault(error),
+        },
+    }
+}
+
+/// value >= low AND value <= high
+pub(crate) fn ranged<'a>(value: &Item<'_>, low: &Item<'_>, high: &Item<'_>, at: usize) -> Item<'a> {
+    let above: Item<'a> = binary(Binary::GreaterEqual, value, low, at);
+    let below: Item<'a> = binary(Binary::LessEqual, value, high, at);
+    both(truth(&above), truth(&below))
+}
+
+// ---- Casts
+
+fn trimmed(text: &[u8]) -> &[u8] {
+    crate::functions::strip(text, true, true)
+}
+
+/// A whole number with an optional sign, and white space around it.
+fn read_int(text: &[u8]) -> Option<i64> {
+    let bytes = trimmed(text);
+    let first = crate::lexer::byte_at(bytes, 0);
+    let digits = if first == b'-' || first == b'+' { between(bytes, 1, bytes.len()) } else { bytes };
+    let most = if first == b'-' { 9223372036854775808 } else { 9223372036854775807 };
+    let size = whole(digits, most)?;
+    if first != b'-' { return Some(size as i64); }
+    if size == 9223372036854775808 { return Some(i64::MIN); }
+    Some(-(size as i64))
+}
+
+pub(crate) fn read_float(text: &[u8]) -> Option<f64> {
+    match std::str::from_utf8(trimmed(text)) {
+        Ok(it) => match it.parse::<f64>() {
+            Ok(value) => Some(value),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    }
+}
+
+/// Toward zero, or None beyond 64 bits.
+fn truncated(value: f64) -> Option<i64> {
+    if value >= -9223372036854775808.0 && value < 9223372036854775808.0 { Some(value as i64) } else { None }
+}
+
+fn read_bool(text: &[u8]) -> Option<bool> {
+    let word = spelling(&raised(trimmed(text)));
+    if same(word.as_str(), "TRUE") || same(word.as_str(), "T") || same(word.as_str(), "1") { return Some(true); }
+    if same(word.as_str(), "FALSE") || same(word.as_str(), "F") || same(word.as_str(), "0") { return Some(false); }
+    None
+}
+
+fn to_int(cell: &Cell) -> Option<i64> {
+    match cell {
+        Cell::Null => None,
+        Cell::Bool(it) => Some(if *it { 1 } else { 0 }),
+        Cell::Int(it) => Some(*it),
+        Cell::Float(it) => truncated(*it),
+        Cell::Text(it) => read_int(it.as_bytes()),
+    }
+}
+
+fn to_float(cell: &Cell) -> Option<f64> {
+    match cell {
+        Cell::Null => None,
+        Cell::Bool(it) => Some(if *it { 1.0 } else { 0.0 }),
+        Cell::Int(it) => Some(rounded(*it)),
+        Cell::Float(it) => Some(*it),
+        Cell::Text(it) => read_float(it.as_bytes()),
+    }
+}
+
+fn to_bool(cell: &Cell) -> Option<bool> {
+    match cell {
+        Cell::Null => None,
+        Cell::Bool(it) => Some(*it),
+        Cell::Int(it) => Some(*it != 0),
+        Cell::Float(it) => Some(*it != 0.0),
+        Cell::Text(it) => read_bool(it.as_bytes()),
+    }
+}
+
+pub(crate) fn cast(cell: &Cell, kind: Kind) -> Result<Cell, Problem> {
+    if is_null(cell) { return Ok(Cell::Null); }
+    match kind {
+        Kind::Int => match to_int(cell) { Some(it) => Ok(Cell::Int(it)), None => Err(Problem::Cast) },
+        Kind::Float => match to_float(cell) { Some(it) => Ok(Cell::Float(it)), None => Err(Problem::Cast) },
+        Kind::Bool => match to_bool(cell) { Some(it) => Ok(Cell::Bool(it)), None => Err(Problem::Cast) },
+        Kind::Text => Ok(Cell::Text(show(cell))),
+    }
+}
+
+pub(crate) fn casted<'a>(item: &Item<'_>, kind: Kind, at: usize) -> Item<'a> {
+    match known(item) {
+        Ok(cell) => from(cast(cell, kind), at),
+        Err(error) => Item::Fault(error),
+    }
+}
+
+/// An integer in a column of floats becomes one.
+pub(crate) fn settle(cell: Cell, kind: Kind) -> Cell {
+    match (cell, kind) {
+        (Cell::Int(it), Kind::Float) => Cell::Float(rounded(it)),
+        (other, _) => other,
+    }
+}
+
+pub(crate) fn give<'a>(answer: Result<Cell, Problem>, at: usize) -> Item<'a> {
+    from(answer, at)
+}
