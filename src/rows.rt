@@ -1,6 +1,6 @@
 //! An expression's value for one row.
 
-use crate::binder::{Place, last, takes};
+use crate::binder::{Place, takes};
 use crate::cells::{Item, Truth, binary, casted, is_null, known, owned, ranged, truth, unary};
 use crate::functions::call;
 use crate::lexer::{after, pick};
@@ -185,9 +185,10 @@ pub(crate) fn value<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Item<'a>
 {
     let mut stack: Vec<Item<'a>> = Vec::new();
     for step in steps {
-        let (rest, args) = last(stack, takes(&step.op));
-        let item = step_value(step, env, row, &args);
-        stack = rest;
+        let count = takes(&step.op);
+        let place = if count <= stack.len() { stack.len() - count } else { 0 };
+        let item = step_value(step, env, row, after(&stack, place));
+        stack.truncate(place);
         stack.push(item);
     }
     match stack.pop() { Some(it) => it, None => Item::Own(Cell::Null) }

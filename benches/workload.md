@@ -1,5 +1,7 @@
 # Quarterly retail revenue
 
+[Latest comparison · Reusing the expression stack](workload-stack.md)
+
 A retailer wants to rank regional product categories by revenue over the
 last 90 days. Both programs generate the same 100,000 sales lines over 180
 days from a fixed seed. Each line names one of 128 stores and one of 2,048

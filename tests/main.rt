@@ -80,6 +80,7 @@ fn expressions() {
     check("SELECT TRIM('é🥝éèé🥝', '🥝éé'), TRIM('xyxy', 'xy'), TRIM(' x ', ''), TRIM('', 'x')", "è|| x |");
     check("SELECT TRIM(NULL, 'x'), LTRIM('xyz', NULL), RTRIM(NULL, NULL)", "NULL|NULL|NULL");
     check("SELECT COALESCE(NULL, 2, 3), NULLIF(1, 1), GREATEST(1, 3, 2), LEAST(4, 2)", "2|NULL|3|2");
+    check("SELECT 100 + GREATEST(2, 3 * 4, COALESCE(NULL, 7)) * 2, 10 + LENGTH(UPPER('ab'))", "124|12");
 }
 
 fn tables_and_order() {

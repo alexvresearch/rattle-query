@@ -2,6 +2,9 @@
 
 ## Unreleased (main)
 
+- Reuse the stack when evaluating a [row expression](benches/workload-stack.md).
+  Nested calls can borrow their arguments before replacing them with the result.
+
 - `TRIM`, `LTRIM` and `RTRIM` now accept a second text argument listing the
   characters to remove. One argument still trims spaces.
 
