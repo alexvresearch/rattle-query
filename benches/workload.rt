@@ -1,0 +1,81 @@
+//! Quarterly retail revenue by region and product category.
+use query::{Cell, Column, Statement, Table};
+use std::time::Instant;
+
+fn sales() -> Table {
+    let mut seed = 1u64;
+    let mut stores = Vec::new();
+    let mut products = Vec::new();
+    let mut days = Vec::new();
+    let mut quantities = Vec::new();
+    let mut settled = Vec::new();
+    for _ in 0..100_000 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        stores.push(Some(((seed >> 57) % 128) as i64));
+        products.push(Some(((seed >> 46) % 2048) as i64));
+        days.push(Some((((seed >> 30) % 65536) % 180) as i64));
+        quantities.push(Some((1 + (seed >> 22) % 4) as i64));
+        settled.push(Some(if (seed >> 14) % 16 == 0 { 0 } else { 1 }));
+    }
+    Table::new("sales", vec![
+        Column::ints("store_id", stores), Column::ints("sku", products),
+        Column::ints("sale_day", days), Column::ints("qty", quantities),
+        Column::ints("settled", settled),
+    ])
+}
+
+fn stores() -> Table {
+    let mut ids = Vec::new();
+    let mut regions = Vec::new();
+    for id in 0..128i64 {
+        ids.push(Some(id));
+        regions.push(Some(id % 16));
+    }
+    Table::new("stores", vec![Column::ints("id", ids), Column::ints("region", regions)])
+}
+
+fn products() -> Table {
+    let mut ids = Vec::new();
+    let mut categories = Vec::new();
+    let mut prices = Vec::new();
+    for id in 0..2048i64 {
+        ids.push(Some(id));
+        categories.push(Some(id % 32));
+        prices.push(Some(199 + (id * 37 % 400) * 25));
+    }
+    Table::new("products", vec![
+        Column::ints("id", ids), Column::ints("category", categories),
+        Column::ints("cents", prices),
+    ])
+}
+
+fn main() {
+    let tables = [sales(), stores(), products()];
+    let report = Statement::parse("
+        SELECT region, category, COUNT(*), SUM(qty), SUM(qty * cents) AS revenue
+        FROM sales
+        JOIN stores ON sales.store_id = stores.id
+        JOIN products ON sales.sku = products.id
+        WHERE sale_day >= 90 AND settled = 1
+        GROUP BY region, category
+        HAVING COUNT(*) >= 80
+        ORDER BY revenue DESC, region, category
+    ").unwrap();
+    let warm = report.run(&tables, &[], 100_000_000).unwrap();
+    assert!(warm.len() > 0);
+    drop(warm);
+
+    let start = Instant::now();
+    let rows = report.run(&tables, &[], 100_000_000).unwrap();
+    let elapsed = start.elapsed().as_nanos();
+    println!("{}", elapsed);
+    for row in 0..rows.len() {
+        for column in &rows.columns {
+            match &column.cells[row] {
+                Cell::Int(value) => print!(" {}", value),
+                _ => panic!("expected integer result"),
+            }
+        }
+        println!("");
+    }
+}

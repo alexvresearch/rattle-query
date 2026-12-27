@@ -1,5 +1,10 @@
 # Benchmarks
 
+See the [quarterly retail revenue report](workload.md) for a three-table
+comparison with SQLite that checks every result row.
+
+## Single-query timings
+
 One million rows, times in milliseconds on one core. Lower is faster.
 
 | Query | Rows returned | Rattle | SQLite | Rattle / SQLite |
