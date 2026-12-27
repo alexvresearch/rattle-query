@@ -25,6 +25,20 @@ compile() {
 
 case "${1-example}" in
     build-workload) compile benches/workload.rt build-workload ;;
+    build-hourly) compile examples/hourly.rt build-workload ;;
+    hourly|examples/hourly.rt)
+        # Compilation already uses stdin to transfer the sources.
+        stage=$(mktemp -d)
+        trap 'rm -f "$stage/hourly" "$stage/pickups"; rmdir "$stage"' EXIT
+        cat > "$stage/pickups"
+        compile examples/hourly.rt build-workload > "$stage/hourly"
+        chmod +x "$stage/hourly"
+        COPYFILE_DISABLE=1 tar -C "$stage" -cf - hourly pickups |
+            with_rattle sh -ec '
+                tar --no-same-owner --warning=no-unknown-keyword -xf -
+                exec ./hourly < pickups
+            '
+        ;;
     example) compile examples/quickstart.rt ;;
     test) for file in tests/*.rt; do compile "$file"; done ;;
     prove)
@@ -42,7 +56,17 @@ case "${1-example}" in
                     //:query
             '
         ;;
-    check) ./run test; for file in examples/*.rt; do ./run "$file"; done; exec ./run prove ;;
+    check)
+        ./run test
+        for file in examples/*.rt; do
+            if [ "$file" = examples/hourly.rt ]; then
+                sh tests/hourly.sh
+            else
+                ./run "$file"
+            fi
+        done
+        exec ./run prove
+        ;;
     *.rt) compile "$1" ;;
-    *) echo "usage: ./run [example|test|prove|check|build-workload|examples/file.rt]" >&2; exit 2 ;;
+    *) echo "usage: ./run [example|test|prove|check|hourly|build-hourly|build-workload|examples/file.rt]" >&2; exit 2 ;;
 esac

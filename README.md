@@ -80,6 +80,41 @@ Rome  2  8
 Run one with `./run examples/join.rt`. For the last one use
 `sh examples/dataframe/run.sh ../rattle-dataframe`.
 
+### Hourly pickup counts
+
+[hourly.rt](examples/hourly.rt) reads one decimal hour ID per taxi pickup
+from standard input, in any order. Hour 0 starts the 60-day window. Blank
+lines, non-digits and IDs above 1439 cause an error. SQL groups the pickups
+before joining them to all 1,440 hours, so the output includes a zero for
+each hour without trips.
+
+Print the first four counts. The runner passes the input to the compiled
+program in the same environment as the other examples.
+
+```sh
+printf '2\n0\n2\n' | ./run hourly | sed -n '1,4p'
+```
+
+```text
+1
+0
+2
+0
+```
+
+To use the public [NYC green taxi records](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page),
+run the [DataFrame pickup export](https://github.com/alexvresearch/rattle-dataframe/tree/main/examples/fieldwork)
+in a sibling checkout. From this repository run
+
+```sh
+mkdir -p .work
+./run hourly < ../rattle-dataframe/.work/pickup-hours.txt > .work/hourly.txt
+```
+
+The January and February 2024 inputs give 1,440 hourly counts totaling
+110,126 pickups. The first three counts are 88, 97 and 77. Run
+`sh tests/hourly.sh` to exercise empty input, repeated hours and invalid IDs.
+
 ## Benchmarks
 
 One million rows, times in **milliseconds** on one core. Lower is faster.

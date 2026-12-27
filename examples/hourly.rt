@@ -1,0 +1,44 @@
+//! Count taxi pickups over 60 days, including hours with no trips.
+
+use query::{Column, Table, query};
+use std::{io, process};
+
+fn reject(reason: &str) -> ! {
+    eprintln!("invalid pickup hour ({reason})");
+    process::exit(1)
+}
+
+fn hour_id(line: &str) -> i64 {
+    if line.is_empty() { reject("empty line"); }
+    let mut hour = 0i64;
+    for byte in line.as_bytes() {
+        if *byte < b'0' || *byte > b'9' { reject("expected decimal digits"); }
+        hour = hour * 10 + (*byte - b'0') as i64;
+        if hour >= 1440 { reject("expected 0 through 1439"); }
+    }
+    hour
+}
+
+fn main() {
+    let mut hours = Vec::new();
+    for line in io::stdin().lines() {
+        let line = line.unwrap();
+        hours.push(Some(hour_id(&line)));
+    }
+    let mut slots = Vec::new();
+    for hour in 0..1440i64 {
+        slots.push(Some(hour));
+    }
+    let calendar = Table::new("calendar", vec![Column::ints("slot", slots)]);
+    let pickups = Table::new("pickups", vec![Column::ints("hour_id", hours)]);
+    let sql = "WITH totals AS (
+                   SELECT hour_id, COUNT(*) AS trips FROM pickups GROUP BY hour_id
+               )
+               SELECT COALESCE(trips, 0)
+               FROM calendar LEFT JOIN totals ON calendar.slot = totals.hour_id
+               ORDER BY slot";
+    let report = query(sql, &[calendar, pickups], &[]).unwrap();
+    for row in 0..report.len() {
+        println!("{}", report.line(row));
+    }
+}
