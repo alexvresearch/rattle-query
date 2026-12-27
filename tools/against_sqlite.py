@@ -95,27 +95,46 @@ try: run = subprocess.run(["./run", "examples/against_sqlite_generated.rt"], cwd
 finally: work.unlink()
 if run.returncode: sys.exit(run.stderr[-3000:])
 
-ours = {}
-for line in run.stdout.split("\n"):
-    if "\x1f" in line:
-        index, *rest = line.split("\x1f"); ours.setdefault(int(index), []).append(rest)
+# show emits one header per query, even for an empty table.
+ours = []
+for line in run.stdout.splitlines():
+    index, *record = line.split("\x1f")
+    if record == ["ok"] or (len(record) == 2 and record[0] == "error" and record[1]):
+        if len(ours) >= len(queries) or index != str(len(ours)):
+            sys.exit(f"unexpected query header {line!r}, expected #{len(ours)}")
+        ours.append([record])
+    elif (len(record) >= 2 and record[0] == "row" and ours
+          and index == str(len(ours) - 1) and ours[-1][0] == ["ok"]):
+        ours[-1].append(record)
+    else:
+        sys.exit(f"invalid query output: {line!r}")
+if len(ours) != len(queries):
+    sys.exit(f"missing result for #{len(ours)} {queries[len(ours)]}")
+
 def norm(v):
     if v is None: return ("n",)
     if isinstance(v, (int, float)): return ("f", float(f"{v:.12g}") + 0.0)
     return ("t", v)
 def parse(c):
     if c == "n": return ("n",)
-    return ("f", float(f"{float(c[1:]):.12g}") + 0.0) if c[0] in "if" else ("f", 1.0 if c[1:] == "true" else 0.0) if c[0] == "b" else ("t", c[1:])
+    if c.startswith("t"): return ("t", c[1:])
+    if c in ("btrue", "bfalse"): return ("f", 1.0 if c == "btrue" else 0.0)
+    try:
+        if c.startswith("i"): return norm(float(int(c[1:])))
+        if c.startswith("f"): return norm(float(c[1:]))
+    except (ValueError, OverflowError):
+        pass
+    sys.exit(f"invalid query cell: {c!r}")
 wrong = errors = 0
 for i, q in enumerate(queries):
-    mine = ours.get(i, [["missing"]])
+    mine = ours[i]
     try: theirs = [tuple(map(norm, r)) for r in base.execute(q).fetchall()]
     except sqlite3.Error as e: theirs = f"error {e}"
     if mine[0][0] == "error":
         errors += 1
         if isinstance(theirs, str) or i >= len(fixed) and "Overflow" in mine[0][1]: continue
         print(f"#{i} {q}\n  here   {mine[0][1:]}\n  sqlite {theirs[:4]}"); wrong += 1; continue
-    got = [tuple(map(parse, r[1:])) for r in mine if r[0] == "row"]
+    got = [tuple(map(parse, r[1:])) for r in mine[1:]]
     same = got == theirs if " ORDER BY " in q.upper() else sorted(got) == sorted(theirs) if not isinstance(theirs, str) else False
     if not same:
         wrong += 1
