@@ -6,8 +6,8 @@ from Rattle.core.specs.Numbers.Int use least
 from Rattle.core.specs.Traits.Cmp use Ordering, list_eq
 from Rattle.query.types use Cell, Error, Kind, Problem
 from Rattle.query.types use cells-Item, syntax-Function
-from Rattle.query.specs.Cells use Answer, Outcome, compare, concat, give, is_null, known, maybe, real, rounded, starts
-from Rattle.query.specs.Lexing use Text, between, raised, spelling, strip, then_ok
+from Rattle.query.specs.Cells use Answer, Outcome, char_size, compare, concat, give, is_null, known, maybe, real, rounded, starts
+from Rattle.query.specs.Lexing use Text, between, go, raised, spelling, strip, then_ok
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIeee.Compare use lt
 from RattleIeee.Float use Float, binary64, neg
@@ -30,6 +30,9 @@ accepts syntax-Function.Least n = leb 1 n
 accepts syntax-Function.NullIf n = eqb n 2
 accepts syntax-Function.Replace n = eqb n 3
 accepts syntax-Function.Substr n = eqb n 2 || eqb n 3
+accepts syntax-Function.Trim n = eqb n 1 || eqb n 2
+accepts syntax-Function.LTrim n = eqb n 1 || eqb n 2
+accepts syntax-Function.RTrim n = eqb n 1 || eqb n 2
 accepts _ n = eqb n 1
 
 abbrev pub lower : ℕ → ℕ
@@ -189,6 +192,42 @@ null_if cells = elim (get_elem? cells 0) [
 abbrev pub on_first : syntax-Function → Cells → Outcome
 on_first f cells = elim (get_elem? cells 0) [ Some cell ↦ single f cell.now | None ↦ Err Problem.Arguments ]
 
+-- Test membership only at the start of each UTF-8 character.
+abbrev pub member_from : Text → Text → ℕ → Text → Bool
+member_from _ _ _ [] = false
+member_from chars part at (b ∷ rest) =
+  (starts b && begins (between chars at (length chars)) part) || member_from chars part (at + 1) rest
+
+abbrev pub member : Text → Text → Bool
+member chars part = member_from chars part 0 chars
+
+-- Track the end of the matching prefix and the end of the last non-member.
+abbrev pub edges : Text → Text → ℕ → ℕ → ℕ → Text → ℕ × ℕ
+edges _ _ first last _ [] = (first, last)
+edges text chars first last at (b ∷ rest) =
+  let end = go (length text) at (char_size b) in
+  cond (starts b)
+    (cond (member chars (between text at end))
+      (edges text chars (cond (eqb first at) end first) last (at + 1) rest)
+      (edges text chars first end (at + 1) rest))
+    (edges text chars first last (at + 1) rest)
+
+abbrev pub trimmed_set : Text → Text → Bool → Bool → Text
+trimmed_set text chars left right =
+  let bounds = edges text chars 0 0 0 text in
+  between text (cond left bounds.0 0) (cond right bounds.1 (length text))
+
+abbrev pub trim_cells : Cell → Cell → Bool → Bool → Outcome
+trim_cells (Cell.Text text) (Cell.Text chars) left right = Ok (Cell.Text (spelling (trimmed_set text chars left right)))
+trim_cells _ _ _ _ = Err Problem.WrongKind
+
+abbrev pub trim : syntax-Function → Cells → Bool → Bool → Outcome
+trim f cells left right = elim (get_elem? cells 1) [
+    None ↦ on_first f cells
+  | Some chars ↦ elim (get_elem? cells 0) [
+      None ↦ Err Problem.WrongKind
+    | Some text ↦ trim_cells text.now chars.now left right ] ]
+
 abbrev pub on_arguments : syntax-Function → Cells → Outcome
 on_arguments syntax-Function.Concat cells = Ok (concatenated cells)
 on_arguments syntax-Function.Greatest cells = Ok (extreme cells Ordering.Greater)
@@ -196,6 +235,9 @@ on_arguments syntax-Function.Least cells = Ok (extreme cells Ordering.Less)
 on_arguments syntax-Function.NullIf cells = Ok (null_if cells)
 on_arguments syntax-Function.Substr cells = cond (any_null cells) (Ok Cell.Null) (substr cells)
 on_arguments syntax-Function.Replace cells = cond (any_null cells) (Ok Cell.Null) (replace cells)
+on_arguments syntax-Function.Trim cells = cond (any_null cells) (Ok Cell.Null) (trim syntax-Function.Trim cells true true)
+on_arguments syntax-Function.LTrim cells = cond (any_null cells) (Ok Cell.Null) (trim syntax-Function.LTrim cells true false)
+on_arguments syntax-Function.RTrim cells = cond (any_null cells) (Ok Cell.Null) (trim syntax-Function.RTrim cells false true)
 on_arguments f cells = cond (any_null cells) (Ok Cell.Null) (on_first f cells)
 
 abbrev pub settled : Answer → cells-Item

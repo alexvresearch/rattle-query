@@ -62,13 +62,23 @@ tells capitals apart and `ILIKE` doesn't, for ASCII letters.
 | `SQRT` | A float |
 | `LENGTH` | The number of characters, not bytes |
 | `LOWER`, `UPPER` | ASCII letters only |
-| `TRIM`, `LTRIM`, `RTRIM` | Without spaces at the ends |
+| `TRIM(text [, chars])`, `LTRIM`, `RTRIM` | Remove characters from both ends, the left or the right. Defaults to spaces |
 | `SUBSTR(text, start [, length])` | Characters, counted from 1. Also `SUBSTRING` |
 | `REPLACE(text, old, new)` | Every `old` replaced |
 | `CONCAT(a, …)` | The arguments as one text, without nulls |
 | `COALESCE(a, …)` | The first argument that isn't null. Also `IFNULL` |
 | `NULLIF(a, b)` | Null if both are equal, otherwise `a` |
 | `GREATEST(a, …)`, `LEAST(a, …)` | The largest or smallest argument that isn't null |
+
+On `main` (unreleased), the optional second argument lists individual Unicode
+characters. Trimming stops at the first character outside the set on each
+chosen side. An empty set leaves the text unchanged. Both arguments must be
+text, and a null in either gives null.
+
+```sql
+SELECT TRIM(' /reports/2026/ ', ' /'), LTRIM('00042', '0'), RTRIM('café…', '…')
+-- reports/2026, 42, café
+```
 
 ## Aggregates
 

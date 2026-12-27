@@ -133,6 +133,23 @@ functions-replaced = record {
   };
 }
 
+abbrev pub functions-member : goal.functions-member-given {0}
+functions-member = record {
+  loop-byte = λ now. record {
+    size : now.at + length now.byte-iterator ≡ length now.chars.now;
+    value : specs.member_from now.chars.now now.part.now now.at now.byte-iterator ≡ specs.member now.chars.now now.part.now;
+  };
+}
+
+abbrev pub functions-trimmed_set : goal.functions-trimmed_set-given {0}
+functions-trimmed_set = record {
+  loop-byte = λ now. record {
+    size : now.at + length now.byte-iterator ≡ length now.text.now;
+    value : specs.edges now.text.now now.chars.now now.first now.last now.at now.byte-iterator
+      ≡ specs.edges now.text.now now.chars.now 0 0 0 now.text.now;
+  };
+}
+
 abbrev pub functions-all_known : goal.functions-all_known-given {0}
 functions-all_known = record {
   loop-item = λ now. specs.then_ok (specs.all_known now.item-iterator) (λ rest. Ok (now.cells ++ rest)) ≡ specs.all_known now.items.now;

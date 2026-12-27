@@ -1,7 +1,7 @@
 //! The named functions.
 
-use crate::cells::{Item, compare, concat, give, is_null, known, maybe, real};
-use crate::lexer::{between, pick, raised, spelling, strip};
+use crate::cells::{Item, char_size, compare, concat, give, is_null, known, maybe, real};
+use crate::lexer::{between, go, pick, raised, spelling, strip};
 use crate::syntax::Function;
 use crate::{Cell, Error, Kind, Problem};
 use std::cmp::Ordering;
@@ -23,6 +23,9 @@ pub(crate) fn accepts(function: Function, count: usize) -> bool
         Function::Replace => count == 3,
         Function::Round => count == 1,
         Function::Substr => count == 2 || count == 3,
+        Function::Trim => count == 1 || count == 2,
+        Function::LTrim => count == 1 || count == 2,
+        Function::RTrim => count == 1 || count == 2,
         _ => count == 1,
     }
 }
@@ -274,6 +277,51 @@ fn null_if(cells: &[&Cell]) -> Cell
     }
 }
 
+fn member(chars: &[u8], part: &[u8]) -> bool
+    ensures { result ≡ specs.member chars.now part.now }
+{
+    let mut at = 0usize;
+    for byte in chars {
+        if starts(*byte) && begins(between(chars, at, chars.len()), part) { return true; }
+        at += 1;
+    }
+    false
+}
+
+/// Keep the interval from the first through the last character outside the set.
+fn trimmed_set<'a>(text: &'a [u8], chars: &[u8], left: bool, right: bool) -> &'a [u8]
+    ensures { result.now ≡ specs.trimmed_set text.now chars.now left right }
+{
+    let mut first = 0usize;
+    let mut last = 0usize;
+    let mut at = 0usize;
+    for byte in text {
+        if starts(*byte) {
+            let end = go(text.len(), at, char_size(*byte));
+            if member(chars, between(text, at, end)) {
+                if first == at { first = end; }
+            } else {
+                last = end;
+            }
+        }
+        at += 1;
+    }
+    between(text, if left { first } else { 0 }, if right { last } else { text.len() })
+}
+
+fn trim(function: Function, cells: &[&Cell], left: bool, right: bool) -> Result<Cell, Problem>
+    ensures { result ≡ specs.trim function cells.now left right }
+{
+    let Some(chars) = cell_of(cells, 1) else {
+        return match cell_of(cells, 0) {
+            Some(cell) => single(function, cell),
+            None => Err(Problem::Arguments),
+        };
+    };
+    let (Some(Cell::Text(text)), Cell::Text(set)) = (cell_of(cells, 0), chars) else { return Err(Problem::WrongKind); };
+    Ok(Cell::Text(spelling(trimmed_set(text.as_bytes(), set.as_bytes(), left, right))))
+}
+
 fn on_arguments(function: Function, cells: &[&Cell]) -> Result<Cell, Problem>
     ensures { result ≡ specs.on_arguments function cells.now }
 {
@@ -288,6 +336,9 @@ fn on_arguments(function: Function, cells: &[&Cell]) -> Result<Cell, Problem>
     match function {
         Function::Substr => substr(cells),
         Function::Replace => replace(cells),
+        Function::Trim => trim(function, cells, true, true),
+        Function::LTrim => trim(function, cells, true, false),
+        Function::RTrim => trim(function, cells, false, true),
         _ => match cell_of(cells, 0) {
             Some(cell) => single(function, cell),
             None => Err(Problem::Arguments),

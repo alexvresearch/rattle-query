@@ -21,6 +21,9 @@ SELECT CASE k WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END, COUNT(*) FRO
 SELECT x, x + 1, x * 2, x / 4, -x FROM a ORDER BY x, 2;
 SELECT x = 0, x IS NULL, x > k FROM a;
 SELECT CAST('12' AS INTEGER), CAST(3.9 AS INTEGER), CAST(-3.9 AS INTEGER), CAST(5 AS REAL), CAST(12 AS TEXT);
+SELECT TRIM('é🥝éèé🥝', '🥝éé'), LTRIM('xyxyAxy', 'xy'), RTRIM('yxAxyx', 'yx');
+SELECT TRIM('xyxy', 'xy'), TRIM(' x ', ''), TRIM('', 'x'), LTRIM('xyz', NULL), RTRIM(NULL, NULL);
+SELECT TRIM(s, 'ABë日'), LTRIM(s, s), RTRIM('ada', s) FROM a;
 SELECT SUBSTR('héllo', 2, 3), LENGTH('héllo'), UPPER('abc'), LTRIM('  a '), RTRIM(' a  '), REPLACE('aaa', 'aa', 'b');
 SELECT NULLIF(1, 1), NULLIF(1, 2), COALESCE(NULL, NULL, 3), ROUND(2.5), ROUND(-2.5);
 SELECT id, s FROM a ORDER BY s DESC NULLS FIRST, id NULLS LAST;

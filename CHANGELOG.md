@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (main)
+
+- `TRIM`, `LTRIM` and `RTRIM` now accept a second text argument listing the
+  characters to remove. One argument still trims spaces.
+
 ## 0.1.0
 
 The first release.
