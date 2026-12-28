@@ -2,6 +2,9 @@
 
 ## Unreleased (main)
 
+- Find the first occurrence of a substring with [`INSTR`](docs/README.md#functions).
+  Positions count Unicode characters from 1. A missing substring gives 0.
+
 - Use the join index for repeated `USING` columns and for equality between
   integer and float columns. The [pair limit](API.md#run-a-query) still
   applies to duplicate keys and other candidates in a matching bucket.

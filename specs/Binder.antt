@@ -387,6 +387,7 @@ function_number syntax-Function.Sqrt = 14
 function_number syntax-Function.Substr = 15
 function_number syntax-Function.Trim = 16
 function_number syntax-Function.Upper = 17
+function_number syntax-Function.Instr = 18
 
 abbrev pub same_text : Option Text → Option Text → Bool
 same_text (Some a) (Some b) = same a b

@@ -27,6 +27,7 @@ accepts syntax-Function.Coalesce n = leb 1 n
 accepts syntax-Function.Concat n = leb 1 n
 accepts syntax-Function.Greatest n = leb 1 n
 accepts syntax-Function.Least n = leb 1 n
+accepts syntax-Function.Instr n = eqb n 2
 accepts syntax-Function.NullIf n = eqb n 2
 accepts syntax-Function.Replace n = eqb n 3
 accepts syntax-Function.Substr n = eqb n 2 || eqb n 3
@@ -70,6 +71,29 @@ same_bytes = list_eq eqb
 
 abbrev pub begins : Text → Text → Bool
 begins text start = leb (length start) (length text) && same_bytes (between text 0 (length start)) start
+
+-- The byte offset advances at every byte, the position only at character starts.
+abbrev pub search_from : Text → Text → ℕ → ℕ → Text → ℕ
+search_from _ _ _ _ [] = 0
+search_from text part at count (b ∷ rest) =
+  cond (starts b)
+    (cond (begins (between text at (length text)) part) (count + 1)
+      (search_from text part (at + 1) (count + 1) rest))
+    (search_from text part (at + 1) count rest)
+
+abbrev pub search_position : Text → Text → ℤ
+search_position text part = pos (cond (eqb (length part) 0) 1 (search_from text part 0 0 text))
+
+abbrev pub instr_cells : Cell → Cell → Outcome
+instr_cells (Cell.Text text) (Cell.Text part) = Ok (Cell.Int (search_position text part))
+instr_cells _ _ = Err Problem.WrongKind
+
+abbrev pub instr : Cells → Outcome
+instr cells = elim (get_elem? cells 0) [
+    None ↦ Err Problem.WrongKind
+  | Some text ↦ elim (get_elem? cells 1) [
+      None ↦ Err Problem.WrongKind
+    | Some part ↦ instr_cells text.now part.now ] ]
 
 -- `skip` counts the bytes left of a part that has been replaced.
 abbrev pub replaced_from : Text → Text → Text → ℕ → ℕ → Text → Text
@@ -233,6 +257,7 @@ on_arguments syntax-Function.Concat cells = Ok (concatenated cells)
 on_arguments syntax-Function.Greatest cells = Ok (extreme cells Ordering.Greater)
 on_arguments syntax-Function.Least cells = Ok (extreme cells Ordering.Less)
 on_arguments syntax-Function.NullIf cells = Ok (null_if cells)
+on_arguments syntax-Function.Instr cells = cond (any_null cells) (Ok Cell.Null) (instr cells)
 on_arguments syntax-Function.Substr cells = cond (any_null cells) (Ok Cell.Null) (substr cells)
 on_arguments syntax-Function.Replace cells = cond (any_null cells) (Ok Cell.Null) (replace cells)
 on_arguments syntax-Function.Trim cells = cond (any_null cells) (Ok Cell.Null) (trim syntax-Function.Trim cells true true)
@@ -306,6 +331,7 @@ answer syntax-Function.NullIf kinds = then_ok (shared kinds) (λ _. Ok (kind_at 
 answer syntax-Function.Substr kinds =
   then_ok (is_or_null (kind_at kinds 0) Kind.Text) (λ _. then_ok (all_are (drop 1 kinds) Kind.Int) (λ _. Ok (Some Kind.Text)))
 answer syntax-Function.Replace kinds = texts kinds Kind.Text
+answer syntax-Function.Instr kinds = texts kinds Kind.Int
 answer syntax-Function.Length kinds = texts kinds Kind.Int
 answer syntax-Function.Lower kinds = texts kinds Kind.Text
 answer syntax-Function.Upper kinds = texts kinds Kind.Text

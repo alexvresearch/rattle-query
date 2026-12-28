@@ -675,6 +675,7 @@ fn function_number(it: Function) -> usize
         Function::Substr => 15,
         Function::Trim => 16,
         Function::Upper => 17,
+        Function::Instr => 18,
     }
 }
 

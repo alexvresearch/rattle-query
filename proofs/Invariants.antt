@@ -133,6 +133,17 @@ functions-replaced = record {
   };
 }
 
+abbrev pub functions-search : goal.functions-search-given {0}
+functions-search = record {
+  loop-byte = λ now. record {
+    size : now.at + length now.byte-iterator ≡ length now.text.now;
+    counted : now.count ≤ now.at;
+    some : 0 < length now.part.now;
+    value : specs.search_from now.text.now now.part.now now.at now.count now.byte-iterator
+      ≡ specs.search_from now.text.now now.part.now 0 0 now.text.now;
+  };
+}
+
 abbrev pub functions-member : goal.functions-member-given {0}
 functions-member = record {
   loop-byte = λ now. record {

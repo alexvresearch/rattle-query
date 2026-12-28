@@ -75,6 +75,10 @@ fn expressions() {
     check("SELECT CAST('12' AS INTEGER) + 1, CAST(3.9 AS INT), CAST(5 AS TEXT) || '!', CAST('yes' = 'yes' AS TEXT)", "13|3|5!|true");
     check("SELECT ABS(-3), ROUND(2.5), FLOOR(-1.5), CEIL(-1.5), SQRT(9)", "3|3|-2|-1|3");
     check("SELECT LENGTH('Zoë'), UPPER('abc'), LOWER('ABC'), SUBSTR('Zoë!', 2, 2), REPLACE('aXbX', 'X', '-')", "3|ABC|abc|oë|a-b-");
+    check("SELECT INSTR('🥝日本日本', '日本')", "2");
+    check("SELECT instr('aaab', 'aab'), INSTR('a', 'A'), INSTR('ab', 'abc'), INSTR('', 'x')", "2|0|0|0");
+    check("SELECT INSTR('', ''), INSTR('x', ''), INSTR(NULL, ''), INSTR('abc', NULL)", "1|1|NULL|NULL");
+    check("SELECT name, SUBSTR(name, INSTR(name, 'ë')) FROM people WHERE INSTR(name, 'ë') > 0", "Zoë|ë");
     check("SELECT TRIM('  a '), LTRIM(' a') || '.', RTRIM('a ') || '.'", "a|a.|a.");
     check("SELECT TRIM('xyxDataxy', 'yx'), LTRIM('xyxyAxy', 'xy'), RTRIM('yxAxyx', 'yx')", "Data|Axy|yxA");
     check("SELECT TRIM('é🥝éèé🥝', '🥝éé'), TRIM('xyxy', 'xy'), TRIM(' x ', ''), TRIM('', 'x')", "è|| x |");
@@ -131,6 +135,10 @@ fn errors() {
     fails("SELECT nothing FROM people", 7, Problem::UnknownColumn);
     fails("SELECT team FROM people JOIN teams ON TRUE", 7, Problem::AmbiguousColumn);
     fails("SELECT NOTHING(1)", 7, Problem::UnknownFunction);
+    fails("SELECT INSTR('a')", 7, Problem::Arguments);
+    fails("SELECT INSTR('a', 'a', 1)", 7, Problem::Arguments);
+    fails("SELECT INSTR(id, 'a') FROM empty", 7, Problem::WrongKind);
+    fails("SELECT INSTR(name, 1) FROM empty", 7, Problem::WrongKind);
     fails("SELECT TRIM()", 12, Problem::Expected(Wanted::Expression));
     fails("SELECT LTRIM('a', 'a', 'b')", 7, Problem::Arguments);
     fails("SELECT RTRIM(id, 'x') FROM empty", 7, Problem::WrongKind);

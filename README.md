@@ -20,7 +20,7 @@ programs. Give it tables and a `SELECT`, and it returns a table.
 - **Groups**: `GROUP BY`, `HAVING`, `DISTINCT` and `FILTER` inside aggregates
 - **Subqueries**: `WITH`, `IN`, `EXISTS`, in `FROM` and as one value
 - **Sets**: `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT`
-- **Expressions**: `CASE`, `CAST`, `LIKE`, `BETWEEN`, `IS DISTINCT FROM` and 18 functions
+- **Expressions**: `CASE`, `CAST`, `LIKE`, `BETWEEN`, `IS DISTINCT FROM` and [scalar functions](docs/README.md#functions)
 - **Values** in place of each `?`, so text from a user never becomes SQL
 - **Errors** with the byte in the SQL text where the problem shows
 

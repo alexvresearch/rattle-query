@@ -307,7 +307,8 @@ function_named name =
   cond (same name [ 83, 85, 66, 83, 84, 82 ] || same name [ 83, 85, 66, 83, 84, 82, 73, 78, 71 ]) (Some syntax-Function.Substr) (  -- SUBSTR, SUBSTRING
   cond (same name [ 84, 82, 73, 77 ]) (Some syntax-Function.Trim) (  -- TRIM
   cond (same name [ 85, 80, 80, 69, 82 ]) (Some syntax-Function.Upper) (  -- UPPER
-  None))))))))))))))))))
+  cond (same name [ 73, 78, 83, 84, 82 ]) (Some syntax-Function.Instr) (  -- INSTR
+  None)))))))))))))))))))
 
 -- Expressions. Each rule takes how to read the expressions and the queries inside it.
 

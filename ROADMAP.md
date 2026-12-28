@@ -13,7 +13,7 @@ what a complete `SELECT` covers.
 | Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value | An inner query can't use the outer row. No `WITH RECURSIVE` |
 | Sets | `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` | No `INTERSECT ALL` or `EXCEPT ALL` |
 | Types | 64-bit integers and floats, text, booleans | No dates or decimals |
-| Text on `main` (unreleased) | [Trim a set of characters](docs/README.md#functions) with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
+| Text on `main` (unreleased) | [Find text with `INSTR`](docs/README.md#functions) and trim character sets with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
 | Speed | Joins on equal columns use an index | One thread. See the [benchmarks](benches/README.md) |
 
 ## Next

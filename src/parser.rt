@@ -704,6 +704,7 @@ fn function_named(name: &str) -> Option<Function>
     if same(name, "SUBSTR") || same(name, "SUBSTRING") { return Some(Function::Substr); }
     if same(name, "TRIM") { return Some(Function::Trim); }
     if same(name, "UPPER") { return Some(Function::Upper); }
+    if same(name, "INSTR") { return Some(Function::Instr); }
     None
 }
 

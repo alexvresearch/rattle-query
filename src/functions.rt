@@ -19,6 +19,7 @@ pub(crate) fn accepts(function: Function, count: usize) -> bool
         Function::Concat => count >= 1,
         Function::Greatest => count >= 1,
         Function::Least => count >= 1,
+        Function::Instr => count == 2,
         Function::NullIf => count == 2,
         Function::Replace => count == 3,
         Function::Round => count == 1,
@@ -277,6 +278,31 @@ fn null_if(cells: &[&Cell]) -> Cell
     }
 }
 
+/// First matching character position, counting from one. Zero means no match.
+fn search(text: &[u8], part: &[u8]) -> i64
+    ensures { result ≡ specs.search_position text.now part.now }
+{
+    if part.is_empty() { return 1; }
+    let mut at = 0usize;
+    let mut count = 0usize;
+    for byte in text {
+        if starts(*byte) {
+            count += 1;
+            if begins(between(text, at, text.len()), part) { return count as i64; }
+        }
+        at += 1;
+    }
+    0
+}
+
+fn instr(cells: &[&Cell]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.instr cells.now }
+{
+    let (Some(Cell::Text(text)), Some(Cell::Text(part))) = (cell_of(cells, 0), cell_of(cells, 1))
+        else { return Err(Problem::WrongKind); };
+    Ok(Cell::Int(search(text.as_bytes(), part.as_bytes())))
+}
+
 fn member(chars: &[u8], part: &[u8]) -> bool
     ensures { result ≡ specs.member chars.now part.now }
 {
@@ -334,6 +360,7 @@ fn on_arguments(function: Function, cells: &[&Cell]) -> Result<Cell, Problem>
     }
     if any_null(cells) { return Ok(Cell::Null); }
     match function {
+        Function::Instr => instr(cells),
         Function::Substr => substr(cells),
         Function::Replace => replace(cells),
         Function::Trim => trim(function, cells, true, true),
@@ -377,6 +404,7 @@ pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Optio
             Ok(Some(Kind::Text))
         }
         Function::Replace => texts(kinds, Kind::Text),
+        Function::Instr => texts(kinds, Kind::Int),
         Function::Length => texts(kinds, Kind::Int),
         Function::Lower => texts(kinds, Kind::Text),
         Function::Upper => texts(kinds, Kind::Text),

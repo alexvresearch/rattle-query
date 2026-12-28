@@ -41,3 +41,5 @@ SELECT a.id, b.id, c.id FROM a FULL JOIN b USING (id) JOIN a AS c USING (id);
 SELECT COUNT(*) FROM a JOIN b ON a.x = b.id;
 SELECT COUNT(*) FROM b JOIN a ON a.x = b.id AND b.id = a.k;
 SELECT COUNT(*) FROM a JOIN b ON a.x = b.id OR b.id = a.k;
+SELECT INSTR('🥝日本日本', '日本'), INSTR('aaab', 'aab'), INSTR('', ''), INSTR('', 'x'), INSTR('A', 'a');
+SELECT INSTR(s, '本'), INSTR(s, 'a'), INSTR(s, ''), INSTR(s, NULL) FROM a;
