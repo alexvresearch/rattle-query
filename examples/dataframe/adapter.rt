@@ -1,0 +1,60 @@
+//! Checked conversion for the two DataFrame examples.
+use dataframe::{BatchError, Column, DataType, RecordBatch};
+use query::{Cell, Kind, Table};
+
+#[derive(Debug, PartialEq, Drop)]
+pub enum ConversionError {
+    Unsupported { column: String, data_type: DataType },
+    WrongCell { column: String, row: usize, expected: Kind },
+    InvalidBatch(BatchError),
+}
+
+/// Keep every column in order or reject the batch.
+pub fn table(name: &str, batch: &RecordBatch) -> Result<Table, ConversionError> {
+    let mut columns = Vec::new();
+    for (title, column) in batch.columns() {
+        columns.push(match column {
+            Column::Int64(values) => query::Column::ints(title.as_str(), values.clone()),
+            Column::Float64(values) => query::Column::floats(title.as_str(), values.clone()),
+            Column::Utf8(values) => query::Column::texts(title.as_str(), values.clone()),
+            Column::Boolean(values) => query::Column::bools(title.as_str(), values.clone()),
+            _ => return Err(ConversionError::Unsupported { column: title.clone(), data_type: column.data_type() }),
+        });
+    }
+    Ok(Table::new(name, columns))
+}
+
+/// Only SQL NULL becomes a missing value. Report a bad cell at its zero-based row.
+fn values(column: &query::Column) -> Result<Column, ConversionError> {
+    let mut output = match column.kind {
+        Kind::Int => Column::Int64(Vec::new()),
+        Kind::Float => Column::Float64(Vec::new()),
+        Kind::Text => Column::Utf8(Vec::new()),
+        Kind::Bool => Column::Boolean(Vec::new()),
+    };
+    for (row, cell) in column.cells.iter().enumerate() {
+        match (&mut output, cell) {
+            (Column::Int64(items), Cell::Int(it)) => items.push(Some(*it)),
+            (Column::Float64(items), Cell::Float(it)) => items.push(Some(*it)),
+            (Column::Utf8(items), Cell::Text(it)) => items.push(Some(it.clone())),
+            (Column::Boolean(items), Cell::Bool(it)) => items.push(Some(*it)),
+            (Column::Int64(items), Cell::Null) => items.push(None),
+            (Column::Float64(items), Cell::Null) => items.push(None),
+            (Column::Utf8(items), Cell::Null) => items.push(None),
+            (Column::Boolean(items), Cell::Null) => items.push(None),
+            _ => return Err(ConversionError::WrongCell { column: column.name.clone(), row, expected: column.kind }),
+        }
+    }
+    Ok(output)
+}
+
+pub fn batch(table: &Table) -> Result<RecordBatch, ConversionError> {
+    let mut columns = Vec::new();
+    for column in &table.columns {
+        columns.push((column.name.clone(), values(column)?));
+    }
+    match RecordBatch::new(columns) {
+        Ok(result) => Ok(result),
+        Err(error) => Err(ConversionError::InvalidBatch(error)),
+    }
+}

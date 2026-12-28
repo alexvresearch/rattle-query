@@ -1,0 +1,107 @@
+//! Compare readings from two files across the end of daylight saving time.
+mod adapter;
+use adapter::{table, batch};
+use dataframe::{Column, RecordBatch, TimeUnit, TimeZone, parquet};
+use query::{Cell, Statement};
+use std::fs;
+use dataframe::csv::{self, CsvType};
+use statistics::panel::{column_pairs, Missing};
+use timezones::{Zone, DateTime};
+
+type Reading = (i64, i64, Option<i64>, String, Option<f64>, Option<f64>);
+
+fn reading(fields: &[&str]) -> Result<Reading, CsvType> {
+    if fields.len() != 6 { return Err(CsvType::Utf8); }
+    let seq = csv::nullable_i64(fields[0], "N/A")?.ok_or(CsvType::Int64)?;
+    let instant = csv::nullable_timestamp(fields[1], "N/A", TimeUnit::Second, TimeZone::Utc)?
+        .ok_or(CsvType::Timestamp(TimeUnit::Second, TimeZone::Utc))?;
+    Ok((seq, instant, csv::nullable_i64(fields[2], "N/A")?, fields[3].to_string(),
+        csv::nullable_f64(fields[4], "N/A")?, csv::nullable_f64(fields[5], "N/A")?))
+}
+
+// The first supplier uses 32-bit site IDs. The second sends 64-bit IDs.
+fn load(path: &str, small: bool) -> RecordBatch {
+    let bytes = fs::read_to_string(path).unwrap();
+    let rows = csv::parse_with(&bytes, reading).unwrap();
+    let mut seq = Vec::new();
+    let mut instant = Vec::new();
+    let mut small_site = Vec::new();
+    let mut site = Vec::new();
+    let mut meter = Vec::new();
+    let mut measured = Vec::new();
+    let mut baseline = Vec::new();
+    for row in rows.rows() {
+        seq.push(Some(row.0));
+        instant.push(Some(row.1));
+        if small {
+            small_site.push(row.2.map(|id| { assert!(id >= i32::MIN as i64 && id <= i32::MAX as i64); id as i32 }));
+        } else { site.push(row.2); }
+        meter.push(Some(row.3.clone()));
+        measured.push(row.4);
+        baseline.push(row.5);
+    }
+    let key = if small { Column::Int32(small_site) } else { Column::Int64(site) };
+    RecordBatch::new(vec![
+        ("seq".to_string(), Column::Int64(seq)),
+        ("instant".to_string(), Column::Int64(instant)),
+        ("site".to_string(), key),
+        ("meter".to_string(), Column::Utf8(meter)),
+        ("measured".to_string(), Column::Float64(measured)),
+        ("baseline".to_string(), Column::Float64(baseline)),
+    ]).unwrap()
+}
+
+// A control table makes accidental differences between input formats visible.
+fn from_memory() -> RecordBatch {
+    let meters = ["A_1", "A_1", "A_2", "AX2", "A_1", "A_2", "A_3, North", "N/A", "A_4"];
+    RecordBatch::new(vec![
+        ("seq".to_string(), Column::Int64((1..10i64).map(|v| Some(v)).collect())),
+        ("instant".to_string(), Column::Int64(vec![Some(1793511000), Some(1793511000),
+            Some(1793512799), Some(1793512800), Some(1793514600), Some(1793514600),
+            Some(1793516400), Some(1793518200), Some(1793518200)])),
+        ("site".to_string(), Column::Int64(vec![Some(7), Some(7), None, Some(8), Some(7), Some(8), Some(7), Some(99), Some(99)])),
+        ("meter".to_string(), Column::Utf8(meters.iter().map(|v| Some(v.to_string())).collect())),
+        ("measured".to_string(), Column::Float64(vec![Some(10.), Some(12.), Some(60.), Some(20.), Some(14.), None, Some(16.), Some(1.), Some(1.)])),
+        ("baseline".to_string(), Column::Float64(vec![Some(5.), None, Some(6.), Some(30.), Some(9.), Some(8.), Some(11.), Some(2.), Some(2.)])),
+    ]).unwrap()
+}
+
+fn report(plan: &Statement, label: &str, source: &RecordBatch) {
+    let tables = [table("events", source).unwrap()];
+    let rows = plan.run(&tables, &[Cell::Text("A!_%".to_string())], 10000).unwrap();
+    let out = batch(&rows).unwrap();
+    // Sort by the instant. Different UTC instants can have the same wall time.
+    assert_eq!(out.len(), 7);
+    let times = out.int64("instant").unwrap();
+    let ny = Zone::named("America/New_York").unwrap();
+    for i in 0..out.len() {
+        let at = times[i].unwrap();
+        let local = DateTime::at(ny.to_local(at).unwrap()).to_text();
+        println!("{}|{}|{}|{}|{}|{}|{}", label, out.int64("seq").unwrap()[i].unwrap(), at, local,
+                 ny.kind_at(at).offset, out.utf8("meter").unwrap()[i].as_deref().unwrap(),
+                 out.utf8("station").unwrap()[i].as_deref().unwrap_or("missing"));
+    }
+    // Only complete observation pairs for site 7 contribute to the sample covariance.
+    let paired = column_pairs(out.int64("site").unwrap(), out.float64("measured").unwrap(),
+                              out.float64("baseline").unwrap(), 7, Missing::Omit).unwrap();
+    let covariance = paired.covariance(1).unwrap().unwrap();
+    assert_eq!(paired.count(), 3);
+    assert!((covariance - 28.0 / 3.0).abs() < 1e-9);
+    println!("pairs|{}|{}|{:.9}", label, paired.count(), covariance);
+}
+
+fn main() {
+    let raw = load("first.csv", true).concat_promoting(load("second.csv", false)).unwrap();
+    let memory = from_memory();
+    assert_eq!(raw, memory);
+    let sql = "WITH places(id, station) AS (VALUES (7, 'west'), (8, 'east'), (NULL, 'bad')) SELECT seq, instant, site, meter, station, measured, baseline FROM events LEFT JOIN places ON events.site = places.id WHERE meter LIKE ? ESCAPE '!' ORDER BY instant, seq";
+    let plan = Statement::parse(sql).unwrap();
+    report(&plan, "memory", &memory);
+    report(&plan, "csv", &raw);
+    let data = parquet::write_file(&[raw]).unwrap();
+    fs::write("readings.parquet", data).unwrap();
+    let again = parquet::read_file(&fs::read("readings.parquet").unwrap()).unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0], memory);
+    report(&plan, "parquet", &again[0]);
+}

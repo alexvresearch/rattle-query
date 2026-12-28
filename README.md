@@ -77,8 +77,10 @@ Rome  2  8
 | [parameters.rt](examples/parameters.rt) | Parse once and run with other values |
 | [errors.rt](examples/errors.rt) | What went wrong, and where in the SQL text |
 | [dataframe](examples/dataframe/main.rt) | SQL on a [DataFrame](https://github.com/alexvresearch/rattle-dataframe) batch |
+| [Meter readings](examples/dataframe/readings/README.md) | Compare CSV, Parquet and in-memory data across a repeated local hour |
 
-Run one with `./run examples/join.rt`. The DataFrame example needs a second checkout.
+Run one with `./run examples/join.rt`. The last two examples use optional
+libraries in neighboring checkouts.
 
 ### Reuse an invoice report on a DataFrame batch
 
@@ -103,7 +105,8 @@ With `Cell::Int(0)`, Eli appears with no paid invoices and a null average.
 The second run binds `Cell::Int(1)` and checks that only Ada and Ben remain.
 The last argument to `run` limits the number of row pairs examined.
 
-The example copies four nullable column types in both directions.
+The [adapter](examples/dataframe/adapter.rt) shared by the two examples
+copies four nullable column types in both directions.
 
 | DataFrame | Query |
 | --- | --- |
@@ -119,7 +122,20 @@ Handle `Unsupported` by selecting or converting the named input column
 before calling `table`. When converting results with `batch`, `WrongCell`
 identifies the column, zero-based row and expected kind. `InvalidBatch`
 keeps the DataFrame error, such as duplicate names. Give repeated columns
-distinct SQL aliases. These helpers live in the example only.
+distinct SQL aliases. These helpers live in the examples only.
+
+### Compare meter readings across a clock change
+
+Two readings in New York show 01:30 on the same day, an hour apart.
+The [meter report](examples/dataframe/readings/README.md) sorts by UTC
+and prints each local time with its offset. It runs one prepared query
+on an in-memory batch, two combined CSV files and a Parquet round trip.
+A left join keeps meters whose site is missing or unknown.
+
+The [run guide](examples/dataframe/readings/README.md) lists the tested
+revisions of DataFrame, Time Zones and Statistics. The optional Python
+check compares the ordered rows, local times and sample covariance
+against SQLite, `zoneinfo` and `statistics`.
 
 ### Hourly pickup counts
 

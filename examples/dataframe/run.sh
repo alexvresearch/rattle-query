@@ -13,6 +13,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/peer"
 cp -R src "$stage/"
+cp examples/dataframe/adapter.rt "$stage/"
 cp "examples/dataframe/main.rt" "$stage/app.rt"
 for name in crates.sh src $names; do
     if [ -d "$peer/$name/src" ]; then
@@ -22,7 +23,7 @@ for name in crates.sh src $names; do
         cp -R "$peer/$name" "$stage/peer/"
     fi
 done
-COPYFILE_DISABLE=1 tar -cf - -C "$stage" src peer app.rt |
+COPYFILE_DISABLE=1 tar -cf - -C "$stage" src peer adapter.rt app.rt |
     with_rattle sh -ec '
         tar --no-same-owner --warning=no-unknown-keyword -xf -
         set -- build --unproved --crate-name app --output "$PWD/app" \
