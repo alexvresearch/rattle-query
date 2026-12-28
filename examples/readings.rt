@@ -1,0 +1,30 @@
+//! Compare each sensor with its previous reading, even if readings arrive out of order.
+use query::{Cell, Column, Statement, Table};
+
+fn main() {
+    let readings = [Table::new("readings", vec![
+        Column::ints("sensor", vec![Some(1), Some(2), Some(1), Some(2), Some(1), Some(1)]),
+        Column::ints("minute", vec![Some(30), Some(0), Some(0), Some(15), Some(15), Some(45)]),
+        Column::ints("reading", vec![Some(14), Some(20), Some(10), Some(23), None, Some(19)]),
+    ])];
+    let report = Statement::parse("
+        WITH compared AS (
+            SELECT sensor, minute, reading,
+                   LAG(reading, ?) OVER (PARTITION BY sensor ORDER BY minute) AS previous
+            FROM readings
+        )
+        SELECT sensor, minute, reading, previous, reading - previous AS change
+        FROM compared ORDER BY minute, sensor
+    ").unwrap();
+    let result = report.run(&readings, &[Cell::Int(1)], 100).unwrap();
+    println!("sensor minute reading previous change");
+    for row in 0..result.len() {
+        for column in &result.columns { print!("{} ", column.cells[row].to_text()); }
+        println!("");
+    }
+    assert_eq!(result.columns[4].cells[3], Cell::Int(3));
+    assert_eq!(result.columns[4].cells[4], Cell::Null);
+    assert_eq!(result.columns[4].cells[5], Cell::Int(5));
+    let earlier = report.run(&readings, &[Cell::Int(2)], 100).unwrap();
+    assert_eq!(earlier.columns[4].cells[4], Cell::Int(4));
+}

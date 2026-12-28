@@ -59,6 +59,11 @@ the ordered groups from [Keys](specs/Keys.antt) as given. The
 [ranking tests](tests/rankings.rt) independently count better scores and
 earlier ties directly from input rows.
 
+For `LAG` and `LEAD`, [the window lemmas](proofs/Lib.antt) check that a real
+null wins over the default, a missing row uses the current row’s default
+and the bounds check on a forward offset agrees with a lookup at the
+mathematical sum.
+
 ### What is not proved
 
 A specification can itself be wrong about SQL. That is why the same queries run

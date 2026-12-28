@@ -75,7 +75,7 @@ pub enum Problem {
     NotGrouped,
     /// An aggregate where none is allowed, such as in WHERE or inside another one.
     MisplacedAggregate,
-    /// A ranking function outside a standalone SELECT item.
+    /// A window function outside a standalone SELECT item.
     MisplacedWindow,
     /// A missing OVER or an unsupported window clause.
     WindowSyntax,
@@ -87,7 +87,7 @@ pub enum Problem {
     RowCount,
     /// A `?` without a value.
     MissingParameter,
-    /// A LIMIT or OFFSET that isn't a whole number from zero.
+    /// A limit or offset, including in LAG or LEAD, that is not a nonnegative integer.
     Limit,
     /// An integer result that doesn't fit in 64 bits.
     Overflow,

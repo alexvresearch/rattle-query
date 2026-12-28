@@ -2,6 +2,10 @@
 
 ## Unreleased (main)
 
+- Compare a row with [earlier or later values](docs/README.md#previous-and-next-values)
+  using `LAG` and `LEAD`. An existing null stays null even when you supply
+  a default for missing rows.
+
 - [Rank rows within partitions](docs/README.md#window-rankings) with
   `ROW_NUMBER()`, `RANK()` and `DENSE_RANK()` as standalone `SELECT` items.
   If you match every `Problem` variant, add cases for `MisplacedWindow`

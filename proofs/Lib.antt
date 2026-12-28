@@ -6,13 +6,14 @@ pub mod Lookup
 pub mod Pages
 pub mod Rankings
 from Rattle.core.specs.Lemmas.Auto use auto
-from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.core.specs.Numbers.FloatText use binary64, float_of
 from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.core.specs.Text.Utf8 use IsUtf8
 from Rattle.query.crate.needs use cells-nearest-returns-goal, lexer-before-returns-goal, lexer-pick-returns-goal, lexer-spelling-returns-goal
-from Rattle.query.specs use seen
+from Rattle.query.specs use seen, neighbor, shifted, known, value_of, limit_of, place_of, settle
+from Rattle.query.types use Cell, runner-Shift
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from RattleIeee.Float use Float
 from native.List use get_elem?, length, take
@@ -47,6 +48,35 @@ past : {A : Type 0} (items : List A) (at : ℕ) → length items ≤ at → get_
 past [] _ _ = refl
 past (_ ∷ _) zero far = absurd (omega only far)
 past (_ ∷ rest) (suc at) far = past rest at (omega only far)
+
+-- The bound checked before machine addition agrees with a lookup
+-- at the mathematical sum, including arbitrarily large distances.
+pub lead-position : (rows : List ℕ) (i n : ℕ) →
+  neighbor rows i (Some n) true ≡ get_elem? rows (i + n)
+lead-position rows i n =
+  let missing = past rows (i + n) in grind (auto, missing)
+
+-- A null in a real row wins regardless of the fallback expression.
+pub neighbor-null : (shift : runner-Shift) (rows : List ℕ) (i row target : ℕ)
+  (distance : Cell) (n : Option ℕ) →
+  known (value_of shift.distance.now shift.env row) ≡ Ok distance →
+  limit_of distance (place_of shift.distance.now) ≡ Ok n →
+  neighbor rows i n shift.ahead ≡ Some target →
+  known (value_of shift.input.now shift.env target) ≡ Ok Cell.Null →
+  shifted shift rows i row ≡ Ok Cell.Null
+neighbor-null shift rows i row target distance n read valid found empty =
+  grind (auto, read, valid, found, empty)
+
+-- Outside the partition only the current row's fallback matters.
+pub neighbor-missing : (shift : runner-Shift) (rows : List ℕ) (i row : ℕ)
+  (distance fallback : Cell) (n : Option ℕ) →
+  known (value_of shift.distance.now shift.env row) ≡ Ok distance →
+  limit_of distance (place_of shift.distance.now) ≡ Ok n →
+  neighbor rows i n shift.ahead ≡ None →
+  known (value_of shift.fallback.now shift.env row) ≡ Ok fallback →
+  shifted shift rows i row ≡ Ok (settle fallback shift.kind)
+neighbor-missing shift rows i row distance fallback n read valid missing found =
+  grind (auto, read, valid, missing, found)
 
 all-of : {A : Type 0} (items : List A) (count : ℕ) → length items ≤ count → take count items ≡ items
 all-of [] zero _ = refl

@@ -4,11 +4,12 @@ from Rattle.query.types use Cell, Error, Kind, Problem, Wanted
 from Rattle.query.types use
     lexer-Key, lexer-Lexeme, lexer-Mark, lexer-Token, parser-Draft, parser-Infix, syntax-Binary, syntax-Body,
     syntax-Function, syntax-Item, syntax-JoinKind, syntax-Label, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking,
-    syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary
+    syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary, syntax-WindowFn
 from Rattle.query.specs.Binder use has_name, only
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
 from Rattle.query.specs.Rows use Steps
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
+from RattleIntegers.Integer use pos
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length, take
 from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
@@ -490,6 +491,11 @@ ranking name = cond (same name [ 82, 79, 87, 95, 78, 85, 77, 66, 69, 82 ]) (Some
   (cond (same name [ 82, 65, 78, 75 ]) (Some syntax-Ranking.Rank)
   (cond (same name [ 68, 69, 78, 83, 69, 95, 82, 65, 78, 75 ]) (Some syntax-Ranking.Dense) None))
 
+abbrev pub window_named : Text → Option syntax-WindowFn
+window_named name = cond (same name [ 76, 65, 71 ]) (Some syntax-WindowFn.Lag)
+  (cond (same name [ 76, 69, 65, 68 ]) (Some syntax-WindowFn.Lead)
+    (elim (ranking name) [ Some which ↦ Some (syntax-WindowFn.Ranking which) | None ↦ None ]))
+
 abbrev pub parse_call : Tokens → Readers → Draft → Parsed Draft
 parse_call tokens read draft =
   let at = offset_at tokens draft.at in
@@ -499,7 +505,7 @@ parse_call tokens read draft =
       Some total ↦ parse_aggregate tokens read total at inside
     | None ↦ elim (function_named name) [
         Some function ↦ parse_applied tokens read function at inside
-      | None ↦ elim (ranking name) [
+      | None ↦ elim (window_named name) [
           Some _ ↦ Err (mistake tokens draft.at Problem.MisplacedWindow)
         | None ↦ Err (mistake tokens draft.at Problem.UnknownFunction) ] ] ]
 
@@ -663,27 +669,47 @@ parse_window_order tokens read draft = cond (is_key tokens draft.at lexer-Key.Or
   (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start. parse_order tokens read (moved draft start)))
   (Ok (draft, record { steps = only (syntax-Op.Literal Cell.Null) (offset_at tokens draft.at); descending = false; nulls_first = true }))
 
-abbrev pub parse_window : Tokens → Readers → syntax-Ranking → Draft → Parsed (Draft × Steps)
+abbrev pub next_arg : Tokens → Readers → ℕ → Cell → Draft → Parsed (Draft × Steps)
+next_arg tokens read at missing draft = cond (is_mark tokens draft.at lexer-Mark.Comma)
+  (parse_aside read (moved draft (next_at tokens draft.at)))
+  (Ok (draft, only (syntax-Op.Literal missing) at))
+
+abbrev pub shift_args : Tokens → Readers → ℕ → Draft → Parsed (Draft × Steps)
+shift_args tokens read at draft = cond (is_mark tokens draft.at lexer-Mark.Close)
+  (Err (record { at = at; problem = Problem.Arguments }))
+  (then_ok (parse_aside read draft) (λ input.
+   then_ok (next_arg tokens read at (Cell.Int (pos 1)) input.0) (λ distance.
+   then_ok (next_arg tokens read at Cell.Null distance.0) (λ fallback.
+     let sep = only syntax-Op.Divider at in
+     Ok (fallback.0, sep ++ input.1 ++ sep ++ distance.1 ++ sep ++ fallback.1)))))
+
+abbrev pub window_args : Tokens → Readers → syntax-WindowFn → ℕ → Draft → Parsed (Draft × Steps)
+window_args tokens read which at draft = elim which [
+    syntax-WindowFn.Ranking _ ↦ Ok (draft, [])
+  | _ ↦ shift_args tokens read at draft ]
+
+abbrev pub parse_window : Tokens → Readers → syntax-WindowFn → Draft → Parsed (Draft × Steps)
 parse_window tokens read which draft =
   let at = offset_at tokens draft.at in
-  let close = next_at tokens (next_at tokens draft.at) in
-  let over = next_at tokens close in
-  cond (is_mark tokens close lexer-Mark.Close)
+  let start = next_at tokens (next_at tokens draft.at) in
+  then_ok (window_args tokens read which at (moved draft start)) (λ args.
+  let over = next_at tokens args.0.at in
+  cond (is_mark tokens args.0.at lexer-Mark.Close)
     (cond (same (word_at tokens over) [ 79, 86, 69, 82 ])
       (then_ok (want_open tokens (next_at tokens over)) (λ start.
-       then_ok (parse_partition tokens read (moved draft start)) (λ parts.
+       then_ok (parse_partition tokens read (moved args.0 start)) (λ parts.
        then_ok (parse_window_order tokens read parts.0) (λ order.
          let header = syntax-Op.Window which order.1.descending order.1.nulls_first in
-         let steps = only header at ++ parts.1 ++ only syntax-Op.Divider at ++ order.1.steps in
+         let steps = only header at ++ parts.1 ++ only syntax-Op.Divider at ++ order.1.steps ++ args.1 in
          cond (is_mark tokens order.0.at lexer-Mark.Close)
            (Ok (moved order.0 (next_at tokens order.0.at), steps))
            (Err (mistake tokens order.0.at Problem.WindowSyntax))))))
       (Err (mistake tokens over Problem.WindowSyntax)))
-    (Err (mistake tokens draft.at Problem.Arguments))
+    (Err (mistake tokens draft.at Problem.Arguments)))
 
 abbrev pub parse_projection : Tokens → Readers → Draft → Parsed (Draft × Steps)
 parse_projection tokens read draft = cond (is_mark tokens (next_at tokens draft.at) lexer-Mark.Open)
-  (elim (ranking (word_at tokens draft.at)) [
+  (elim (window_named (word_at tokens draft.at)) [
       Some which ↦ parse_window tokens read which draft
     | None ↦ parse_aside read draft ])
   (parse_aside read draft)

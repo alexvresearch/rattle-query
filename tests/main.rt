@@ -133,6 +133,18 @@ fn groups() {
 }
 
 fn queries() {
+    check("SELECT id, LAG(id) OVER (ORDER BY team NULLS LAST), LEAD(id, 1, 99) OVER (ORDER BY team NULLS LAST) FROM people", "1|NULL|3;2|3|NULL;3|1|2;4|NULL|99;NULL|2|4");
+    check("SELECT id, LAG(id, 0, 88) OVER (), LEAD(id, NULL, id + 10) OVER () FROM people", "1|1|11;2|2|12;3|3|13;4|4|14;NULL|NULL|NULL");
+    check("SELECT LAG(id, 9223372036854775807, -1) OVER (), LEAD(id, 9223372036854775807, -2) OVER () FROM people LIMIT 2", "-1|-2;-1|-2");
+    check("SELECT id, LAG(name, id - 1, 'missing') OVER (ORDER BY id NULLS LAST) FROM people ORDER BY id NULLS LAST", "1|Ada;2|Ada;3|Ada;4|Ada;NULL|missing");
+    check("SELECT id, LEAD(name, 1, name) OVER (PARTITION BY team ORDER BY id DESC) AS next_name FROM people ORDER BY next_name NULLS LAST, id", "1|Ada;3|Ada;2|Ben;NULL|Eli;4|NULL");
+    check("SELECT team, LAG(COUNT(*), 1, 0) OVER (ORDER BY team NULLS LAST) FROM people GROUP BY team HAVING COUNT(*) = 1 ORDER BY team NULLS LAST", "20|0;30|1;NULL|1");
+    check("SELECT LAG(NULL, 0, CAST('bad' AS INT)) OVER (), LEAD(CAST('bad' AS INT), 1, 8) OVER ()", "NULL|8");
+    check("SELECT LAG(id) OVER (ORDER BY id) FROM empty", "");
+    check("SELECT lag, lead FROM (SELECT 1 AS lag, 2 AS lead) AS q", "1|2");
+    check("WITH a(i, v) AS (VALUES (1, NULL), (2, 5), (3, 8)) SELECT i, v, LAG(v, 1, 0) OVER (ORDER BY i DESC), LEAD(v, 1, 0) OVER (ORDER BY i DESC) FROM a ORDER BY i", "1|NULL|5|0;2|5|8|NULL;3|8|0|5");
+
+    check("WITH readings(id, sensor, reading) AS (VALUES (1, 'a', 10), (2, 'b', 11), (3, 'a', NULL), (4, 'a', 16)) SELECT id, reading, LAG(reading, 1, -1) OVER (PARTITION BY sensor ORDER BY id) AS previous FROM readings ORDER BY id", "1|10|-1;2|11|-1;3|NULL|10;4|16|NULL");
     check("SELECT id, ROW_NUMBER() OVER (ORDER BY team NULLS LAST), RANK() OVER (ORDER BY team NULLS LAST), DENSE_RANK() OVER (ORDER BY team NULLS LAST) FROM people", "1|1|1|1;2|3|3|2;3|2|1|1;4|5|5|4;NULL|4|4|3");
     check("SELECT id, row_number() over (partition by team) AS rn FROM people ORDER BY rn DESC, id NULLS LAST LIMIT 2", "3|2;1|1");
     check("SELECT id, ROW_NUMBER() OVER (), RANK() OVER (), DENSE_RANK() OVER () FROM people WHERE id >= 3", "3|1|1|1;4|2|1|1");
@@ -186,6 +198,20 @@ fn queries() {
 }
 
 fn errors() {
+    fails("SELECT id FROM people WHERE LAG(id) OVER () = 1", 28, Problem::MisplacedWindow);
+    fails("SELECT LEAD(RANK() OVER ()) OVER ()", 12, Problem::MisplacedWindow);
+    fails("SELECT SUM(LEAD(id) OVER ()) FROM people", 11, Problem::MisplacedWindow);
+    fails("SELECT LAG(id) OVER () AS x FROM people GROUP BY x", 49, Problem::MisplacedWindow);
+    fails("SELECT LAG() OVER ()", 7, Problem::Arguments);
+    fails("SELECT LEAD(1, 2, 3, 4) OVER ()", 7, Problem::Arguments);
+    fails("SELECT LAG(id) FROM people", 15, Problem::WindowSyntax);
+    fails("SELECT LAG(1, -1) OVER ()", 14, Problem::Limit);
+    fails("SELECT LEAD(id, 1.5) OVER () FROM empty", 16, Problem::Limit);
+    fails("SELECT LEAD(id, '1') OVER () FROM people", 16, Problem::Limit);
+    fails("SELECT LAG(id, 1, 'x') OVER () FROM people", 18, Problem::WrongKind);
+    fails("SELECT LAG(id, 1, CAST('bad' AS INT)) OVER () FROM people", 18, Problem::Cast);
+    fails("SELECT LAG(id) OVER (ORDER BY bad) FROM people", 30, Problem::UnknownColumn);
+
     fails("SELECT id FROM people WHERE ROW_NUMBER() OVER () > 1", 28, Problem::MisplacedWindow);
     fails("SELECT ROW_NUMBER() OVER (ORDER BY DENSE_RANK() OVER ()) FROM people", 35, Problem::MisplacedWindow);
     fails("SELECT SUM(RANK() OVER ()) FROM people", 11, Problem::MisplacedWindow);
@@ -258,6 +284,14 @@ fn errors() {
 }
 
 fn statements() {
+    let previous = Statement::parse("SELECT LAG(id, ?, ?) OVER (ORDER BY id NULLS LAST) FROM people ORDER BY id NULLS LAST").unwrap();
+    assert_eq!(shown(&previous.run(&tables(), &[Cell::Int(2), Cell::Int(9)], 5).unwrap()), "9;9;1;2;3".to_string());
+    let widened = previous.run(&tables(), &[Cell::Int(1), Cell::Float(0.5)], 5).unwrap();
+    assert_eq!(widened.columns[0].kind, query::Kind::Float);
+    assert_eq!(widened.columns[0].cells[0], Cell::Float(0.5));
+    assert_eq!(widened.columns[0].cells[1], Cell::Float(1.0));
+    assert_eq!(previous.run(&tables(), &[Cell::Int(-1), Cell::Null], 5).unwrap_err(), Error { at: 15, problem: Problem::Limit });
+    assert_eq!(shown(&previous.run(&tables(), &[Cell::Int(0), Cell::Int(7)], 5).unwrap()), "1;2;3;4;NULL".to_string());
     let window = Statement::parse("SELECT id, ROW_NUMBER() OVER (PARTITION BY team ORDER BY id * ?) AS rn FROM people WHERE id > ? ORDER BY id").unwrap();
     let first = window.run(&tables(), &[Cell::Int(-1), Cell::Int(0)], 5).unwrap();
     assert_eq!(shown(&first), "1|2;2|1;3|1;4|1".to_string());

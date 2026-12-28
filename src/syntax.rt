@@ -20,6 +20,9 @@ pub(crate) enum Function {
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub(crate) enum Ranking { Number, Rank, Dense }
 
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum WindowFn { Ranking(Ranking), Lag, Lead }
+
 #[derive(Clone, Debug, PartialEq, Drop)]
 pub(crate) enum Op {
     /// A column as written, with its table's name if that was given.
@@ -40,8 +43,8 @@ pub(crate) enum Op {
     Match(usize),
     Cast(Kind),
     Call(Function, usize),
-    /// A projection header followed by the partition steps, Divider and order steps.
-    Window(Ranking, bool, bool),
+    /// A header followed by partition, order and argument expressions separated by Divider.
+    Window(WindowFn, bool, bool),
     Divider,
     /// One of the query's aggregates.
     Summary(usize),

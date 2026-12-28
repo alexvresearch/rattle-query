@@ -250,6 +250,41 @@ keys within either clause, named windows and explicit frames are unsupported.
 Window expressions refer to input columns, so `ORDER BY 1` inside `OVER`
 is a constant.
 
+## Previous and next values
+
+On `main`, use `LAG(value [, offset [, default]])` for an earlier row and
+`LEAD(value [, offset [, default]])` for a later one. Both use the same
+[window syntax and placement rules](#window-rankings) as rankings.
+Their offsets count rows within a partition, including rows with null
+values. Ties keep their input order.
+
+```sql
+WITH compared AS (
+  SELECT sensor, minute, reading,
+         LAG(reading, ?) OVER (PARTITION BY sensor ORDER BY minute) AS previous
+  FROM readings
+)
+SELECT sensor, minute, reading, previous, reading - previous AS change
+FROM compared ORDER BY minute, sensor
+```
+
+Run [the example](../examples/readings.rt) with `./run examples/readings.rt`.
+It binds the offset to 1 and then 2. Sensor 1 has readings 10, null and 14.
+At the third row the previous reading is null, while two rows earlier it
+was 10, giving a change of 4.
+
+- The offset defaults to 1. Zero selects the current row. A null offset
+  selects the default. A negative or noninteger offset raises
+  [`Limit`](../API.md#errors).
+- An offset beyond either end of the partition selects the default, which
+  is null when omitted. For example, `LAG(reading, 1, -1)` gives -1 on
+  the first row of a partition, and null after an actual null reading.
+- The offset and default expressions use the current row. Query evaluates
+  the default only when there is no target row. It checks that the value
+  and default have compatible kinds, widening integers to floats when needed.
+- Put the window function in its own `SELECT` item and use a subquery or
+  common table expression to calculate with the result.
+
 ## Joins
 
 | Join | Rows without a match |
@@ -326,6 +361,7 @@ Larger pages and queries without a limit use the full sort.
 
 ## Differences from SQLite
 
+- `LAG` and `LEAD` reject negative offsets and text offsets such as `'1'`.
 - Values of different kinds are an error. SQLite compares and adds them anyway.
 - `LIKE` tells capitals apart. Use `ILIKE` for ASCII case-insensitive matching.
 - A trailing unpaired escape raises `InvalidEscape` on `main`. SQLite 3.49.1

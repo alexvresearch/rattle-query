@@ -67,15 +67,15 @@ Positive and negative infinity remain numbers.
 | `Arguments` | A function called with the wrong number of arguments. |
 | `InvalidEscape` (unreleased) | [`ESCAPE`](docs/README.md#literal-wildcards) has a length other than one character, or the pattern ends with an unpaired escape. |
 | `WrongKind` | A value of the wrong kind, such as text in a sum. |
-| `MisplacedWindow` (unreleased) | A ranking outside a standalone `SELECT` item, including a nested ranking or grouping by its alias. |
-| `WindowSyntax` (unreleased) | A missing `OVER` or unsupported clause in a [ranking window](docs/README.md#window-rankings). |
+| `MisplacedWindow` (unreleased) | A window function outside a standalone `SELECT` item, including a nested window or grouping by its alias. |
+| `WindowSyntax` (unreleased) | A missing `OVER` or unsupported clause in a [window](docs/README.md#window-rankings). |
 | `NotGrouped` | A column that is neither grouped nor inside an aggregate. |
 | `MisplacedAggregate` | An aggregate in `WHERE` or inside another one. |
 | `Position` | A number in `GROUP BY` or `ORDER BY` that selects no column. |
 | `ColumnCount` | A subquery, `WITH` column list, set operation or [`VALUES` row](docs/README.md#inline-rows) with the wrong number of columns. |
 | `RowCount` | A subquery used as one value that returned several rows. |
 | `MissingParameter` | A `?` without a value. |
-| `Limit` | A `LIMIT` or `OFFSET` that isn't a whole number from zero. |
+| `Limit` | A negative or noninteger limit or offset, including offsets in [`LAG` and `LEAD`](docs/README.md#previous-and-next-values). |
 | `Overflow` | An integer result that doesn't fit in 64 bits. |
 | `Cast` | Text or a number that doesn't fit the kind it is cast to. |
 | `TooManyRows` | A join with more pairs than the query may look at. |

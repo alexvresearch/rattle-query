@@ -669,6 +669,21 @@ runner-rank_parts = record {
     now.parts.now now.args.cells;
 }
 
+abbrev pub runner-shift_rows : goal.runner-shift_rows-given {0}
+runner-shift_rows = record {
+  loop-row = λ now. record {
+    size : now.position + length now.row-iterator ≡ length now.rows.now;
+    value : specs.shift_from now.shift now.rows.now now.position now.row-iterator now.cells
+      ≡ specs.shift_from now.shift now.rows.now 0 now.rows.now now.args.cells;
+  };
+}
+
+abbrev pub runner-shift_parts : goal.runner-shift_parts-given {0}
+runner-shift_parts = record {
+  loop-part = λ now. specs.shift_parts now.shift now.order.now now.args.direction now.part-iterator now.cells
+    ≡ specs.shift_parts now.shift now.order.now now.args.direction now.parts.now now.args.cells;
+}
+
 abbrev pub runner-divider : goal.runner-divider-given {0}
 runner-divider = record {
   loop-step = λ now. (now.index + length now.step-iterator ≡ length now.steps.now) ×
@@ -956,6 +971,9 @@ parser-applied-size = λ _ depth _ _ _. depth * 12 + 2
 
 abbrev pub parser-partition-size : goal.parser-partition-size-type
 parser-partition-size = λ _ depth _. depth * 12 + 2
+
+abbrev pub parser-shift_args-size : goal.parser-shift_args-size-type
+parser-shift_args-size = λ _ depth _ _. depth * 12 + 2
 
 abbrev pub parser-window-size : goal.parser-window-size-type
 parser-window-size = λ _ depth _ _. depth * 12 + 3

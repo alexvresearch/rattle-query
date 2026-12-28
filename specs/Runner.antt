@@ -2,9 +2,9 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
 from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table, Wanted
 from Rattle.query.types use
-    binder-Output, binder-Pair, binder-Place, binder-Scope, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
-    runner-Sorting, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
-    syntax-SetOp, syntax-Source, syntax-Summary
+    binder-Output, binder-Pair, binder-Place, binder-Scope, cells-Item, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
+    runner-Shift, runner-Sorting, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
+    syntax-SetOp, syntax-Source, syntax-Summary, syntax-WindowFn
 from Rattle.query.specs.Binder use
     Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, only, or_text,
     output, outputs, place_of, regroup, table_size, total_kind, using_condition
@@ -452,6 +452,65 @@ divider_from (it ∷ rest) index = elim it.op [
     syntax-Op.Divider ↦ index
   | _ ↦ divider_from rest (index + 1) ]
 
+-- A shift chooses a row, not the first non-null value. The fallback
+-- belongs to the current row and is evaluated only outside the partition.
+abbrev pub neighbor : List ℕ → ℕ → Option ℕ → Bool → Option ℕ
+neighbor _ _ None _ = None
+neighbor rows position (Some n) true =
+  cond (ltb (position + n) (length rows)) (get_elem? rows (position + n)) None
+neighbor rows position (Some n) false =
+  cond (leb n position) (get_elem? rows (position - n)) None
+
+abbrev pub shifted : runner-Shift → List ℕ → ℕ → ℕ → Parsed Cell
+shifted shift rows position row =
+  then_ok (known (value_of shift.distance.now shift.env row)) (λ distance.
+  then_ok (limit_of distance (place_of shift.distance.now)) (λ n.
+    let item : cells-Item = elim (neighbor rows position n shift.ahead) [
+        Some target ↦ value_of shift.input.now shift.env target
+      | None ↦ value_of shift.fallback.now shift.env row ] in
+    then_ok (known item) (λ cell. Ok (settle cell shift.kind))))
+
+abbrev pub shift_from : runner-Shift → List ℕ → ℕ → List ℕ → List Cell → Parsed (List Cell)
+shift_from _ _ _ [] cells = Ok cells
+shift_from shift rows position (row ∷ rest) cells =
+  then_ok (shifted shift rows position row) (λ answer.
+    shift_from shift rows (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells))
+
+abbrev pub shift_parts : runner-Shift → List Cell → keys-Direction → Groups → List Cell → Parsed (List Cell)
+shift_parts _ _ _ [] cells = Ok cells
+shift_parts shift order direction (part ∷ rest) cells =
+  let keys = row_keys [ chosen_cells order part ] [ direction ] (length part) in
+  then_ok (shift_from shift (rows_at part (sorted key_cmp keys)) 0 (rows_at part (sorted key_cmp keys)) cells)
+    (shift_parts shift order direction rest)
+
+abbrev pub offset_kind : Option Kind → Bool
+offset_kind None = true
+offset_kind (Some Kind.Int) = true
+offset_kind _ = false
+
+abbrev pub shift_for : Steps → Bool → binder-Scope → runner-Rows → Parsed runner-Shift
+shift_for args ahead scope rows =
+  let split = divider_from args 0 in
+  let input = take split args in
+  let rest = drop 1 (drop split args) in
+  let divider = divider_from rest 0 in
+  let distance = take divider rest in
+  let fallback = drop 1 (drop divider rest) in
+  then_ok (infer input scope) (λ found.
+  then_ok (infer distance scope) (λ kind.
+    cond (offset_kind kind)
+      (then_ok (infer fallback scope) (λ other.
+        elim (join_kinds found other) [
+            Err problem ↦ fault (place_of fallback) problem
+          | Ok wide ↦ Ok (record { ahead = ahead; input = record { now = input }; distance = record { now = distance };
+                fallback = record { now = fallback }; kind = or_text wide; env = env_of scope.places.now scope.done.now rows }) ]))
+      (fault (place_of distance) Problem.Limit)))
+
+abbrev pub shifted_column : Steps → Bool → binder-Scope → runner-Rows → List Cell → keys-Direction → Groups → List Cell → Parsed Column-Type
+shifted_column args ahead scope rows order direction parts blank =
+  then_ok (shift_for args ahead scope rows) (λ shift.
+  then_ok (shift_parts shift order direction parts blank) (λ cells. Ok (unnamed shift.kind cells)))
+
 abbrev pub projected : binder-Scope → runner-Rows → Steps → Parsed Column-Type
 projected scope rows steps =
   let ordinary = column_for scope rows steps in
@@ -462,11 +521,18 @@ projected scope rows steps =
           let body = drop 1 steps in
           let split = divider_from body 0 in
           then_ok (column_for scope rows (take split body)) (λ partition.
-          then_ok (column_for scope rows (drop 1 (drop split body))) (λ order.
+          let rest = drop 1 (drop split body) in
+          let divider = divider_from rest 0 in
+          let args = drop 1 (drop divider rest) in
+          then_ok (column_for scope rows (take divider rest)) (λ order.
             let parts = groups_of [ partition ] rows.size in
             let direction : keys-Direction = record { descending = descending; nulls_first = nulls_first } in
             let blank = chosen_cells [] (numbers rows.size) in
-            then_ok (rank_parts which header.at order.cells direction parts blank) (λ cells. Ok (unnamed Kind.Int cells))))
+            elim which [
+                syntax-WindowFn.Ranking ranking ↦
+                  then_ok (rank_parts ranking header.at order.cells direction parts blank) (λ cells. Ok (unnamed Kind.Int cells))
+              | syntax-WindowFn.Lag ↦ shifted_column args false scope rows order.cells direction parts blank
+              | syntax-WindowFn.Lead ↦ shifted_column args true scope rows order.cells direction parts blank ]))
       | _ ↦ ordinary ] ]
 
 abbrev pub projections : List Steps → binder-Scope → runner-Rows → Parsed Columns

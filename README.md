@@ -19,6 +19,7 @@ programs. Give it tables and a `SELECT`, and it returns a table.
 - [**Inline rows**](docs/README.md#inline-rows) on `main` with `VALUES (2, 'Ben'), (1, 'Ada')`
 - **Joins**: `INNER`, `LEFT`, `RIGHT`, `FULL` and `CROSS`, with `ON` or `USING`
 - **Groups**: `GROUP BY`, `HAVING`, `DISTINCT` and `FILTER` inside aggregates
+- [**Previous and next values**](docs/README.md#previous-and-next-values) on `main` with `LAG` and `LEAD`
 - [**Window rankings**](docs/README.md#window-rankings) on `main` with `ROW_NUMBER`, `RANK` and `DENSE_RANK`
 - **Subqueries**: `WITH`, `IN`, `EXISTS`, in `FROM` and as one value
 - **Sets**: `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT`
@@ -76,6 +77,7 @@ Rome  2  8
 | [join.rt](examples/join.rt) | Customers with and without invoices |
 | [subqueries.rt](examples/subqueries.rt) | `WITH`, and a value from another query |
 | [parameters.rt](examples/parameters.rt) | Parse once and run with other values |
+| [readings.rt](examples/readings.rt) | Compare each sensor with earlier readings at two different offsets |
 | [errors.rt](examples/errors.rt) | What went wrong, and where in the SQL text |
 | [dataframe](examples/dataframe/main.rt) | SQL on a [DataFrame](https://github.com/alexvresearch/rattle-dataframe) batch |
 | [Meter readings](examples/dataframe/readings/README.md) | Compare CSV, Parquet and in-memory data across a repeated local hour |

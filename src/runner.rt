@@ -8,7 +8,7 @@ use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, ra
 use crate::lexer::{after, before, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
 use crate::summary::total;
-use crate::syntax::{Body, JoinKind, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary};
+use crate::syntax::{Body, JoinKind, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, WindowFn};
 use crate::{Cell, Column, Error, Kind, Problem, Table};
 use std::collections::BTreeMap;
 
@@ -568,10 +568,16 @@ fn count(steps: &[Step], scope: Scope<'_>) -> Result<Option<usize>, Error>
     let bound = bind(steps, part)?;
     let _ = infer(&bound, part)?;
     let env = Env { places: &[], picks: &[], right: None, done: scope.done };
-    match crate::cells::owned(value(&bound, env, 0))? {
+    limit_of(crate::cells::owned(value(&bound, env, 0))?, place_of(steps))
+}
+
+fn limit_of(cell: Cell, at: usize) -> Result<Option<usize>, Error>
+    ensures { result ≡ specs.limit_of cell at }
+{
+    match cell {
         Cell::Null => Ok(None),
-        Cell::Int(it) => if it >= 0 { Ok(Some(it as usize)) } else { fault(place_of(steps), Problem::Limit) },
-        _ => fault(place_of(steps), Problem::Limit),
+        Cell::Int(it) => if it >= 0 { Ok(Some(it as usize)) } else { fault(at, Problem::Limit) },
+        _ => fault(at, Problem::Limit),
     }
 }
 
@@ -747,6 +753,94 @@ fn divider(steps: &[Step]) -> usize
     index
 }
 
+// ---- LAG and LEAD
+
+#[derive(Clone, Copy, Drop)]
+struct Shift<'a> {
+    ahead: bool,
+    input: &'a [Step],
+    distance: &'a [Step],
+    fallback: &'a [Step],
+    kind: Kind,
+    env: Env<'a>,
+}
+
+/// Resolve a position before evaluating any value. A missing row is
+/// different from a row whose value is null.
+fn neighbor(rows: &[usize], position: usize, distance: Option<usize>, ahead: bool) -> Option<usize>
+    ensures { result ≡ specs.neighbor rows.now position distance ahead }
+{
+    let Some(n) = distance else { return None; };
+    let target = if ahead {
+        if position >= rows.len() || n >= rows.len() - position { return None; }
+        position + n
+    } else {
+        if n > position { return None; }
+        position - n
+    };
+    match pick(rows, target) { Some(it) => Some(*it), None => None }
+}
+
+fn shifted(shift: Shift<'_>, rows: &[usize], position: usize, row: usize) -> Result<Cell, Error>
+    ensures { result ≡ specs.shifted shift rows.now position row }
+{
+    let distance = crate::cells::owned(value(shift.distance, shift.env, row))?;
+    let n = limit_of(distance, place_of(shift.distance))?;
+    let item = match neighbor(rows, position, n, shift.ahead) {
+        Some(target) => value(shift.input, shift.env, target),
+        None => value(shift.fallback, shift.env, row),
+    };
+    Ok(crate::cells::settle(crate::cells::owned(item)?, shift.kind))
+}
+
+fn shift_rows(shift: Shift<'_>, rows: &[usize], mut cells: Vec<Cell>) -> Result<Vec<Cell>, Error>
+    ensures { result ≡ specs.shift_from shift rows.now 0 rows.now cells }
+{
+    let mut position = 0usize;
+    for row in rows {
+        let answer = shifted(shift, rows, position, *row)?;
+        if *row < cells.len() { cells[*row] = answer; }
+        position += 1;
+    }
+    Ok(cells)
+}
+
+fn shift_parts(shift: Shift<'_>, order: &[Cell], direction: Direction, parts: &[Vec<usize>], mut cells: Vec<Cell>)
+    -> Result<Vec<Cell>, Error>
+    ensures { result ≡ specs.shift_parts shift order.now direction parts.now cells }
+{
+    for part in parts {
+        let keys = [chosen_cells(order, part)];
+        let positions = sorted(row_keys(&keys, &[direction], part.len()));
+        cells = shift_rows(shift, &rows_at(part, &positions), cells)?;
+    }
+    Ok(cells)
+}
+
+fn shift_for<'a>(args: &'a [Step], ahead: bool, scope: Scope<'a>, rows: &'a Rows) -> Result<Shift<'a>, Error>
+    ensures { result ≡ specs.shift_for args.now ahead scope rows.now }
+{
+    let split = divider(args);
+    let input = before(args, split);
+    let rest = after(after(args, split), 1);
+    let split = divider(rest);
+    let distance = before(rest, split);
+    let fallback = after(after(rest, split), 1);
+    let found = infer(input, scope)?;
+    match infer(distance, scope)? {
+        None => {}
+        Some(Kind::Int) => {}
+        _ => return fault(place_of(distance), Problem::Limit),
+    }
+    let other = infer(fallback, scope)?;
+    let kind = match crate::functions::join_kinds(found, other) {
+        Err(problem) => return fault(place_of(fallback), problem),
+        Ok(it) => or_text(it),
+    };
+    let env = Env { places: scope.places, picks: &rows.picks, right: None, done: scope.done };
+    Ok(Shift { ahead, input, distance, fallback, kind, env })
+}
+
 fn projected<'a>(steps: &'a [Step], scope: Scope<'a>, rows: &'a Rows) -> Result<Column, Error>
     ensures { result ≡ specs.projected scope rows.now steps.now }
 {
@@ -755,12 +849,23 @@ fn projected<'a>(steps: &'a [Step], scope: Scope<'a>, rows: &'a Rows) -> Result<
             let body = after(steps, 1);
             let split = divider(body);
             let partition = column_for(before(body, split), scope, rows)?;
-            let order = column_for(after(after(body, split), 1), scope, rows)?;
+            let rest = after(after(body, split), 1);
+            let split = divider(rest);
+            let order = column_for(before(rest, split), scope, rows)?;
             let parts = groups_of(&[partition], rows.size);
             let direction = Direction { descending: *descending, nulls_first: *nulls_first };
             let blank = chosen_cells(&[], &numbers(rows.size));
-            let cells = rank_parts(*which, header.at, &order.cells, direction, &parts, blank)?;
-            return Ok(unnamed(Kind::Int, cells));
+            let ahead = match *which {
+                WindowFn::Ranking(ranking) => {
+                    let cells = rank_parts(ranking, header.at, &order.cells, direction, &parts, blank)?;
+                    return Ok(unnamed(Kind::Int, cells));
+                }
+                WindowFn::Lag => false,
+                WindowFn::Lead => true,
+            };
+            let shift = shift_for(after(after(rest, split), 1), ahead, scope, rows)?;
+            let cells = shift_parts(shift, &order.cells, direction, &parts, blank)?;
+            return Ok(unnamed(shift.kind, cells));
         }
     }
     column_for(steps, scope, rows)
