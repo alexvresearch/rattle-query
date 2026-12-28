@@ -2,6 +2,10 @@
 
 ## Unreleased (main)
 
+- The [DataFrame example](README.md#reuse-an-invoice-report-on-a-dataframe-batch)
+  reports unsupported columns and mismatched cells, checks nullable round trips
+  and runs a prepared invoice report with two minimum counts.
+
 - Find the first occurrence of a substring with [`INSTR`](docs/README.md#functions).
   Positions count Unicode characters from 1. A missing substring gives 0.
 

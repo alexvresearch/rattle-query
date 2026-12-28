@@ -77,8 +77,48 @@ Rome  2  8
 | [errors.rt](examples/errors.rt) | What went wrong, and where in the SQL text |
 | [dataframe](examples/dataframe/main.rt) | SQL on a [DataFrame](https://github.com/alexvresearch/rattle-dataframe) batch |
 
-Run one with `./run examples/join.rt`. For the last one use
-`sh examples/dataframe/run.sh ../rattle-dataframe`.
+Run one with `./run examples/join.rt`. The DataFrame example needs a second checkout.
+
+### Reuse an invoice report on a DataFrame batch
+
+With [DataFrame](https://github.com/alexvresearch/rattle-dataframe) checked
+out beside this repository, run the [example](examples/dataframe/main.rt)
+from the Query root.
+
+```sh
+sh examples/dataframe/run.sh ../rattle-dataframe
+```
+
+```text
+Ada  2  Some(375.5)
+Ben  2  Some(500.0)
+Eli  0  None
+```
+
+To move from a one-off `query` call to a reusable report, convert the batch
+once with `table` and parse the SQL once with [`Statement::parse`](API.md#run-a-query).
+Bind the minimum invoice count in `HAVING COUNT(cents) >= ?` on each run.
+With `Cell::Int(0)`, Eli appears with no paid invoices and a null average.
+The second run binds `Cell::Int(1)` and checks that only Ada and Ben remain.
+The last argument to `run` limits the number of row pairs examined.
+
+The example copies four nullable column types in both directions.
+
+| DataFrame | Query |
+| --- | --- |
+| `Int64` | `Kind::Int` |
+| `Float64` | `Kind::Float` |
+| `Utf8` | `Kind::Text` |
+| `Boolean` | `Kind::Bool` |
+
+`None` maps to SQL `NULL` and back. Query also [reads NaN as null](API.md#cell).
+The example checks a `SELECT *` round trip including names, column order,
+row order and missing values. Both conversion helpers now return `Result`.
+Handle `Unsupported` by selecting or converting the named input column
+before calling `table`. When converting results with `batch`, `WrongCell`
+identifies the column, zero-based row and expected kind. `InvalidBatch`
+keeps the DataFrame error, such as duplicate names. Give repeated columns
+distinct SQL aliases. These helpers live in the example only.
 
 ### Hourly pickup counts
 

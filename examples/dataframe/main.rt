@@ -1,69 +1,110 @@
-//! Run SQL on a DataFrame batch, and get a batch back.
-use dataframe::{Column, RecordBatch};
-use query::{Cell, Kind, Table};
+//! Run a prepared SQL report on a DataFrame batch, and get a batch back.
+use dataframe::{BatchError, Column, DataType, RecordBatch};
+use query::{Cell, Kind, Statement, Table};
 
-/// A batch as a table. Columns of other types are left out.
-fn table(name: &str, batch: &RecordBatch) -> Table {
+#[derive(Debug, PartialEq, Drop)]
+enum ConversionError {
+    Unsupported { column: String, data_type: DataType },
+    WrongCell { column: String, row: usize, expected: Kind },
+    InvalidBatch(BatchError),
+}
+
+/// Keep every column in order or reject the batch.
+fn table(name: &str, batch: &RecordBatch) -> Result<Table, ConversionError> {
     let mut columns = Vec::new();
     for (title, column) in batch.columns() {
-        match column {
-            Column::Int64(values) => columns.push(query::Column::ints(title.as_str(), values.clone())),
-            Column::Float64(values) => columns.push(query::Column::floats(title.as_str(), values.clone())),
-            Column::Utf8(values) => columns.push(query::Column::texts(title.as_str(), values.clone())),
-            Column::Boolean(values) => columns.push(query::Column::bools(title.as_str(), values.clone())),
-            _ => {}
+        columns.push(match column {
+            Column::Int64(values) => query::Column::ints(title.as_str(), values.clone()),
+            Column::Float64(values) => query::Column::floats(title.as_str(), values.clone()),
+            Column::Utf8(values) => query::Column::texts(title.as_str(), values.clone()),
+            Column::Boolean(values) => query::Column::bools(title.as_str(), values.clone()),
+            _ => return Err(ConversionError::Unsupported { column: title.clone(), data_type: column.data_type() }),
+        });
+    }
+    Ok(Table::new(name, columns))
+}
+
+/// Only SQL NULL becomes a missing value. Report a bad cell at its zero-based row.
+fn values(column: &query::Column) -> Result<Column, ConversionError> {
+    let mut output = match column.kind {
+        Kind::Int => Column::Int64(Vec::new()),
+        Kind::Float => Column::Float64(Vec::new()),
+        Kind::Text => Column::Utf8(Vec::new()),
+        Kind::Bool => Column::Boolean(Vec::new()),
+    };
+    for (row, cell) in column.cells.iter().enumerate() {
+        match (&mut output, cell) {
+            (Column::Int64(items), Cell::Int(it)) => items.push(Some(*it)),
+            (Column::Float64(items), Cell::Float(it)) => items.push(Some(*it)),
+            (Column::Utf8(items), Cell::Text(it)) => items.push(Some(it.clone())),
+            (Column::Boolean(items), Cell::Bool(it)) => items.push(Some(*it)),
+            (Column::Int64(items), Cell::Null) => items.push(None),
+            (Column::Float64(items), Cell::Null) => items.push(None),
+            (Column::Utf8(items), Cell::Null) => items.push(None),
+            (Column::Boolean(items), Cell::Null) => items.push(None),
+            _ => return Err(ConversionError::WrongCell { column: column.name.clone(), row, expected: column.kind }),
         }
     }
-    Table::new(name, columns)
+    Ok(output)
 }
 
-fn ints(cells: &[Cell]) -> Vec<Option<i64>> {
-    let mut output = Vec::new();
-    for cell in cells { output.push(match cell { Cell::Int(it) => Some(*it), _ => None }); }
-    output
-}
-
-fn floats(cells: &[Cell]) -> Vec<Option<f64>> {
-    let mut output = Vec::new();
-    for cell in cells { output.push(match cell { Cell::Float(it) => Some(*it), _ => None }); }
-    output
-}
-
-fn texts(cells: &[Cell]) -> Vec<Option<String>> {
-    let mut output = Vec::new();
-    for cell in cells { output.push(match cell { Cell::Text(it) => Some(it.clone()), _ => None }); }
-    output
-}
-
-fn bools(cells: &[Cell]) -> Vec<Option<bool>> {
-    let mut output = Vec::new();
-    for cell in cells { output.push(match cell { Cell::Bool(it) => Some(*it), _ => None }); }
-    output
-}
-
-fn batch(table: &Table) -> RecordBatch {
+fn batch(table: &Table) -> Result<RecordBatch, ConversionError> {
     let mut columns = Vec::new();
     for column in &table.columns {
-        let cells = match column.kind {
-            Kind::Int => Column::Int64(ints(&column.cells)),
-            Kind::Float => Column::Float64(floats(&column.cells)),
-            Kind::Text => Column::Utf8(texts(&column.cells)),
-            Kind::Bool => Column::Boolean(bools(&column.cells)),
-        };
-        columns.push((column.name.clone(), cells));
+        columns.push((column.name.clone(), values(column)?));
     }
-    RecordBatch::new(columns).unwrap()
+    match RecordBatch::new(columns) {
+        Ok(result) => Ok(result),
+        Err(error) => Err(ConversionError::InvalidBatch(error)),
+    }
+}
+
+fn check_conversions() {
+    let dated = RecordBatch::new(vec![
+        ("cents".to_string(), Column::Int64(vec![Some(100)])),
+        ("issued".to_string(), Column::Date32(vec![Some(42)])),
+    ]).unwrap();
+    assert_eq!(table("invoices", &dated).unwrap_err(),
+        ConversionError::Unsupported { column: "issued".to_string(), data_type: DataType::Date32 });
+
+    let broken = Table::new("broken", vec![query::Column {
+        name: "paid".to_string(), kind: Kind::Bool, cells: vec![Cell::Null, Cell::Int(1)],
+    }]);
+    assert_eq!(batch(&broken).unwrap_err(),
+        ConversionError::WrongCell { column: "paid".to_string(), row: 1, expected: Kind::Bool });
+
+    let rows = RecordBatch::new(vec![
+        ("cents".to_string(), Column::Int64(vec![Some(0), None])),
+        ("rate".to_string(), Column::Float64(vec![None, Some(0.5)])),
+        ("customer".to_string(), Column::Utf8(vec![Some("Zoë".to_string()), None])),
+        ("paid".to_string(), Column::Boolean(vec![None, Some(false)])),
+    ]).unwrap();
+    let tables = [table("invoices", &rows).unwrap()];
+    let result = query::query("SELECT * FROM invoices", &tables, &[]).unwrap();
+    assert_eq!(batch(&result).unwrap(), rows);
+    let repeated = query::query("SELECT cents AS x, rate AS x FROM invoices", &tables, &[]).unwrap();
+    assert_eq!(batch(&repeated).unwrap_err(),
+        ConversionError::InvalidBatch(BatchError::DuplicateName("x".to_string())));
 }
 
 fn main() {
+    check_conversions();
     let invoices = RecordBatch::new(vec![
         ("cents".to_string(), Column::Int64(vec![Some(900), Some(501), Some(250), Some(100), None])),
         ("customer".to_string(), Column::Utf8(vec![
             Some("Ben".to_string()), Some("Ada".to_string()), Some("Ada".to_string()), Some("Ben".to_string()), Some("Eli".to_string()),
         ])),
     ]).unwrap();
-    let sql = "SELECT customer, COUNT(cents) AS paid, AVG(cents) AS average FROM invoices GROUP BY customer ORDER BY customer";
-    let report = batch(&query::query(sql, &[table("invoices", &invoices)], &[]).unwrap());
+    let tables = [table("invoices", &invoices).unwrap()];
+    let report_sql = Statement::parse(
+        "SELECT customer, COUNT(cents) AS paid, AVG(cents) AS average FROM invoices GROUP BY customer HAVING COUNT(cents) >= ? ORDER BY customer"
+    ).unwrap();
+
+    let all = report_sql.run(&tables, &[Cell::Int(0)], 1000).unwrap();
+    let report = batch(&all).unwrap();
+    let paying = report_sql.run(&tables, &[Cell::Int(1)], 1000).unwrap();
+    let active = batch(&paying).unwrap();
+    assert_eq!(active.utf8("customer").unwrap(), &[Some("Ada".to_string()), Some("Ben".to_string())]);
 
     let customers = report.utf8("customer").unwrap();
     let paid = report.int64("paid").unwrap();
