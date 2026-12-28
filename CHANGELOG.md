@@ -2,6 +2,10 @@
 
 ## Unreleased (main)
 
+- [Name the columns of a common table expression](docs/README.md#name-the-columns-of-a-common-table-expression)
+  with `WITH places(id, station) AS (VALUES …)`. The names apply to the
+  completed result and work with `SELECT` and set operations too.
+
 - Create [inline tables](docs/README.md#inline-rows) with `VALUES` in a
   standalone query, subquery, join, set operation or `WITH` clause. Prepared
   queries infer column kinds again for each set of parameter values.

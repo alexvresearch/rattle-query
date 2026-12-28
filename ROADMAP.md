@@ -12,6 +12,7 @@ what a complete `SELECT` covers.
 | Joins | Inner, left, right, full and cross, with `ON` or `USING` | No `NATURAL` |
 | Groups | `GROUP BY`, `HAVING`, `DISTINCT`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `FILTER` | No `ROLLUP` or `GROUPING SETS` |
 | Groups on `main` (unreleased) | [`BOOL_AND` and `BOOL_OR`](docs/README.md#aggregates) with `DISTINCT` and `FILTER` | Boolean inputs only |
+| Common table expressions on `main` (unreleased) | [`WITH name(columns) AS (query)`](docs/README.md#name-the-columns-of-a-common-table-expression) | One distinct name per output column |
 | Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value | An inner query can't use the outer row. No `WITH RECURSIVE` |
 | Sets | `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` | No `INTERSECT ALL` or `EXCEPT ALL` |
 | Types | 64-bit integers and floats, text, booleans | No dates or decimals |

@@ -531,8 +531,8 @@ whole_table table query given =
     (then_ok (sorting query.orders found scope) (λ order. finish found order false query scope (one_source (table_size table))))
     (fault query.at Problem.MisplacedAggregate)
 
-abbrev pub query_answer : Text → syntax-Query → binder-Scope → List Table → ℕ → Parsed Table
-query_answer sql query scope tables limit = elim query.body [
+abbrev pub body_answer : Text → syntax-Query → binder-Scope → List Table → ℕ → Parsed Table
+body_answer sql query scope tables limit = elim query.body [
     syntax-Body.Select it ↦ select_rows sql query it scope tables limit
   | syntax-Body.Values rows ↦ then_ok (inline_table rows scope query.at) (λ table. whole_table table query scope)
   | syntax-Body.Whole index ↦ then_ok (table_at scope.done.now index query.at) (λ table. whole_table table query scope)
@@ -540,6 +540,24 @@ query_answer sql query scope tables limit = elim query.body [
       then_ok (table_at scope.done.now left query.at) (λ first.
       then_ok (table_at scope.done.now right query.at) (λ second.
       then_ok (combine op first second query.at) (λ table. whole_table table query scope))) ]
+
+-- CTE aliases replace only the result names, after ORDER BY and LIMIT.
+abbrev pub cte_name_at : List Text → ℕ → Text
+cte_name_at names index = elim (get_elem? names index) [ Some it ↦ it | None ↦ [] ]
+
+abbrev pub relabeled_from : List Text → ℕ → Columns → Columns
+relabeled_from _ _ [] = []
+relabeled_from names index (column ∷ rest) =
+  record { name = cte_name_at names index; kind = column.kind; cells = column.cells } ∷ relabeled_from names (index + 1) rest
+
+abbrev pub cte_result : Table → syntax-Query → Parsed Table
+cte_result table query = cond (is_empty query.aliases) (Ok table)
+  (cond (eqb (length table.columns) (length query.aliases))
+    (Ok (table_of (relabeled_from query.aliases 0 table.columns)))
+    (fault query.at Problem.ColumnCount))
+
+abbrev pub query_answer : Text → syntax-Query → binder-Scope → List Table → ℕ → Parsed Table
+query_answer sql query scope tables limit = then_ok (body_answer sql query scope tables limit) (λ table. cte_result table query)
 
 -- Every query's answer, in order.
 abbrev pub answers_from : Text → List Table → List Cell → ℕ → List Table → List syntax-Query → Parsed (List Table)

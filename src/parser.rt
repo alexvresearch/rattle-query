@@ -483,7 +483,7 @@ fn same_test(tokens: &[Lexeme], depth: usize, at: usize, not: bool, from: Draft)
 fn nested(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
     ensures { result ≡ specs.parse_nested tokens.now (specs.readers tokens.now depth) from }
 {
-    let (inside, index) = query(tokens, depth, from)?;
+    let (inside, index) = query(tokens, depth, from, Vec::new())?;
     let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
     Ok((moved(inside, end), index))
 }
@@ -817,26 +817,26 @@ fn summed(draft: Draft, summary: Summary) -> Draft
 // ---- Queries
 
 /// Seal a query's body with its aggregates, and give the query's number.
-fn seal(draft: Draft, body: Body, orders: Vec<Order>, limit: Vec<Step>, offset: Vec<Step>, at: usize) -> (Draft, usize)
-    ensures { result ≡ specs.sealed draft body orders limit offset at }
+fn seal(draft: Draft, body: Body, orders: Vec<Order>, limit: Vec<Step>, offset: Vec<Step>, at: usize, aliases: Vec<String>) -> (Draft, usize)
+    ensures { result ≡ specs.sealed draft body orders limit offset at aliases }
 {
     let (draft, summaries) = with_summaries(draft, Vec::new());
     let mut draft = draft;
     let index = draft.queries.len();
-    draft.queries.push(Query { body, summaries, orders, limit, offset, at });
+    draft.queries.push(Query { body, summaries, orders, limit, offset, at, aliases });
     (draft, index)
 }
 
 /// A whole query, up to a token that can't be part of it. It leaves the outer query's steps alone.
-fn query(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
-    ensures { result ≡ (specs.readers tokens.now depth).1 from }
+fn query(tokens: &[Lexeme], depth: usize, from: Draft, aliases: Vec<String>) -> Result<(Draft, usize), Error>
+    ensures { result ≡ (specs.readers tokens.now depth).1 from aliases }
 {
     if depth == 0 { return Err(fail(tokens, from.at, Problem::TooDeep)); }
-    whole(tokens, depth - 1, from)
+    whole(tokens, depth - 1, from, aliases)
 }
 
-fn whole(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
-    ensures { result ≡ specs.parse_whole tokens.now (specs.readers tokens.now depth) from }
+fn whole(tokens: &[Lexeme], depth: usize, from: Draft, aliases: Vec<String>) -> Result<(Draft, usize), Error>
+    ensures { result ≡ specs.parse_whole tokens.now (specs.readers tokens.now depth) from aliases }
 {
     let at = offset(tokens, from.at);
     let known = from.names.len();
@@ -847,7 +847,7 @@ fn whole(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize),
     let (draft, orders) = ordering(tokens, depth, draft)?;
     let (draft, limit) = clause(tokens, depth, Key::Limit, draft)?;
     let (draft, skipped) = clause(tokens, depth, Key::Offset, draft)?;
-    let (draft, index) = seal(draft, body, orders, limit, skipped, at);
+    let (draft, index) = seal(draft, body, orders, limit, skipped, at, aliases);
     Ok((restored(draft, steps, summaries, known), index))
 }
 
@@ -861,7 +861,7 @@ fn restored(draft: Draft, steps: Vec<Step>, summaries: Vec<Summary>, known: usiz
     Draft { at, steps, summaries, queries, names, parameters }
 }
 
-/// WITH name AS (query), …
+/// WITH name [(column, …)] AS (query), …
 fn with(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
     ensures { result ≡ specs.parse_with tokens.now (specs.readers tokens.now depth) from }
 {
@@ -876,14 +876,23 @@ fn with(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
     Ok(draft)
 }
 
+fn cte_names(tokens: &[Lexeme], at: usize) -> Result<(usize, Vec<String>), Error>
+    ensures { result ≡ specs.cte_names tokens.now at }
+{
+    if is_mark(tokens, at, Mark::Open) { return columns(tokens, next(tokens, at), true); }
+    Ok((at, Vec::new()))
+}
+
 fn common(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
     ensures { result ≡ specs.parse_common tokens.now (specs.readers tokens.now depth) from }
 {
     let name = want_name(tokens, from.at)?;
-    let as_word = want_key(tokens, next(tokens, from.at), Key::As, Wanted::As)?;
+    let (after, aliases) = cte_names(tokens, next(tokens, from.at))?;
+    let as_word = want_key(tokens, after, Key::As, Wanted::As)?;
     let start = want_mark(tokens, as_word, Mark::Open, Wanted::Open)?;
-    let (inside, index) = nested(tokens, depth, moved(from, start))?;
-    let mut draft = inside;
+    let (inside, index) = query(tokens, depth, moved(from, start), aliases)?;
+    let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
+    let mut draft = moved(inside, end);
     draft.names.push((name, index));
     Ok(draft)
 }
@@ -922,7 +931,7 @@ fn left_side(tokens: &[Lexeme], left: (Draft, Body)) -> (Draft, usize)
 {
     let (from, body) = left;
     let at = offset(tokens, from.at);
-    seal(from, body, Vec::new(), Vec::new(), Vec::new(), at)
+    seal(from, body, Vec::new(), Vec::new(), Vec::new(), at, Vec::new())
 }
 
 /// Where a set operator's right side starts.
@@ -937,7 +946,7 @@ fn both_sides(op: SetOp, first: usize, right: (Draft, Body), at: usize) -> (Draf
     ensures { result ≡ specs.both_sides op first right at }
 {
     let (from, body) = right;
-    let (draft, second) = seal(from, body, Vec::new(), Vec::new(), Vec::new(), at);
+    let (draft, second) = seal(from, body, Vec::new(), Vec::new(), Vec::new(), at, Vec::new());
     (draft, Body::Combine(op, first, second))
 }
 
@@ -1198,7 +1207,7 @@ fn condition(tokens: &[Lexeme], depth: usize, join: JoinKind, from: Draft) -> Re
     let one = next(tokens, from.at);
     if is_key(tokens, from.at, Key::Using) {
         let start = want_mark(tokens, one, Mark::Open, Wanted::Open)?;
-        let (end, using) = columns(tokens, start)?;
+        let (end, using) = columns(tokens, start, false)?;
         return Ok((moved(from, end), (Vec::new(), using)));
     }
     let start = want_key(tokens, from.at, Key::On, Wanted::On)?;
@@ -1207,23 +1216,33 @@ fn condition(tokens: &[Lexeme], depth: usize, join: JoinKind, from: Draft) -> Re
 }
 
 /// Names with commas between them, and the place after the closing parenthesis.
-fn columns(tokens: &[Lexeme], start: usize) -> Result<(usize, Vec<String>), Error>
-    ensures { result ≡ specs.parse_columns tokens.now start }
+fn columns(tokens: &[Lexeme], start: usize, unique: bool) -> Result<(usize, Vec<String>), Error>
+    ensures { result ≡ specs.parse_columns tokens.now start unique }
 {
-    let (at, names) = column_names(tokens, start)?;
+    let (at, names) = column_names(tokens, start, unique)?;
     let end = want_mark(tokens, at, Mark::Close, Wanted::Close)?;
     Ok((end, names))
 }
 
-fn column_names(tokens: &[Lexeme], start: usize) -> Result<(usize, Vec<String>), Error>
-    ensures { result ≡ specs.parse_names tokens.now start }
+fn column_name(tokens: &[Lexeme], at: usize, unique: bool, seen: &[String]) -> Result<String, Error>
+    ensures { result ≡ specs.column_name tokens.now at unique seen.now }
+{
+    let name = want_name(tokens, at)?;
+    if unique && name.is_empty() { return Err(fail(tokens, at, Problem::Expected(Wanted::Name))); }
+    if unique && crate::binder::has_name(seen, name.as_str()) { return Err(fail(tokens, at, Problem::AmbiguousColumn)); }
+    Ok(name)
+}
+
+fn column_names(tokens: &[Lexeme], start: usize, unique: bool) -> Result<(usize, Vec<String>), Error>
+    ensures { result ≡ specs.parse_names tokens.now start unique }
 {
     let mut names = Vec::new();
-    names.push(want_name(tokens, start)?);
+    names.push(column_name(tokens, start, unique, &[])?);
     let mut at = next(tokens, start);
     for _token in tokens {
         if !is_mark(tokens, at, Mark::Comma) { return Ok((at, names)); }
-        names.push(want_name(tokens, next(tokens, at))?);
+        let name = column_name(tokens, next(tokens, at), unique, &names)?;
+        names.push(name);
         at = next(tokens, next(tokens, at));
     }
     Ok((at, names))
@@ -1297,7 +1316,7 @@ pub(crate) fn statement(tokens: &[Lexeme]) -> Result<Vec<Query>, Error>
     let start = Draft {
         at: 0, steps: Vec::new(), summaries: Vec::new(), queries: Vec::new(), names: Vec::new(), parameters: 0,
     };
-    let (draft, _) = query(tokens, DEPTH, start)?;
+    let (draft, _) = query(tokens, DEPTH, start, Vec::new())?;
     let end = if is_mark(tokens, draft.at, Mark::Semicolon) { next(tokens, draft.at) } else { draft.at };
     match token(tokens, end) {
         Token::End => Ok(draft.queries),

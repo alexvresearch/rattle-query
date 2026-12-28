@@ -880,8 +880,8 @@ fn table_at(done: &[Table], index: usize, at: usize) -> Result<&Table, Error>
     }
 }
 
-fn answer(sql: &[u8], query: &Query, scope: Scope<'_>, tables: &[Table], max_pairs: usize) -> Result<Table, Error>
-    ensures { result ≡ specs.query_answer sql.now query.now scope tables.now max_pairs }
+fn body_answer(sql: &[u8], query: &Query, scope: Scope<'_>, tables: &[Table], max_pairs: usize) -> Result<Table, Error>
+    ensures { result ≡ specs.body_answer sql.now query.now scope tables.now max_pairs }
 {
     match &query.body {
         Body::Select(it) => select(sql, query, it, scope, tables, max_pairs),
@@ -894,6 +894,30 @@ fn answer(sql: &[u8], query: &Query, scope: Scope<'_>, tables: &[Table], max_pai
             whole(&table, query, scope)
         }
     }
+}
+
+/// Move cells into the named columns without copying rows.
+fn relabeled(columns: Vec<Column>, names: &[String]) -> Vec<Column>
+    ensures { result ≡ specs.relabeled_from names.now 0 columns }
+{
+    let mut output = Vec::with_capacity(columns.len());
+    let mut index = 0usize;
+    for column in columns {
+        let name = match pick(names, index) { Some(it) => it.clone(), None => String::new() };
+        output.push(Column { name, kind: column.kind, cells: column.cells });
+        index += 1;
+    }
+    output
+}
+
+/// Apply names after evaluating the inner query, including its ORDER BY.
+fn answer(sql: &[u8], query: &Query, scope: Scope<'_>, tables: &[Table], max_pairs: usize) -> Result<Table, Error>
+    ensures { result ≡ specs.query_answer sql.now query.now scope tables.now max_pairs }
+{
+    let table = body_answer(sql, query, scope, tables, max_pairs)?;
+    if query.aliases.is_empty() { return Ok(table); }
+    if table.columns.len() != query.aliases.len() { return fault(query.at, Problem::ColumnCount); }
+    Ok(Table { name: String::new(), columns: relabeled(table.columns, &query.aliases) })
 }
 
 /// Run every query in order. The last one's answer is the result.

@@ -8,7 +8,7 @@ also a word of the language or has a space in it. Comments start with `--` or
 stand between `/*` and `*/`.
 
 ```sql
-WITH name AS (query), …
+WITH name [(column, …)] AS (query), …
 SELECT [DISTINCT] expression [AS name], …
 FROM table [AS name] [JOIN …]
 WHERE condition
@@ -69,6 +69,31 @@ columns of its own and cannot contain an aggregate directly.
 The parser reports `ColumnCount` at the opening parenthesis of a row with
 the wrong width. Evaluation checks columns from left to right and reports
 `WrongKind` at an incompatible expression.
+
+### Name the columns of a common table expression
+
+On `main` (unreleased), list the output names after a `WITH` name to
+replace `column1`, `column2` or the names returned by a `SELECT`.
+The names apply in order, after the inner query finishes sorting and
+limiting its rows. Later common table expressions and the outer query
+see the new names.
+
+```sql
+WITH places(id, station) AS (VALUES (7, 'west'), (8, 'east'), (NULL, 'bad')),
+     events(seq, site) AS (VALUES (1, 8), (2, 7), (3, NULL), (4, 8), (5, 9))
+SELECT events.seq, places.station
+FROM events LEFT JOIN places ON events.site = places.id
+ORDER BY events.seq
+```
+
+Both visits to site 8 return `east`. Events 3 and 5 have a null station.
+A null site never matches the null ID through `=`.
+
+Supply one nonempty name per output column, or omit the list to keep the
+original names. The parser rejects repeated names with `AmbiguousColumn`
+even when they differ only in ASCII case. A width mismatch raises
+`ColumnCount` at the start of the inner query when it runs, even if it
+returns no rows.
 
 ## Operators
 

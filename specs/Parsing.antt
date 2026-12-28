@@ -5,6 +5,7 @@ from Rattle.query.types use
     lexer-Key, lexer-Lexeme, lexer-Mark, lexer-Token, parser-Draft, parser-Infix, syntax-Binary, syntax-Body,
     syntax-Function, syntax-Item, syntax-JoinKind, syntax-Label, syntax-Op, syntax-Order, syntax-Origin, syntax-Query,
     syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary
+from Rattle.query.specs.Binder use has_name
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
 from Rattle.query.specs.Rows use Steps
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
@@ -323,7 +324,7 @@ Counted = Parsed (Draft × ℕ)
 
 -- An expression with only operators above a level, and a whole query with its number.
 abbrev pub Readers : Type 0
-Readers = (ℕ → Draft → Parsed Draft) × (Draft → Counted)
+Readers = (ℕ → Draft → Parsed Draft) × (Draft → List Text → Counted)
 
 abbrev pub parse_named : Tokens → Draft → Parsed Draft
 parse_named tokens draft =
@@ -338,7 +339,7 @@ parse_named tokens draft =
 
 -- A query after its opening parenthesis, up to and with the closing one.
 abbrev pub parse_nested : Tokens → Readers → Draft → Counted
-parse_nested tokens read draft = then_ok (read.1 draft) (λ inside.
+parse_nested tokens read draft = then_ok (read.1 draft []) (λ inside.
   then_ok (want_close tokens inside.0.at) (λ end. Ok (moved inside.0 end, inside.1)))
 
 abbrev pub list_from : Tokens → Readers → Tokens → Draft → ℕ → Counted
@@ -565,12 +566,39 @@ more_items tokens one (_ ∷ fuel) draft kept = cond (is_mark tokens draft.at le
 abbrev pub some_items : {A : Type 0} → Tokens → (Draft → Parsed (Draft × A)) → Draft → Parsed (Draft × List A)
 some_items tokens one draft = then_ok (one draft) (λ first. more_items tokens one tokens first.0 [ first.1 ])
 
+-- USING keeps its existing name rules. A CTE declares distinct, nonempty names.
+abbrev pub column_name : Tokens → ℕ → Bool → List Text → Parsed Text
+column_name tokens at unique seen = then_ok (want_name tokens at) (λ name.
+  cond (unique && eqb (length name) 0) (expected tokens at Wanted.Name)
+    (cond (unique && has_name seen name) (Err (mistake tokens at Problem.AmbiguousColumn)) (Ok name)))
+
+abbrev pub names_from : Tokens → Bool → Tokens → ℕ → List Text → Parsed (ℕ × List Text)
+names_from _ _ [] at names = Ok (at, names)
+names_from tokens unique (_ ∷ fuel) at names = cond (is_mark tokens at lexer-Mark.Comma)
+  (then_ok (column_name tokens (next_at tokens at) unique names) (λ name.
+    names_from tokens unique fuel (next_at tokens (next_at tokens at)) (names ++ [ name ])))
+  (Ok (at, names))
+
+abbrev pub parse_names : Tokens → ℕ → Bool → Parsed (ℕ × List Text)
+parse_names tokens start unique = then_ok (column_name tokens start unique []) (λ name.
+  names_from tokens unique tokens (next_at tokens start) [ name ])
+
+abbrev pub parse_columns : Tokens → ℕ → Bool → Parsed (ℕ × List Text)
+parse_columns tokens start unique = then_ok (parse_names tokens start unique) (λ names.
+  then_ok (want_close tokens names.0) (λ end. Ok (end, names.1)))
+
+abbrev pub cte_names : Tokens → ℕ → Parsed (ℕ × List Text)
+cte_names tokens at = cond (is_mark tokens at lexer-Mark.Open)
+  (parse_columns tokens (next_at tokens at) true) (Ok (at, []))
+
 abbrev pub parse_common : Tokens → Readers → Draft → Parsed Draft
 parse_common tokens read draft = then_ok (want_name tokens draft.at) (λ name.
-  then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.As Wanted.As) (λ as_word.
+  then_ok (cte_names tokens (next_at tokens draft.at)) (λ names.
+  then_ok (want_key tokens names.0 lexer-Key.As Wanted.As) (λ as_word.
   then_ok (want_open tokens as_word) (λ start.
-  then_ok (parse_nested tokens read (moved draft start)) (λ inside.
-    Ok (given_names inside.0 (inside.0.names ++ [ (name, inside.1) ]))))))
+  then_ok (read.1 (moved draft start) names.1) (λ inside.
+  then_ok (want_close tokens inside.0.at) (λ end.
+    Ok (given_names (moved inside.0 end) (inside.0.names ++ [ (name, inside.1) ]))))))))
 
 abbrev pub commons_from : Tokens → Readers → Tokens → Draft → Parsed Draft
 commons_from _ _ [] draft = Ok draft
@@ -659,19 +687,6 @@ parse_origin tokens read draft = cond (is_mark tokens draft.at lexer-Mark.Open)
   (then_ok (want_name tokens draft.at) (λ name.
     Ok (moved draft (next_at tokens draft.at), (origin_of (common_named draft.names name) name, name))))
 
-abbrev pub names_from : Tokens → Tokens → ℕ → List Text → Parsed (ℕ × List Text)
-names_from _ [] at names = Ok (at, names)
-names_from tokens (_ ∷ fuel) at names = cond (is_mark tokens at lexer-Mark.Comma)
-  (then_ok (want_name tokens (next_at tokens at)) (λ name. names_from tokens fuel (next_at tokens (next_at tokens at)) (names ++ [ name ])))
-  (Ok (at, names))
-
-abbrev pub parse_names : Tokens → ℕ → Parsed (ℕ × List Text)
-parse_names tokens start = then_ok (want_name tokens start) (λ name. names_from tokens tokens (next_at tokens start) [ name ])
-
-abbrev pub parse_columns : Tokens → ℕ → Parsed (ℕ × List Text)
-parse_columns tokens start = then_ok (parse_names tokens start) (λ names.
-  then_ok (want_close tokens names.0) (λ end. Ok (end, names.1)))
-
 abbrev pub is_cross : syntax-JoinKind → Bool
 is_cross syntax-JoinKind.Cross = true
 is_cross _ = false
@@ -681,7 +696,7 @@ abbrev pub parse_on : Tokens → Readers → syntax-JoinKind → Draft → Parse
 parse_on tokens read join draft = cond (is_cross join) (Ok (draft, ([], [])))
   (cond (is_key tokens draft.at lexer-Key.Using)
     (then_ok (want_open tokens (next_at tokens draft.at)) (λ start.
-     then_ok (parse_columns tokens start) (λ names. Ok (moved draft names.0, ([], names.1)))))
+     then_ok (parse_columns tokens start false) (λ names. Ok (moved draft names.0, ([], names.1)))))
     (then_ok (want_key tokens draft.at lexer-Key.On Wanted.On) (λ start.
      then_ok (parse_plain tokens read (moved draft start)) (λ on. Ok (on.0, (on.1, []))))))
 
@@ -768,10 +783,10 @@ parse_core tokens read draft = cond (is_mark tokens draft.at lexer-Mark.Open)
        distinct = is_key tokens one lexer-Key.Distinct; items = items.1; sources = sources.1; filter = filter.1; groups = groups.1; having = having.1 }))))))))))
 
 -- Seal a query's body with its aggregates, and give the query's number.
-abbrev pub sealed : Draft → syntax-Body → List syntax-Order → Steps → Steps → ℕ → Draft × ℕ
-sealed draft body orders limit offset at =
+abbrev pub sealed : Draft → syntax-Body → List syntax-Order → Steps → Steps → ℕ → List Text → Draft × ℕ
+sealed draft body orders limit offset at aliases =
   (given_queries (given_summaries draft [])
-    (draft.queries ++ [ record { body = body; summaries = draft.summaries; orders = orders; limit = limit; offset = offset; at = at } ]),
+    (draft.queries ++ [ record { body = body; summaries = draft.summaries; orders = orders; limit = limit; offset = offset; at = at; aliases = aliases } ]),
    length draft.queries)
 
 abbrev pub set_at : Tokens → ℕ → Option syntax-SetOp
@@ -790,11 +805,11 @@ after_set tokens at op =
   let one = next_at tokens at in cond (is_union_all op) (next_at tokens one) (skip_key tokens one lexer-Key.Distinct)
 
 abbrev pub left_side : Tokens → Bodied → Draft × ℕ
-left_side tokens left = sealed left.0 left.1 [] [] [] (offset_at tokens left.0.at)
+left_side tokens left = sealed left.0 left.1 [] [] [] (offset_at tokens left.0.at) []
 
 abbrev pub both_sides : syntax-SetOp → ℕ → Bodied → ℕ → Bodied
 both_sides op first right at =
-  let second = sealed right.0 right.1 [] [] [] at in (second.0, syntax-Body.Combine op first second.1)
+  let second = sealed right.0 right.1 [] [] [] at [] in (second.0, syntax-Body.Combine op first second.1)
 
 -- A set operator between two bodies, with how to read the right one.
 abbrev pub parse_sides : Tokens → (Draft → Parsed Bodied) → syntax-SetOp → Bodied → Parsed Bodied
@@ -834,20 +849,20 @@ restored draft steps summaries known = record {
   at = draft.at; steps = steps; summaries = summaries; queries = draft.queries; names = take known draft.names; parameters = draft.parameters }
 
 -- A whole query, up to a token that can't be part of it.
-abbrev pub parse_whole : Tokens → Readers → Draft → Counted
-parse_whole tokens read draft =
+abbrev pub parse_whole : Tokens → Readers → Draft → List Text → Counted
+parse_whole tokens read draft aliases =
   then_ok (parse_with tokens read (given_summaries (given_steps draft []) [])) (λ start.
   then_ok (parse_union tokens read start) (λ body.
   then_ok (parse_ordering tokens read body.0) (λ orders.
   then_ok (parse_clause tokens read lexer-Key.Limit orders.0) (λ limit.
   then_ok (parse_clause tokens read lexer-Key.Offset limit.0) (λ offset.
-    let done = sealed offset.0 body.1 orders.1 limit.1 offset.1 (offset_at tokens draft.at) in
+    let done = sealed offset.0 body.1 orders.1 limit.1 offset.1 (offset_at tokens draft.at) aliases in
     Ok (restored done.0 draft.steps draft.summaries (length draft.names), done.1))))))
 
 -- Expressions and queries that nest at most this deeply.
 unfoldable pub readers : Tokens → ℕ → Readers
 readers tokens zero =
-  ((λ _ draft. Err (mistake tokens draft.at Problem.TooDeep)), (λ draft. Err (mistake tokens draft.at Problem.TooDeep)))
+  ((λ _ draft. Err (mistake tokens draft.at Problem.TooDeep)), (λ draft _. Err (mistake tokens draft.at Problem.TooDeep)))
 readers tokens (suc depth) = (parse_operators tokens (readers tokens depth), parse_whole tokens (readers tokens depth))
 
 abbrev pub first_draft : Draft
@@ -859,6 +874,6 @@ is_end _ = false
 
 -- One query with an optional semicolon. The last query in the list is the whole.
 abbrev pub parse : Tokens → Parsed (List syntax-Query)
-parse tokens = then_ok ((readers tokens 100).1 first_draft) (λ done.
+parse tokens = then_ok ((readers tokens 100).1 first_draft []) (λ done.
   let end = cond (is_mark tokens done.0.at lexer-Mark.Semicolon) (next_at tokens done.0.at) done.0.at in
   cond (is_end (token_at tokens end)) (Ok done.0.queries) (expected tokens end Wanted.Finish))

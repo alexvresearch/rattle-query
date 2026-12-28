@@ -133,6 +133,11 @@ fn groups() {
 }
 
 fn queries() {
+    check("WITH places(id, station) AS (VALUES (7, 'west'), (8, 'east'), (NULL, 'bad')) SELECT station FROM places ORDER BY id", "bad;west;east");
+    check("WITH x(n, tag) AS (VALUES (2, 'b'), (1, 'a'), (2, 'b')) SELECT * FROM x ORDER BY n", "1|a;2|b;2|b");
+    check("WITH x(n) AS (SELECT 3 AS old UNION ALL SELECT 1 ORDER BY old LIMIT 1), y(m) AS (SELECT n + 1 FROM x) SELECT m FROM y", "2");
+    check("WITH x(\"display name\") AS (SELECT 7) SELECT \"display name\" FROM x", "7");
+    check("WITH places(id, station) AS (VALUES (7, 'west'), (8, 'east'), (NULL, 'bad')), events(seq, site) AS (VALUES (1, 8), (2, 7), (3, NULL), (4, 8), (5, 9)) SELECT events.seq, places.station FROM events LEFT JOIN places ON events.site = places.id ORDER BY events.seq", "1|east;2|west;3|NULL;4|east;5|NULL");
     check("VALUES (2, 'Ben'), (1, 'Ada'), (2, 'Ben')", "2|Ben;1|Ada;2|Ben");
     check("SELECT column1 FROM (VALUES (4), (1), (4)) AS nums ORDER BY column1", "1;4;4");
     check("WITH prices AS (VALUES ('Ada', 2), ('Ben', 3)) SELECT column1, column2 FROM prices ORDER BY column2", "Ada|2;Ben|3");
@@ -152,6 +157,13 @@ fn queries() {
 }
 
 fn errors() {
+    fails("WITH x() AS (SELECT 1) SELECT * FROM x", 7, Problem::Expected(Wanted::Name));
+    fails("WITH x(a,) AS (SELECT 1) SELECT * FROM x", 9, Problem::Expected(Wanted::Name));
+    fails("WITH x(\"\") AS (SELECT 1) SELECT * FROM x", 7, Problem::Expected(Wanted::Name));
+    fails("WITH x(a, \"A\") AS (SELECT 1, 2) SELECT * FROM x", 10, Problem::AmbiguousColumn);
+    fails("WITH x(a) AS (VALUES (1, 2)) SELECT * FROM x", 14, Problem::ColumnCount);
+    fails("WITH x(a, b) AS (SELECT name FROM empty) SELECT * FROM x", 17, Problem::ColumnCount);
+    fails("WITH x(a) AS (SELECT 1 AS prior) SELECT prior FROM x", 40, Problem::UnknownColumn);
     fails("SELECT 'a' LIKE 'a' ESCAPE ''", 20, Problem::InvalidEscape);
     fails("SELECT 'a' LIKE 'a' ESCAPE 'éé'", 20, Problem::InvalidEscape);
     fails("SELECT 'z' NOT LIKE 'a!' ESCAPE '!'", 25, Problem::InvalidEscape);
@@ -198,6 +210,14 @@ fn errors() {
 }
 
 fn statements() {
+    let lookup = Statement::parse("WITH places(id, station) AS (VALUES (7, ?), (8, 'east'), (NULL, 'bad')) SELECT id, station FROM places WHERE id = ?").unwrap();
+    let west = lookup.run(&[], &[Cell::Text("west".to_string()), Cell::Int(7)], 3).unwrap();
+    assert_eq!(shown(&west), "7|west".to_string());
+    assert_eq!(west.columns[0].name, "id".to_string());
+    assert_eq!(west.columns[1].name, "station".to_string());
+    let unknown = lookup.run(&[], &[Cell::Null, Cell::Int(7)], 3).unwrap();
+    assert_eq!(unknown.columns[1].kind, query::Kind::Text);
+    assert_eq!(shown(&unknown), "7|NULL".to_string());
     let rows = Statement::parse("VALUES (?, NULL), (?, NULL)").unwrap();
     let numbers = rows.run(&[], &[Cell::Int(3), Cell::Float(1.5)], 2).unwrap();
     assert_eq!(numbers.column("column1").unwrap().kind, query::Kind::Float);

@@ -132,6 +132,8 @@ pub(crate) enum Body {
 /// A query comes after every query that it uses.
 #[derive(Clone, Debug, Drop)]
 pub(crate) struct Query {
+    /// Names supplied by WITH. Empty keeps the query's own result names.
+    pub aliases: Vec<String>,
     pub body: Body,
     pub summaries: Vec<Summary>,
     pub orders: Vec<Order>,

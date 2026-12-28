@@ -689,6 +689,15 @@ runner-chosen = record {
   loop-column = λ now. now.output ++ specs.chosen now.column-iterator now.rows.now ≡ specs.chosen now.columns.now now.rows.now;
 }
 
+abbrev pub runner-relabeled : goal.runner-relabeled-given {0}
+runner-relabeled = record {
+  loop-column = λ now. record {
+    size : now.index + length now.column-iterator ≡ length now.args.columns;
+    value : now.output ++ specs.relabeled_from now.names.now now.index now.column-iterator
+      ≡ specs.relabeled_from now.names.now 0 now.args.columns;
+  };
+}
+
 abbrev pub runner-named : goal.runner-named-given {0}
 runner-named = record {
   loop-column = λ now. record {
@@ -813,7 +822,7 @@ parser-sources = record {
 
 abbrev pub parser-column_names : goal.parser-column_names-given {0}
 parser-column_names = record {
-  loop-_token = λ now. specs.names_from now.tokens.now now._token-iterator now.at now.names ≡ specs.parse_names now.tokens.now now.args.start;
+  loop-_token = λ now. specs.names_from now.tokens.now now.unique now._token-iterator now.at now.names ≡ specs.parse_names now.tokens.now now.args.start now.unique;
 }
 
 abbrev pub parser-lookup : goal.parser-lookup-given {0}
@@ -825,7 +834,7 @@ abbrev pub parser-expression-size : goal.parser-expression-size-type
 parser-expression-size = λ _ depth _ _. depth * 12 + 0
 
 abbrev pub parser-query-size : goal.parser-query-size-type
-parser-query-size = λ _ depth _. depth * 12 + 0
+parser-query-size = λ _ depth _ _. depth * 12 + 0
 
 abbrev pub parser-nested-size : goal.parser-nested-size-type
 parser-nested-size = λ _ depth _. depth * 12 + 1
@@ -960,7 +969,7 @@ abbrev pub parser-operators-size : goal.parser-operators-size-type
 parser-operators-size = λ _ depth _ _. depth * 12 + 11
 
 abbrev pub parser-whole-size : goal.parser-whole-size-type
-parser-whole-size = λ _ depth _. depth * 12 + 11
+parser-whole-size = λ _ depth _ _. depth * 12 + 11
 
 abbrev pub parser-with-size : goal.parser-with-size-type
 parser-with-size = λ _ depth _. depth * 12 + 3

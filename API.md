@@ -63,14 +63,14 @@ Positive and negative infinity remain numbers.
 | `Expected(wanted)` | Something else has to stand here. `wanted` says what. |
 | `TooDeep` | Expressions or subqueries nested about 100 levels deep. |
 | `UnknownTable`, `UnknownColumn`, `UnknownFunction` | A name that nothing has. |
-| `AmbiguousColumn` | A name that several columns have. |
+| `AmbiguousColumn` | A name that several columns have, including a repeated name in a `WITH` column list. |
 | `Arguments` | A function called with the wrong number of arguments. |
 | `InvalidEscape` (unreleased) | [`ESCAPE`](docs/README.md#literal-wildcards) has a length other than one character, or the pattern ends with an unpaired escape. |
 | `WrongKind` | A value of the wrong kind, such as text in a sum. |
 | `NotGrouped` | A column that is neither grouped nor inside an aggregate. |
 | `MisplacedAggregate` | An aggregate in `WHERE` or inside another one. |
 | `Position` | A number in `GROUP BY` or `ORDER BY` that selects no column. |
-| `ColumnCount` | A subquery, set operation or [`VALUES` row](docs/README.md#inline-rows) with the wrong number of columns. |
+| `ColumnCount` | A subquery, `WITH` column list, set operation or [`VALUES` row](docs/README.md#inline-rows) with the wrong number of columns. |
 | `RowCount` | A subquery used as one value that returned several rows. |
 | `MissingParameter` | A `?` without a value. |
 | `Limit` | A `LIMIT` or `OFFSET` that isn't a whole number from zero. |

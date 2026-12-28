@@ -55,3 +55,8 @@ SELECT 2 IN (VALUES (1), (2)), (VALUES (9));
 SELECT * FROM (VALUES (NULL, 1), (4, NULL), (5, 0.5));
 VALUES (1) UNION ALL SELECT 2;
 VALUES (1 + 2, COALESCE(NULL, 'x')), ((SELECT 4), 'y');
+WITH places(id, station) AS (VALUES (7, 'west'), (8, 'east'), (NULL, 'bad')) SELECT station FROM places ORDER BY id;
+WITH x(n, tag) AS (VALUES (2, 'b'), (1, 'a'), (2, 'b')) SELECT * FROM x ORDER BY n;
+WITH x(n) AS (SELECT 3 AS old UNION ALL SELECT 1 ORDER BY old LIMIT 1), y(m) AS (SELECT n + 1 FROM x) SELECT m FROM y;
+WITH x("display name") AS (SELECT 7) SELECT "display name" FROM x;
+WITH places(id, station) AS (VALUES (7, 'west'), (8, 'east'), (NULL, 'bad')), events(seq, site) AS (VALUES (1, 8), (2, 7), (3, NULL), (4, 8), (5, 9)) SELECT events.seq, places.station FROM events LEFT JOIN places ON events.site = places.id ORDER BY events.seq;
