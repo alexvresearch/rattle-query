@@ -111,7 +111,60 @@ fn among_cells<'a>(value: &Item<'_>, choices: &[Cell], at: usize) -> Item<'a>
     Item::Own(if open { Cell::Null } else { Cell::Bool(false) })
 }
 
-fn first_cells(done: &[Table], index: usize) -> &[Cell]
+/// Eight flags per inner row let sparse label filters still cover small IDs.
+/// Cap the size because other expressions can copy the bound steps.
+fn blank_flags(count: usize) -> Vec<bool>
+    ensures { result ≡ specs.nothing (specs.slots count) }
+{
+    let size = if count <= 131072 { count * 8 } else { 1048576 };
+    let mut flags = Vec::with_capacity(size);
+    for _place in 0..size { flags.push(false); }
+    flags
+}
+
+fn id_of(n: i64) -> Option<usize>
+    ensures { result ≡ specs.id_of n }
+{
+    if n >= 0 { Some(n as usize) } else { None }
+}
+
+/// Build once when the subquery is bound, discarding the entire index if
+/// even one non-null key does not fit. Duplicates set the same flag.
+pub(crate) fn membership(choices: &[Cell]) -> Option<(Vec<bool>, bool)>
+    ensures { result ≡ specs.membership choices.now }
+{
+    let mut flags = blank_flags(choices.len());
+    let mut open = false;
+    for choice in choices {
+        match choice {
+            Cell::Null => open = true,
+            Cell::Int(n) => {
+                let Some(id) = id_of(*n) else { return None; };
+                if id >= flags.len() { return None; }
+                flags[id] = true;
+            }
+            _ => return None,
+        }
+    }
+    Some((flags, open))
+}
+
+fn probe_id(item: &Item<'_>) -> Option<usize>
+    ensures { result ≡ specs.probe_id item.now }
+{
+    match known(item) { Ok(Cell::Int(n)) => id_of(*n), _ => None }
+}
+
+fn probe<'a>(value: &Item<'_>, choices: &[Cell], at: usize, cache: &Option<(Vec<bool>, bool)>) -> Item<'a>
+    ensures { result ≡ specs.probe value.now choices.now at cache.now }
+{
+    let Some((flags, open)) = cache else { return among_cells(value, choices, at); };
+    let Some(id) = probe_id(value) else { return among_cells(value, choices, at); };
+    if crate::cells::flag(flags, id) { return Item::Own(Cell::Bool(true)); }
+    Item::Own(if *open { Cell::Null } else { Cell::Bool(false) })
+}
+
+pub(crate) fn first_cells(done: &[Table], index: usize) -> &[Cell]
     ensures { result.now ≡ specs.first_cells done.now index }
 {
     match pick(done, index) {
@@ -174,7 +227,7 @@ fn step_value<'a>(step: &'a Step, env: Env<'a>, row: usize, args: &[Item<'a>]) -
     match &step.op {
         Op::Unary(op) => unary(*op, first, at),
         Op::Cast(kind) => casted(first, *kind, at),
-        Op::Within(index) => among_cells(first, first_cells(env.done, *index), at),
+        Op::Within(index, cache) => probe(first, first_cells(env.done, *index), at, cache),
         Op::In(_) => among(first, after(args, 1), at),
         Op::Match(_) => choose(Some(first), after(args, 1), at),
         Op::Binary(op) => match pick(args, 1) {

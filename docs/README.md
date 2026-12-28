@@ -246,8 +246,18 @@ SELECT total FROM (SELECT SUM(cents) AS total FROM invoices GROUP BY shop) AS sh
 ```
 
 A subquery runs once, before the query around it, and can't use the outer row.
-`IN (SELECT …)` compares each row with each value. For a long list, a join is
-much faster:
+
+On `main`, `IN` and `NOT IN` can look up nonnegative integer IDs in an index.
+Each run builds it from the current subquery result. For a result of `n` rows,
+every non-null value must be an integer from zero up to but excluding
+`min(8 × n, 1048576)`. Duplicates set the same flag. A separate flag records
+nulls, so a match wins even when the list contains a null. A miss against a
+list containing a null returns null. An empty list gives false for `IN` and
+true for `NOT IN`, even for a null input.
+
+Other subqueries and probes use the original scan, including comparisons
+between integers and floats. For a long list of text keys in a `WHERE`
+filter, consider a join with distinct keys:
 
 ```sql
 SELECT name FROM people JOIN (SELECT DISTINCT id AS team FROM teams) AS known USING (team)

@@ -193,10 +193,9 @@ One million rows, times in **milliseconds** on one core. Lower is faster.
 | Sort and keep ten rows | 1243 | 71 |
 | `IN` with a subquery of 143 values | 1307 | 99 |
 
-Grouping, joins and calculated columns are as fast as SQLite or faster. The
-last two rows are much slower. `ORDER BY` with `LIMIT` sorts every row, and
-`IN (SELECT …)` compares each row with each value. For a long list, join with a
-`SELECT DISTINCT` instead. Both are first on the [roadmap](ROADMAP.md).
+These measurements predate the [integer index for `IN` subqueries](docs/README.md#subqueries)
+on `main`. The last row measures a scan for each input row. `ORDER BY` with
+`LIMIT` still sorts every row. See the [roadmap](ROADMAP.md).
 
 These are the best of five runs with SQLite 3.46.1 in Linux x86-64 Docker under
 Rosetta on an Apple M4 Pro. [How to run them](benches/README.md)

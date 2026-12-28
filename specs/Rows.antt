@@ -1,15 +1,16 @@
 -- An expression's value for one row.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
 from Rattle.query.types use Cell, Error, Kind, Table
 from Rattle.query.types use binder-Place, cells-Item, cells-Truth, rows-Env, syntax-Binary, syntax-Op, syntax-Step
-from Rattle.query.specs.Cells use binary, casted, is_null, known, nan, ranged, settle, truth, unary
+from Rattle.query.specs.Cells use binary, casted, flag, is_null, known, nan, nothing, ranged, settle, truth, unary
 from Rattle.query.specs.Functions use call
 from Rattle.query.specs.Keys use count_from
 from Rattle.query.specs.Lexing use then_ok
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
+from RattleIntegers.Integer use ℤ, pos, positive_part, leb_ℤ
 from RattleOwnership.References use RefValue
 from native.Bool use eqb, leb, ltb
-from native.List use drop, get_elem?, length, take
+from native.List use drop, get_elem?, length, set, take
 from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌, map
 
@@ -35,7 +36,7 @@ takes (syntax-Op.Case count) = plus count count + 1
 takes (syntax-Op.Match count) = plus count count + 2
 takes (syntax-Op.Cast _) = 1
 takes (syntax-Op.Call _ count) = count
-takes (syntax-Op.Within _) = 1
+takes (syntax-Op.Within _ _) = 1
 takes _ = 0
 
 abbrev pub held : List (Option ℕ) → ℕ → Option ℕ
@@ -80,6 +81,40 @@ among_cells value choices at = among_from value at false (map view choices)
 abbrev pub first_cells : List Table → ℕ → List Cell
 first_cells done index = elim (get_elem? done index) [ Some table ↦ column_at table 0 | None ↦ [] ]
 
+-- A direct-address set for small nonnegative IDs and a separate null flag.
+abbrev pub Membership : Type 0
+Membership = List Bool × Bool
+
+abbrev pub slots : ℕ → ℕ
+slots n = cond (leb n 131072) (n * 8) 1048576
+
+abbrev pub id_of : ℤ → Option ℕ
+id_of n = cond (leb_ℤ (pos 0) n) (Some (positive_part n)) None
+
+abbrev pub indexed_from : List Bool → Bool → List Cell → Option Membership
+indexed_from flags unknown [] = Some (flags, unknown)
+indexed_from flags unknown (Cell.Null ∷ rest) = indexed_from flags true rest
+indexed_from flags unknown (Cell.Int n ∷ rest) = elim (id_of n) [
+    None ↦ None
+  | Some id ↦ cond (ltb id (length flags)) (indexed_from (set flags id true) unknown rest) None ]
+indexed_from _ _ (_ ∷ _) = None
+
+abbrev pub membership : List Cell → Option Membership
+membership choices = indexed_from (nothing (slots (length choices))) false choices
+
+abbrev pub id_answer : ℕ → Membership → cells-Item
+id_answer id index = cond (flag index.0 id) (cells-Item.Own (Cell.Bool true))
+  (cells-Item.Own (cond index.1 Cell.Null (Cell.Bool false)))
+
+abbrev pub probe_id : cells-Item → Option ℕ
+probe_id item = elim (known item) [ Err _ ↦ None | Ok cell ↦ elim cell [ Cell.Int n ↦ id_of n | _ ↦ None ] ]
+
+abbrev pub probe : cells-Item → List Cell → ℕ → Option Membership → cells-Item
+probe value choices at None = among_cells value choices at
+probe value choices at (Some index) = elim (probe_id value) [
+    None ↦ among_cells value choices at
+  | Some id ↦ id_answer id index ]
+
 abbrev pub applies : Option (RefValue cells-Item) → cells-Item → ℕ → cells-Truth
 applies None item _ = truth item
 applies (Some value) item at = truth (binary syntax-Binary.Equal value.now item at)
@@ -111,7 +146,7 @@ step_value step env row args = elim step.op [
   | syntax-Op.Call function _ ↦ call function args step.at
   | syntax-Op.Unary op ↦ with_item args 0 (λ a. unary op a step.at)
   | syntax-Op.Cast kind ↦ with_item args 0 (λ a. casted a kind step.at)
-  | syntax-Op.Within index ↦ with_item args 0 (λ a. among_cells a (first_cells env.done.now index) step.at)
+  | syntax-Op.Within index cache ↦ with_item args 0 (λ a. probe a (first_cells env.done.now index) step.at cache)
   | syntax-Op.In _ ↦ with_item args 0 (λ a. among a (drop 1 args) step.at)
   | syntax-Op.Match _ ↦ with_item args 0 (λ a. choose (Some (record { now = a })) (drop 1 args) step.at)
   | syntax-Op.Binary op ↦ with_item args 0 (λ a. with_item args 1 (λ b. binary op a b step.at))

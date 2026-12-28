@@ -2,6 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 pub mod Depth
 pub mod Orders
+pub mod Lookup
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out

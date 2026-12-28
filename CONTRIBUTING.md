@@ -45,6 +45,10 @@ endless loops and panics in the library's own code.
 | [Runner](specs/Runner.antt) | Joins, filters, groups, set operations, `ORDER BY` and `LIMIT` |
 | [Api](specs/Api.antt) | The public functions |
 
+[Lookup](proofs/Lookup.antt) proves that probing the index built from
+a subquery returns the same result as scanning its cells, including
+nulls and errors.
+
 ### What is not proved
 
 A specification can itself be wrong about SQL. That is why the same queries run

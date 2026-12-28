@@ -133,6 +133,15 @@ fn groups() {
 }
 
 fn queries() {
+    check("WITH keys(k) AS (VALUES (2), (2), (NULL)) SELECT id, id IN (SELECT k FROM keys), id NOT IN (SELECT k FROM keys) FROM people ORDER BY id NULLS LAST", "1|NULL|NULL;2|true|false;3|NULL|NULL;4|NULL|NULL;NULL|NULL|NULL");
+    check("SELECT 0 IN (VALUES (0), (1)), 15 IN (VALUES (1), (15)), 16 IN (VALUES (1), (15)), 16 IN (VALUES (1), (16))", "true|true|false|true");
+    check("SELECT 1 IN (SELECT id FROM empty), NULL IN (SELECT id FROM empty), NULL NOT IN (SELECT id FROM empty)", "false|false|true");
+    check("SELECT 2 IN (VALUES (CAST(NULL AS INTEGER))), 2 NOT IN (VALUES (CAST(NULL AS INTEGER))), NULL IN (VALUES (2))", "NULL|NULL|NULL");
+    check("SELECT -7 IN (VALUES (-7), (0)), 2 IN (VALUES (1), (2), (-7)), 2 IN (VALUES (2), (99)), 99 NOT IN (VALUES (99))", "true|true|true|false");
+    check("SELECT 1.0 IN (VALUES (1), (2)), 1 IN (VALUES (1.0), (2.0)), 1.5 IN (VALUES (1), (2)), 'b' IN (VALUES ('a'), ('b'))", "true|true|false|true");
+    check("SELECT 9223372036854775807 IN (VALUES (1)), 1 NOT IN (VALUES (2), (2)), NULL NOT IN (VALUES (2))", "false|true|NULL");
+    check("SELECT 9007199254740993 IN (VALUES (9007199254740992.0)), 9007199254740992.0 IN (VALUES (9007199254740993))", "true|true");
+
     check("WITH places(id, station) AS (VALUES (7, 'west'), (8, 'east'), (NULL, 'bad')) SELECT station FROM places ORDER BY id", "bad;west;east");
     check("WITH x(n, tag) AS (VALUES (2, 'b'), (1, 'a'), (2, 'b')) SELECT * FROM x ORDER BY n", "1|a;2|b;2|b");
     check("WITH x(n) AS (SELECT 3 AS old UNION ALL SELECT 1 ORDER BY old LIMIT 1), y(m) AS (SELECT n + 1 FROM x) SELECT m FROM y", "2");
@@ -157,6 +166,9 @@ fn queries() {
 }
 
 fn errors() {
+    fails("SELECT 'x' IN (VALUES (1))", 11, Problem::WrongKind);
+    fails("SELECT 1 IN (VALUES (1, 2))", 9, Problem::ColumnCount);
+    fails("SELECT CAST('x' AS INT) IN (VALUES (1))", 7, Problem::Cast);
     fails("WITH x() AS (SELECT 1) SELECT * FROM x", 7, Problem::Expected(Wanted::Name));
     fails("WITH x(a,) AS (SELECT 1) SELECT * FROM x", 9, Problem::Expected(Wanted::Name));
     fails("WITH x(\"\") AS (SELECT 1) SELECT * FROM x", 7, Problem::Expected(Wanted::Name));
@@ -210,6 +222,11 @@ fn errors() {
 }
 
 fn statements() {
+    let contains = Statement::parse("SELECT id FROM people WHERE id IN (VALUES (?), (?)) ORDER BY id").unwrap();
+    assert_eq!(shown(&contains.run(&tables(), &[Cell::Int(2), Cell::Int(2)], 5).unwrap()), "2".to_string());
+    assert_eq!(shown(&contains.run(&tables(), &[Cell::Int(1), Cell::Null], 5).unwrap()), "1".to_string());
+    assert_eq!(shown(&contains.run(&tables(), &[Cell::Int(99), Cell::Int(3)], 5).unwrap()), "3".to_string());
+    assert_eq!(shown(&contains.run(&tables(), &[Cell::Float(4.0), Cell::Null], 5).unwrap()), "4".to_string());
     let lookup = Statement::parse("WITH places(id, station) AS (VALUES (7, ?), (8, 'east'), (NULL, 'bad')) SELECT id, station FROM places WHERE id = ?").unwrap();
     let west = lookup.run(&[], &[Cell::Text("west".to_string()), Cell::Int(7)], 3).unwrap();
     assert_eq!(shown(&west), "7|west".to_string());

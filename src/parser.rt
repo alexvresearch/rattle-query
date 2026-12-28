@@ -495,7 +495,7 @@ fn among(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draf
     let start = want_mark(tokens, from.at, Mark::Open, Wanted::Open)?;
     if is_query(tokens, start) {
         let (inside, index) = nested(tokens, depth, moved(from, start))?;
-        return Ok(push(inside, Op::Within(index), at));
+        return Ok(push(inside, Op::Within(index, None), at));
     }
     let (inside, count) = list(tokens, depth, moved(from, start))?;
     let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;

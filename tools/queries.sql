@@ -60,3 +60,11 @@ WITH x(n, tag) AS (VALUES (2, 'b'), (1, 'a'), (2, 'b')) SELECT * FROM x ORDER BY
 WITH x(n) AS (SELECT 3 AS old UNION ALL SELECT 1 ORDER BY old LIMIT 1), y(m) AS (SELECT n + 1 FROM x) SELECT m FROM y;
 WITH x("display name") AS (SELECT 7) SELECT "display name" FROM x;
 WITH places(id, station) AS (VALUES (7, 'west'), (8, 'east'), (NULL, 'bad')), events(seq, site) AS (VALUES (1, 8), (2, 7), (3, NULL), (4, 8), (5, 9)) SELECT events.seq, places.station FROM events LEFT JOIN places ON events.site = places.id ORDER BY events.seq;
+SELECT 0 IN (VALUES (0), (1)), 15 IN (VALUES (1), (15)), 16 IN (VALUES (1), (15)), 16 IN (VALUES (1), (16));
+SELECT 2 IN (VALUES (CAST(NULL AS INTEGER))), 2 NOT IN (VALUES (CAST(NULL AS INTEGER))), NULL IN (VALUES (2));
+SELECT -7 IN (VALUES (-7), (0)), 2 IN (VALUES (1), (2), (-7)), 2 IN (VALUES (2), (99)), 99 NOT IN (VALUES (99));
+SELECT 1.0 IN (VALUES (1), (2)), 1 IN (VALUES (1.0), (2.0)), 1.5 IN (VALUES (1), (2)), 'b' IN (VALUES ('a'), ('b'));
+SELECT 9223372036854775807 IN (VALUES (1)), 1 NOT IN (VALUES (2), (2)), NULL NOT IN (VALUES (2));
+SELECT id, id IN (SELECT id FROM b), id NOT IN (SELECT id FROM b) FROM a;
+SELECT id, id IN (SELECT id FROM e), id NOT IN (SELECT id FROM e) FROM a;
+SELECT id, id IN (SELECT id FROM b WHERE id IS NOT NULL) FROM a;

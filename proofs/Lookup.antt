@@ -1,0 +1,64 @@
+-- An index built while binding an IN subquery answers exactly as a scan.
+from RattleGenerated.Prelude use ThisTarget, Ok, Some, None, Option
+mod Lookup {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, suc, zero
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.query.types use Cell, cells-Item
+from Rattle.query.specs use Membership, among_cells, among_from, flag, id_answer, indexed_from, known, membership, nothing, probe, probe_id, slots, view
+from RattleIntegers.Integer use pos, negsuc
+from native.List use set, length
+from native.Bool use eqb, ltb
+from std.List use List, [], ◌∷◌, map
+from std.Bool use true, false, Bool, cond, ◌||◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+blank : (n i : ℕ) → flag (nothing n) i ≡ false
+blank zero _ = refl
+blank (suc n) zero = refl
+blank (suc n) (suc i) = blank n i
+
+mark : (flags : List Bool) (k i : ℕ) → ltb k (length flags) ≡ true →
+  flag (set flags k true) i ≡ (eqb i k || flag flags i)
+mark [] _ _ bad = absurd (grind (auto, bad))
+mark (_ ∷ _) zero zero _ = refl
+mark (_ ∷ _) zero (suc i) _ = grind auto
+mark (_ ∷ _) (suc k) zero _ = grind auto
+mark (_ ∷ rest) (suc k) (suc i) valid =
+  let prior = mark rest k i (grind (auto, valid)) in grind (auto, prior)
+
+-- The flags describe the prefix already visited. A hit in that prefix
+-- dominates the suffix, otherwise scan it with the accumulated null bit.
+agrees : (choices : List Cell) (flags : List Bool) (unknown : Bool)
+  (value : cells-Item) (id at : ℕ) (cache : Membership) →
+  known value ≡ Ok (Cell.Int (pos id)) → indexed_from flags unknown choices ≡ Some cache →
+  id_answer id cache ≡ cond (flag flags id) (cells-Item.Own (Cell.Bool true))
+    (among_from value at unknown (map view choices))
+agrees [] flags unknown value id at cache key built = grind (auto, built)
+agrees (Cell.Null ∷ rest) flags unknown value id at cache key built =
+  agrees rest flags true value id at cache key built ∙ grind (auto, key)
+agrees (Cell.Int (pos n) ∷ rest) flags unknown value id at cache key built =
+  let valid : ltb n (length flags) ≡ true = grind (auto, built) in
+  let next = agrees rest (set flags n true) unknown value id at cache key (grind (auto, built, valid)) in
+  let saved = mark flags n id valid in
+  grind (auto, next, saved, key)
+agrees (Cell.Int (negsuc _) ∷ _) _ _ _ _ _ _ _ bad = absurd (grind (auto, bad))
+agrees (Cell.Text _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+agrees (Cell.Float _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+agrees (Cell.Bool _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+
+pub membership-agrees : (value : cells-Item) (choices : List Cell) (at : ℕ) →
+  probe value choices at (membership choices) ≡ among_cells value choices at
+membership-agrees value choices at = check (membership choices) refl
+  where
+    lookup : (cache : Membership) → membership choices ≡ Some cache →
+      (key : Option ℕ) → probe_id value ≡ key →
+      probe value choices at (Some cache) ≡ among_cells value choices at
+    lookup cache built None key = grind (auto, key)
+    lookup cache built (Some id) key =
+      let size = slots (length choices) in
+      let proof = agrees choices (nothing size) false value id at cache (grind (auto, key)) built in
+      let empty = blank size id in grind (auto, proof, key, empty)
+    check : (cache : Option Membership) → membership choices ≡ cache →
+      probe value choices at cache ≡ among_cells value choices at
+    check None _ = refl
+    check (Some cache) built = lookup cache built (probe_id value) refl

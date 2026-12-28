@@ -266,6 +266,16 @@ rows-among = record {
   loop-choice = λ now. specs.among_from now.value.now now.at now.open now.choice-iterator ≡ specs.among now.value.now now.choices.now now.at;
 }
 
+abbrev pub rows-blank_flags : goal.rows-blank_flags-given {0}
+rows-blank_flags = record {
+  loop-_place = λ now. now.flags ++ specs.nothing (specs.slots now.args.count - now._place) ≡ specs.nothing (specs.slots now.args.count);
+}
+
+abbrev pub rows-membership : goal.rows-membership-given {0}
+rows-membership = record {
+  loop-choice = λ now. specs.indexed_from now.flags now.open now.choice-iterator ≡ specs.membership now.choices.now;
+}
+
 abbrev pub rows-among_cells : goal.rows-among_cells-given {0}
 rows-among_cells = record {
   loop-choice = λ now. specs.among_from now.value.now now.at now.open (map specs.view now.choice-iterator)

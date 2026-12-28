@@ -2,6 +2,9 @@
 
 ## Unreleased (main)
 
+- [Index small integer IDs](docs/README.md#subqueries) for `IN` and
+  `NOT IN` subqueries. Prepared queries rebuild the index on each run.
+
 - [Name the columns of a common table expression](docs/README.md#name-the-columns-of-a-common-table-expression)
   with `WITH places(id, station) AS (VALUES …)`. The names apply to the
   completed result and work with `SELECT` and set operations too.

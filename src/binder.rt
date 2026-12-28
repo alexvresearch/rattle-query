@@ -168,6 +168,10 @@ fn bind_step(step: &Step, scope: Scope<'_>) -> Result<Vec<Step>, Error>
             None => fault(at, Problem::MissingParameter),
         },
         Op::Scalar(index) => Ok(only(Op::Literal(scalar(scope.done, *index, at)?), at)),
+        Op::Within(index, _) => {
+            let choices = crate::rows::first_cells(scope.done, *index);
+            Ok(only(Op::Within(*index, crate::rows::membership(choices)), at))
+        }
         Op::Exists(index) => Ok(only(Op::Literal(Cell::Bool(has_rows(scope.done, *index))), at)),
         _ => Ok(vec![step.clone()]),
     }
@@ -331,7 +335,7 @@ pub(crate) fn takes(op: &Op) -> usize
         Op::Match(count) => plus(*count, *count) + 2,
         Op::Cast(_) => 1,
         Op::Call(_, count) => *count,
-        Op::Within(_) => 1,
+        Op::Within(_, _) => 1,
         _ => 0,
     }
 }
@@ -367,7 +371,7 @@ fn step_kind(step: &Step, scope: Scope<'_>, kinds: &[Option<Kind>]) -> Result<Op
         Op::Match(_) => located(arms_kind(tail(kinds), first), at),
         Op::Cast(kind) => Ok(Some(*kind)),
         Op::Call(function, count) => located(call_kind(*function, *count, kinds), at),
-        Op::Within(index) => {
+        Op::Within(index, _) => {
             let other = within_kind(scope.done, *index, at)?;
             let _ = located(join_kinds(first, other), at)?;
             Ok(Some(Kind::Bool))
@@ -733,7 +737,7 @@ fn same_op(a: &Op, b: &Op) -> bool
         (Op::Summary(x), Op::Summary(y)) => *x == *y,
         (Op::Scalar(x), Op::Scalar(y)) => *x == *y,
         (Op::Exists(x), Op::Exists(y)) => *x == *y,
-        (Op::Within(x), Op::Within(y)) => *x == *y,
+        (Op::Within(x, _), Op::Within(y, _)) => *x == *y,
         _ => false,
     }
 }

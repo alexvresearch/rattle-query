@@ -7,7 +7,7 @@ from Rattle.query.types use
 from Rattle.query.specs.Cells use nan
 from Rattle.query.specs.Functions use Kinds, Wide, accepts, answer, is_or_null, join_kinds, kind_at, numeric, same_kind, shared
 from Rattle.query.specs.Lexing use Parsed, Text, between, fault, same, same_name, spelling, then_ok
-from Rattle.query.specs.Rows use Steps, column_at, plus, split_last, takes
+from Rattle.query.specs.Rows use Steps, column_at, first_cells, membership, plus, split_last, takes
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIeee.Compare use eq
 from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ, pos, positive_part, ℤ
@@ -105,6 +105,7 @@ bind_step it scope = elim it.op [
   | syntax-Op.Parameter index ↦ elim (get_elem? scope.values.now index) [
         Some cell ↦ Ok (only (syntax-Op.Literal cell) it.at) | None ↦ fault it.at Problem.MissingParameter ]
   | syntax-Op.Scalar index ↦ then_ok (scalar scope.done.now index it.at) (λ cell. Ok (only (syntax-Op.Literal cell) it.at))
+  | syntax-Op.Within index _ ↦ Ok (only (syntax-Op.Within index (membership (first_cells scope.done.now index))) it.at)
   | syntax-Op.Exists index ↦ Ok (only (syntax-Op.Literal (Cell.Bool (has_rows scope.done.now index))) it.at)
   | _ ↦ Ok [ it ] ]
 
@@ -198,7 +199,7 @@ step_kind it scope kinds = elim it.op [
   | syntax-Op.Match _ ↦ located (arms_kind (drop 1 kinds) (kind_at kinds 0)) it.at
   | syntax-Op.Cast kind ↦ Ok (Some kind)
   | syntax-Op.Call function count ↦ located (call_kind function count kinds) it.at
-  | syntax-Op.Within index ↦ then_ok (within_kind scope.done.now index it.at) (λ other.
+  | syntax-Op.Within index _ ↦ then_ok (within_kind scope.done.now index it.at) (λ other.
       then_ok (located (join_kinds (kind_at kinds 0) other) it.at) (λ _. Ok (Some Kind.Bool)))
   | syntax-Op.Summary _ ↦ fault it.at Problem.MisplacedAggregate
   | _ ↦ fault it.at Problem.UnknownColumn ]
@@ -425,7 +426,7 @@ same_op (syntax-Op.Call x i) (syntax-Op.Call y j) = eqb (function_number x) (fun
 same_op (syntax-Op.Summary x) (syntax-Op.Summary y) = eqb x y
 same_op (syntax-Op.Scalar x) (syntax-Op.Scalar y) = eqb x y
 same_op (syntax-Op.Exists x) (syntax-Op.Exists y) = eqb x y
-same_op (syntax-Op.Within x) (syntax-Op.Within y) = eqb x y
+same_op (syntax-Op.Within x _) (syntax-Op.Within y _) = eqb x y
 same_op _ _ = false
 
 abbrev pub begins_from : Steps → ℕ → Steps → Bool

@@ -355,7 +355,7 @@ parse_list tokens read draft = then_ok (read.0 0 draft) (λ first. list_from tok
 abbrev pub parse_among : Tokens → Readers → ℕ → Draft → Parsed Draft
 parse_among tokens read at draft = then_ok (want_open tokens draft.at) (λ start.
   cond (starts_query tokens start)
-    (then_ok (parse_nested tokens read (moved draft start)) (λ inside. Ok (pushed inside.0 (syntax-Op.Within inside.1) at)))
+    (then_ok (parse_nested tokens read (moved draft start)) (λ inside. Ok (pushed inside.0 (syntax-Op.Within inside.1 None) at)))
     (then_ok (parse_list tokens read (moved draft start)) (λ inside.
       then_ok (want_close tokens inside.0.at) (λ end. Ok (moved (pushed inside.0 (syntax-Op.In inside.1) at) end)))))
 

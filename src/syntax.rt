@@ -44,7 +44,7 @@ pub(crate) enum Op {
     /// Whether an earlier query has rows.
     Exists(usize),
     /// Whether the value is among an earlier query's.
-    Within(usize),
+    Within(usize, Option<(Vec<bool>, bool)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Drop)]
