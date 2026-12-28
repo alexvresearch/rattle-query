@@ -21,10 +21,15 @@ pub(crate) enum Function {
 pub(crate) enum Ranking { Number, Rank, Dense }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Bound {
+    /// None means unbounded in the specified direction.
+    Preceding(Option<usize>), Current, Following(Option<usize>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub(crate) enum WindowFn {
     Ranking(Ranking), Lag, Lead,
-    /// Inclusive distances before this row. None starts at the first row.
-    Aggregate(Total, Option<usize>, usize),
+    Aggregate(Total, Bound, Bound),
 }
 
 #[derive(Clone, Debug, PartialEq, Drop)]

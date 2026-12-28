@@ -4,7 +4,7 @@ from Rattle.query.types use Cell, Error, Kind, Problem, Wanted
 from Rattle.query.types use
     lexer-Key, lexer-Lexeme, lexer-Mark, lexer-Token, parser-Draft, parser-Infix, syntax-Binary, syntax-Body,
     syntax-Function, syntax-Item, syntax-JoinKind, syntax-Label, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking,
-    syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary, syntax-WindowFn
+    syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary, syntax-Bound, syntax-WindowFn
 from Rattle.query.specs.Binder use has_name, only
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
 from Rattle.query.specs.Rows use Steps
@@ -698,25 +698,33 @@ window_total tokens draft steps at =
           syntax-Op.Summary index ↦ elim (get_elem? draft.summaries index) [
               None ↦ Err bad
             | Some summary ↦ cond (summary.distinct || not (eqb (length summary.filter) 0)) (Err bad)
-                (Ok (given_summaries draft (take index draft.summaries), (syntax-WindowFn.Aggregate summary.total None 0,
+                (Ok (given_summaries draft (take index draft.summaries), (syntax-WindowFn.Aggregate summary.total syntax-Bound.Current syntax-Bound.Current,
                   only syntax-Op.Divider at ++ summary.input))) ]
         | _ ↦ Err bad ] ])
     (Err bad)
 
-abbrev pub preceding : Tokens → ℕ → Parsed (ℕ × Option ℕ)
-preceding tokens place =
+abbrev pub frame_bound : Tokens → ℕ → Parsed (ℕ × syntax-Bound)
+frame_bound tokens place =
   let suffix = next_at tokens place in
   let end = next_at tokens suffix in
   let name = word_at tokens place in
   let bad = mistake tokens place Problem.WindowSyntax in
   let wrong = mistake tokens suffix Problem.WindowSyntax in
   cond (same name [ 67, 85, 82, 82, 69, 78, 84 ])
-    (cond (same (word_at tokens suffix) [ 82, 79, 87 ]) (Ok (end, Some 0)) (Err wrong))
+    (cond (same (word_at tokens suffix) [ 82, 79, 87 ]) (Ok (end, syntax-Bound.Current)) (Err wrong))
     (then_ok (cond (same name [ 85, 78, 66, 79, 85, 78, 68, 69, 68 ]) (Ok None)
       (elim (token_at tokens place) [
           lexer-Token.Int n ↦ cond (leb_ℤ (pos 0) n) (Ok (Some (positive_part n))) (Err bad)
         | _ ↦ Err bad ])) (λ count.
-      cond (same (word_at tokens suffix) [ 80, 82, 69, 67, 69, 68, 73, 78, 71 ]) (Ok (end, count)) (Err wrong)))
+      cond (same (word_at tokens suffix) [ 80, 82, 69, 67, 69, 68, 73, 78, 71 ])
+        (Ok (end, syntax-Bound.Preceding count))
+        (cond (same (word_at tokens suffix) [ 70, 79, 76, 76, 79, 87, 73, 78, 71 ])
+          (Ok (end, syntax-Bound.Following count)) (Err wrong))))
+
+abbrev pub bound_level : syntax-Bound → ℕ
+bound_level (syntax-Bound.Preceding n) = elim n [ None ↦ 0 | Some _ ↦ 1 ]
+bound_level syntax-Bound.Current = 2
+bound_level (syntax-Bound.Following n) = elim n [ None ↦ 4 | Some _ ↦ 3 ]
 
 abbrev pub parse_frame : Tokens → syntax-WindowFn → ℕ → Parsed (ℕ × syntax-WindowFn)
 parse_frame tokens which place = elim which [
@@ -724,17 +732,19 @@ parse_frame tokens which place = elim which [
       let start = next_at tokens place in
       let first = skip_key tokens start lexer-Key.Between in
       cond (same (word_at tokens place) [ 82, 79, 87, 83 ])
-        (then_ok (preceding tokens first) (λ left.
-          cond (is_key tokens start lexer-Key.Between)
-            (then_ok (want_key tokens left.0 lexer-Key.And Wanted.And) (λ last.
-             then_ok (preceding tokens last) (λ right.
-               let bad = mistake tokens last Problem.WindowSyntax in
-               elim right.1 [
-                   None ↦ Err bad
-                 | Some n ↦ cond (same (word_at tokens first) [ 67, 85, 82, 82, 69, 78, 84 ] &&
-                     not (same (word_at tokens last) [ 67, 85, 82, 82, 69, 78, 84 ]))
-                     (Err bad) (Ok (right.0, syntax-WindowFn.Aggregate total left.1 n)) ])))
-            (Ok (left.0, syntax-WindowFn.Aggregate total left.1 0))))
+        (then_ok (frame_bound tokens first) (λ left.
+          let bad = mistake tokens first Problem.WindowSyntax in
+          let level = bound_level left.1 in
+          cond (eqb level 4) (Err bad)
+            (cond (is_key tokens start lexer-Key.Between)
+              (then_ok (want_key tokens left.0 lexer-Key.And Wanted.And) (λ last.
+               then_ok (frame_bound tokens last) (λ right.
+                 let finish = bound_level right.1 in
+                 cond (eqb finish 0 || ltb finish level)
+                   (Err (mistake tokens last Problem.WindowSyntax))
+                   (Ok (right.0, syntax-WindowFn.Aggregate total left.1 right.1)))))
+              (cond (ltb 2 level) (Err bad)
+                (Ok (left.0, syntax-WindowFn.Aggregate total left.1 syntax-Bound.Current))))))
         (Err (mistake tokens place Problem.WindowSyntax))
   | other ↦ Ok (place, other) ]
 

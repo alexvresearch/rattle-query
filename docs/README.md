@@ -316,20 +316,27 @@ FROM r ORDER BY seq
 Use `ROWS UNBOUNDED PRECEDING` for a running total from the start of
 each partition. A single bound ends at the current row. For two inclusive
 bounds use `ROWS BETWEEN start AND end`. Each bound can be `CURRENT ROW`
-or a nonnegative integer literal followed by `PRECEDING`. Only the start
-can be `UNBOUNDED PRECEDING`. A frame starting at `CURRENT ROW` must
-end at `CURRENT ROW`.
+or a nonnegative integer literal followed by `PRECEDING` or `FOLLOWING`.
+Only the start can be `UNBOUNDED PRECEDING`. Only the end can be
+`UNBOUNDED FOLLOWING`. The end cannot be in an earlier category than
+the start (preceding, current, following).
 
-Frames count individual rows, including nulls and ties. The first rows
-in a partition can have a shorter or empty frame. `COUNT(*)` counts all
+The [forecast example](../examples/forecast.rt) computes a centered sum
+with `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING` and remaining orders
+with `ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING`. Run it with
+`./run examples/forecast.rt`.
+
+Frames count individual rows, including nulls and ties. They stop at both
+partition edges. A reversed interval such as `2 FOLLOWING AND 1 FOLLOWING`
+is empty, as is a frame entirely outside the partition. `COUNT(*)` counts all
 rows, `COUNT(value)` counts non-null values and `SUM(value)` returns null
 when there are no non-null values. Integer overflow is an error.
 
 The same syntax works with `AVG`, `MIN`, `MAX`, `BOOL_AND` and `BOOL_OR`.
 Use one complete `SELECT` item, with at most one partition and order
 expression as for [rankings](#window-rankings). Omit `ORDER BY` to use
-input order. Query rejects `DISTINCT` or `FILTER` on a window aggregate,
-`FOLLOWING` bounds and implicit frames. It evaluates each frame separately,
+input order. Query rejects `DISTINCT` or `FILTER` on a window aggregate
+and implicit frames. It evaluates each frame separately,
 so an unbounded running total can take quadratic time in the partition size.
 
 ## Joins

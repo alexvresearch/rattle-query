@@ -133,6 +133,12 @@ fn groups() {
 }
 
 fn queries() {
+    check("SELECT COUNT(*) OVER (ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)", "1");
+    check("WITH r(i,k,v) AS (VALUES (3,1,NULL),(1,1,1),(2,NULL,5),(4,1,7),(5,NULL,NULL)) SELECT i, SUM(v) OVER (PARTITION BY k ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING), COUNT(v) OVER (PARTITION BY k ORDER BY i ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING), SUM(v) OVER (PARTITION BY k ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM r ORDER BY i", "1|1|1|8;2|5|0|5;3|8|1|7;4|7|0|7;5|5|0|NULL");
+    check("WITH r(i,v) AS (VALUES (3,7),(1,NULL),(2,4)) SELECT i, SUM(v) OVER (ORDER BY i DESC ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING), COUNT(*) OVER (ORDER BY i ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING), COUNT(*) OVER (ORDER BY i ROWS BETWEEN 0 FOLLOWING AND 0 FOLLOWING) FROM r ORDER BY i", "1|NULL|0|1;2|NULL|0|1;3|4|0|1");
+    check("WITH r(i) AS (VALUES (1),(2),(3)) SELECT i, COUNT(*) OVER (ORDER BY i ROWS BETWEEN 9223372036854775807 FOLLOWING AND UNBOUNDED FOLLOWING), SUM(i) OVER (ORDER BY i ROWS BETWEEN 1 FOLLOWING AND 9223372036854775807 FOLLOWING) FROM r ORDER BY i", "1|0|5;2|0|3;3|0|NULL");
+    check("WITH r(i,v) AS (VALUES (1,8),(1,4),(1,2)) SELECT v, SUM(v) OVER (ORDER BY i ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) FROM r ORDER BY v", "2|NULL;4|2;8|6");
+    check("SELECT id, SUM(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM people WHERE id IS NOT NULL ORDER BY id", "1|3;2|6;3|9;4|7");
     check("WITH r(seq,team,v) AS (VALUES (1,1,4),(2,NULL,10),(3,1,NULL),(4,NULL,5),(5,1,8),(6,1,3)) SELECT seq, SUM(v) OVER (PARTITION BY team ORDER BY seq ROWS 1 PRECEDING), COUNT(v) OVER (PARTITION BY team ORDER BY seq ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING), COUNT(*) OVER (PARTITION BY team ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM r ORDER BY seq", "1|4|0|0;2|10|0|0;3|4|1|1;4|15|1|1;5|8|1|2;6|11|1|3");
     check("WITH r(i,v) AS (VALUES (3,8),(1,NULL),(2,NULL)) SELECT i, SUM(v) OVER (ORDER BY i ROWS 1 PRECEDING), COUNT(v) OVER (ORDER BY i ROWS CURRENT ROW), COUNT(*) OVER (ORDER BY i ROWS 1 PRECEDING) FROM r ORDER BY i", "1|NULL|0|1;2|NULL|0|2;3|8|1|2");
     check("WITH r(i,v) AS (VALUES (1,10),(2,20),(3,30)) SELECT i, SUM(v) OVER (ORDER BY i DESC ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS prior FROM r ORDER BY i", "1|50;2|30;3|NULL");
@@ -213,9 +219,16 @@ fn queries() {
 
 fn errors() {
     fails("SELECT SUM(id) OVER (ORDER BY id) FROM people", 32, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS 1 FOLLOWING)", 27, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED FOLLOWING)", 35, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS BETWEEN 2 FOLLOWING AND CURRENT ROW)", 51, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING)", 51, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS BETWEEN CURRENT ROW AND -2 FOLLOWING)", 51, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS BETWEEN CURRENT ROW AND 2.5 FOLLOWING)", 51, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS BETWEEN CURRENT ROW AND 1 FOLLOW)", 53, Problem::WindowSyntax);
+    fails("WITH r(i,v) AS (VALUES (1,9223372036854775807),(2,1)) SELECT SUM(v) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) FROM r", 61, Problem::Overflow);
     fails("SELECT COUNT(*) OVER (ROWS -1 PRECEDING)", 27, Problem::WindowSyntax);
     fails("SELECT COUNT(*) OVER (ROWS ? PRECEDING)", 27, Problem::WindowSyntax);
-    fails("SELECT COUNT(*) OVER (ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)", 53, Problem::WindowSyntax);
     fails("SELECT COUNT(*) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED PRECEDING)", 59, Problem::WindowSyntax);
     fails("SELECT COUNT(*) OVER (ROWS CURRENT X)", 35, Problem::WindowSyntax);
     fails("SELECT COUNT(*) OVER (ROWS BETWEEN CURRENT ROW AND 1 PRECEDING)", 51, Problem::WindowSyntax);
@@ -312,6 +325,10 @@ fn errors() {
 }
 
 fn statements() {
+    let ahead = Statement::parse("SELECT id, SUM(id * ?) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) FROM people WHERE id >= ? ORDER BY id").unwrap();
+    assert_eq!(shown(&ahead.run(&tables(), &[Cell::Int(2), Cell::Int(2)], 5).unwrap()), "2|14;3|8;4|NULL".to_string());
+    assert_eq!(shown(&ahead.run(&tables(), &[Cell::Int(-1), Cell::Int(3)], 5).unwrap()), "3|-4;4|NULL".to_string());
+    assert_eq!(ahead.run(&tables(), &[Cell::Int(1), Cell::Int(5)], 5).unwrap().len(), 0usize);
     let rolling = Statement::parse("SELECT id, SUM(id * ?) OVER (ORDER BY id ROWS 1 PRECEDING) FROM people WHERE id >= ? ORDER BY id").unwrap();
     assert_eq!(shown(&rolling.run(&tables(), &[Cell::Int(2), Cell::Int(2)], 5).unwrap()), "2|4;3|10;4|14".to_string());
     assert_eq!(shown(&rolling.run(&tables(), &[Cell::Int(-1), Cell::Int(3)], 5).unwrap()), "3|-3;4|-7".to_string());

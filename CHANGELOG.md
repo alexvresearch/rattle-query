@@ -3,7 +3,7 @@
 ## Unreleased (main)
 
 - Compute [running and rolling aggregates](docs/README.md#running-and-rolling-totals)
-  with explicit `ROWS` frames over current and preceding rows. An empty
+  with explicit `ROWS` frames over preceding, current and following rows. An empty
   frame gives zero for a count and null for a sum.
 
 - Compare a row with [earlier or later values](docs/README.md#previous-and-next-values)

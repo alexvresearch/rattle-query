@@ -1,10 +1,10 @@
 -- Compare the compiled partition slice with visiting its rows in order.
-from RattleGenerated.Prelude use ThisTarget, Ok, Option
+from RattleGenerated.Prelude use ThisTarget, Ok
 mod Frames {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.query.types use Kind, rows-Env, runner-WindowValue, syntax-Summary
-from Rattle.query.specs use frame_start, frame_rows, window_cell, total, then_ok, settle
+from Rattle.query.types use Kind, rows-Env, runner-WindowValue, syntax-Bound, syntax-Summary
+from Rattle.query.specs use boundary, frame_rows, window_cell, total, then_ok, settle
 from native.List use length, drop, take
 from std.List use List, [], ◌∷◌
 from std.Path use ap, refl, ◌≡◌
@@ -29,10 +29,12 @@ slice (_ ∷ rest) (suc start) (suc end) = slice rest start end
 -- Equality of the complete result includes nulls and errors such as
 -- an integer sum that cannot be represented in the output column.
 pub frame-agrees : (summary : syntax-Summary) (env : rows-Env) (kind : Kind)
-  (rows : List ℕ) (position row : ℕ) (first : Option ℕ) (last : ℕ) → position < length rows →
+  (rows : List ℕ) (position row : ℕ) (first last : syntax-Bound) → position < length rows →
   window_cell (runner-WindowValue.Frame (record { now = summary }) env kind first last) rows position row ≡
-  then_ok (total summary env (visit rows (frame_start position first) (position + 1 - last)))
+  then_ok (total summary env (visit rows (boundary (length rows) position first)
+    (boundary (length rows) (position + 1) last)))
     (λ cell. Ok (settle cell kind))
 frame-agrees summary env kind rows position row first last valid =
-  let same = slice rows (frame_start position first) (position + 1 - last) in
+  let same = slice rows (boundary (length rows) position first)
+    (boundary (length rows) (position + 1) last) in
   grind (auto, valid, same)

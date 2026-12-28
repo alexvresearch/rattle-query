@@ -2,7 +2,7 @@
 
 use crate::lexer::{Key, Lexeme, Mark, Token, go, pick, raised, same, same_name, spelling};
 use crate::syntax::{
-    Binary, Body, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, Total, Unary, WindowFn,
+    Binary, Body, Bound, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, Total, Unary, WindowFn,
 };
 use crate::{Cell, Error, Kind, Problem, Wanted};
 
@@ -1150,7 +1150,7 @@ fn window_total(tokens: &[Lexeme], mut draft: Draft, steps: &[Step], at: usize)
     let Op::Summary(index) = &steps[0].op else { return Err(bad); };
     let Some(summary) = pick(&draft.summaries, *index) else { return Err(bad); };
     if summary.distinct || !summary.filter.is_empty() { return Err(bad); }
-    let which = WindowFn::Aggregate(summary.total, None, 0);
+    let which = WindowFn::Aggregate(summary.total, Bound::Current, Bound::Current);
     let mut args = vec![Step { op: Op::Divider, at }];
     let mut input = crate::binder::copied(&summary.input);
     args.append(&mut input);
@@ -1158,15 +1158,15 @@ fn window_total(tokens: &[Lexeme], mut draft: Draft, steps: &[Step], at: usize)
     Ok((draft, (which, args)))
 }
 
-fn preceding(tokens: &[Lexeme], place: usize) -> Result<(usize, Option<usize>), Error>
-    ensures { result ≡ specs.preceding tokens.now place }
+fn frame_bound(tokens: &[Lexeme], place: usize) -> Result<(usize, Bound), Error>
+    ensures { result ≡ specs.frame_bound tokens.now place }
 {
     let suffix = next(tokens, place);
     let end = next(tokens, suffix);
     let name = word(tokens, place);
     if same(name.as_str(), "CURRENT") {
         if !same(word(tokens, suffix).as_str(), "ROW") { return Err(fail(tokens, suffix, Problem::WindowSyntax)); }
-        return Ok((end, Some(0)));
+        return Ok((end, Bound::Current));
     }
     let count = if same(name.as_str(), "UNBOUNDED") {
         None
@@ -1175,8 +1175,24 @@ fn preceding(tokens: &[Lexeme], place: usize) -> Result<(usize, Option<usize>), 
         if *n < 0 { return Err(fail(tokens, place, Problem::WindowSyntax)); }
         Some(*n as usize)
     };
-    if !same(word(tokens, suffix).as_str(), "PRECEDING") { return Err(fail(tokens, suffix, Problem::WindowSyntax)); }
-    Ok((end, count))
+    let direction = word(tokens, suffix);
+    if same(direction.as_str(), "PRECEDING") { return Ok((end, Bound::Preceding(count))); }
+    if same(direction.as_str(), "FOLLOWING") { return Ok((end, Bound::Following(count))); }
+    Err(fail(tokens, suffix, Problem::WindowSyntax))
+}
+
+// SQL orders the categories, not the distances. A reversed pair of
+// distances within one category denotes an empty frame.
+fn bound_level(bound: Bound) -> usize
+    ensures { result ≡ specs.bound_level bound }
+{
+    match bound {
+        Bound::Preceding(None) => 0,
+        Bound::Preceding(Some(_)) => 1,
+        Bound::Current => 2,
+        Bound::Following(Some(_)) => 3,
+        Bound::Following(None) => 4,
+    }
 }
 
 fn frame(tokens: &[Lexeme], which: WindowFn, place: usize) -> Result<(usize, WindowFn), Error>
@@ -1186,12 +1202,15 @@ fn frame(tokens: &[Lexeme], which: WindowFn, place: usize) -> Result<(usize, Win
     if !same(word(tokens, place).as_str(), "ROWS") { return Err(fail(tokens, place, Problem::WindowSyntax)); }
     let start = next(tokens, place);
     let first = skip_key(tokens, start, Key::Between);
-    let (after, left) = preceding(tokens, first)?;
-    if !is_key(tokens, start, Key::Between) { return Ok((after, WindowFn::Aggregate(total, left, 0))); }
+    let (after, left) = frame_bound(tokens, first)?;
+    if bound_level(left) == 4 { return Err(fail(tokens, first, Problem::WindowSyntax)); }
+    if !is_key(tokens, start, Key::Between) {
+        if bound_level(left) > 2 { return Err(fail(tokens, first, Problem::WindowSyntax)); }
+        return Ok((after, WindowFn::Aggregate(total, left, Bound::Current)));
+    }
     let last = want_key(tokens, after, Key::And, Wanted::And)?;
-    let (end, right) = preceding(tokens, last)?;
-    let Some(right) = right else { return Err(fail(tokens, last, Problem::WindowSyntax)); };
-    if same(word(tokens, first).as_str(), "CURRENT") && !same(word(tokens, last).as_str(), "CURRENT") {
+    let (end, right) = frame_bound(tokens, last)?;
+    if bound_level(right) == 0 || bound_level(right) < bound_level(left) {
         return Err(fail(tokens, last, Problem::WindowSyntax));
     }
     Ok((end, WindowFn::Aggregate(total, left, right)))

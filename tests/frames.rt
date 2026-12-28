@@ -16,7 +16,9 @@ fn main() {
     let answers = query("SELECT id,
         SUM(amount) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN 4 PRECEDING AND 1 PRECEDING),
         COUNT(amount) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN 4 PRECEDING AND 1 PRECEDING),
-        COUNT(*) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN 4 PRECEDING AND 1 PRECEDING)
+        COUNT(*) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN 4 PRECEDING AND 1 PRECEDING),
+        SUM(amount) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING),
+        COUNT(*) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING)
         FROM r ORDER BY id DESC", &tables, &[]).unwrap();
     assert_eq!(answers.len(), 47usize);
     for i in 0..47usize {
@@ -32,11 +34,23 @@ fn main() {
                 }
             }
         }
+        let mut centered = 0i64;
+        let mut future = 0i64;
+        for j in 0..47usize {
+            if j % 3 == i % 3 {
+                if j > i { future += 1; }
+                if j <= i + 6 && i <= j + 6 && j % 5 != 0 {
+                    centered += j as i64 - 20;
+                }
+            }
+        }
         let at = 46 - i;
         assert_eq!(answers.columns[0].cells[at], Cell::Int(i as i64));
         assert_eq!(answers.columns[1].cells[at], if count == 0 { Cell::Null } else { Cell::Int(sum) });
         assert_eq!(answers.columns[2].cells[at], Cell::Int(count));
         assert_eq!(answers.columns[3].cells[at], Cell::Int(rows));
+        assert_eq!(answers.columns[4].cells[at], Cell::Int(centered));
+        assert_eq!(answers.columns[5].cells[at], Cell::Int(future));
     }
-    println!("47 frames agree with direct enumeration");
+    println!("47 rows of trailing, centered and forward frames agree with direct enumeration");
 }

@@ -8,7 +8,7 @@ use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, ra
 use crate::lexer::{after, before, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
 use crate::summary::total;
-use crate::syntax::{Body, JoinKind, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, WindowFn};
+use crate::syntax::{Body, Bound, JoinKind, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, WindowFn};
 use crate::{Cell, Column, Error, Kind, Problem, Table};
 use std::collections::BTreeMap;
 
@@ -797,19 +797,30 @@ fn shifted(shift: Shift<'_>, rows: &[usize], position: usize, row: usize) -> Res
 #[derive(Clone, Copy, Drop)]
 enum WindowValue<'a> {
     Shift(Shift<'a>),
-    Frame(&'a Summary, Env<'a>, Kind, Option<usize>, usize),
+    Frame(&'a Summary, Env<'a>, Kind, Bound, Bound),
 }
 
-/// Both distances count back from the current position. Clip to the
-/// partition start. An end before the partition leaves the frame empty.
-fn frame_rows(rows: &[usize], position: usize, first: Option<usize>, last: usize) -> &[usize]
+// Move either edge of the current row within the partition. Check
+// remaining space before adding even for very large FOLLOWING bounds.
+fn boundary(size: usize, base: usize, bound: Bound) -> usize
+    ensures { result ≡ specs.boundary size base bound }
+{
+    let edge = if base < size { base } else { size };
+    match bound {
+        Bound::Preceding(None) => 0,
+        Bound::Preceding(Some(n)) => if n < edge { edge - n } else { 0 },
+        Bound::Current => edge,
+        Bound::Following(Some(n)) => if n < size - edge { edge + n } else { size },
+        Bound::Following(None) => size,
+    }
+}
+
+fn frame_rows(rows: &[usize], position: usize, first: Bound, last: Bound) -> &[usize]
     ensures { result.now ≡ specs.frame_rows rows.now position first last }
 {
-    let start = match first {
-        Some(n) => if n < position { position - n } else { 0 },
-        None => 0,
-    };
-    let end = if position < rows.len() && last <= position { position - last + 1 } else { 0 };
+    if position >= rows.len() { return before(rows, 0); }
+    let start = boundary(rows.len(), position, first);
+    let end = boundary(rows.len(), position + 1, last);
     after(before(rows, end), start)
 }
 

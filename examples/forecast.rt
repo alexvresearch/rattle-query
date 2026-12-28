@@ -1,0 +1,26 @@
+//! Centered demand and remaining orders per depot.
+use query::{Cell, Statement};
+
+fn main() {
+    let report = Statement::parse("
+        WITH orders(depot, day, units) AS (
+            VALUES ('west', 2, 8), ('east', 1, 5), ('west', 1, 2),
+                   ('east', 2, 7), ('west', 3, 11)
+        )
+        SELECT depot, day, units,
+               SUM(units) OVER (PARTITION BY depot ORDER BY day
+                   ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS centered,
+               SUM(units) OVER (PARTITION BY depot ORDER BY day
+                   ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS remaining
+        FROM orders ORDER BY depot, day
+    ").unwrap();
+    let result = report.run(&[], &[], 100).unwrap();
+    println!("depot day units centered remaining");
+    for row in 0..result.len() {
+        for column in &result.columns { print!("{} ", column.cells[row].to_text()); }
+        println!("");
+    }
+    assert_eq!(result.columns[3].cells[3], Cell::Int(21));
+    assert_eq!(result.columns[4].cells[2], Cell::Int(19));
+    assert_eq!(result.columns[4].cells[4], Cell::Null);
+}

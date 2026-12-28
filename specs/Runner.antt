@@ -4,7 +4,7 @@ from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table, Want
 from Rattle.query.types use
     binder-Output, binder-Pair, binder-Place, binder-Scope, cells-Item, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
     runner-Shift, runner-Sorting, runner-WindowValue, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
-    syntax-SetOp, syntax-Source, syntax-Summary, syntax-Total, syntax-WindowFn
+    syntax-SetOp, syntax-Source, syntax-Summary, syntax-Total, syntax-Bound, syntax-WindowFn
 from Rattle.query.specs.Binder use
     Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, only, or_text,
     output, outputs, place_of, regroup, table_size, total_kind, using_condition
@@ -470,14 +470,21 @@ shifted shift rows position row =
       | None ↦ value_of shift.fallback.now shift.env row ] in
     then_ok (known item) (λ cell. Ok (settle cell shift.kind))))
 
-abbrev pub frame_start : ℕ → Option ℕ → ℕ
-frame_start _ None = 0
-frame_start position (Some n) = position - n
+abbrev pub boundary : ℕ → ℕ → syntax-Bound → ℕ
+boundary size base bound =
+  let edge = cond (ltb base size) base size in
+  elim bound [
+      syntax-Bound.Preceding count ↦ elim count [ None ↦ 0 | Some n ↦ edge - n ]
+    | syntax-Bound.Current ↦ edge
+    | syntax-Bound.Following count ↦ elim count [
+          None ↦ size
+        | Some n ↦ cond (ltb (edge + n) size) (edge + n) size ] ]
 
-abbrev pub frame_rows : List ℕ → ℕ → Option ℕ → ℕ → List ℕ
+abbrev pub frame_rows : List ℕ → ℕ → syntax-Bound → syntax-Bound → List ℕ
 frame_rows rows position first last =
-  let end = cond (ltb position (length rows)) (position + 1 - last) 0 in
-  drop (frame_start position first) (take end rows)
+  let size = length rows in
+  cond (ltb position size)
+    (drop (boundary size position first) (take (boundary size (position + 1) last) rows)) []
 
 abbrev pub window_cell : runner-WindowValue → List ℕ → ℕ → ℕ → Parsed Cell
 window_cell calc rows position row = elim calc [
@@ -526,7 +533,7 @@ shifted_column args ahead scope rows order direction parts blank =
   then_ok (shift_for args ahead scope rows) (λ shift.
   then_ok (window_parts (runner-WindowValue.Shift shift) order direction parts blank) (λ cells. Ok (unnamed shift.kind cells)))
 
-abbrev pub frame_column : syntax-Total → ℕ → Option ℕ → ℕ → Steps → binder-Scope → runner-Rows →
+abbrev pub frame_column : syntax-Total → ℕ → syntax-Bound → syntax-Bound → Steps → binder-Scope → runner-Rows →
   List Cell → keys-Direction → Groups → List Cell → Parsed Column-Type
 frame_column op at first last args scope rows order direction parts blank =
   let summary : syntax-Summary = record { total = op; distinct = false; input = args; filter = []; at = at } in
