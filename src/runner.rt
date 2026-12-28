@@ -4,7 +4,7 @@ use crate::binder::{
     Output, Pair, Place, Scope, bind, bind_groups, bind_order, condition, copied, equal_columns, fault, infer, is_condition,
     or_text, outputs, place_of, regroup, total_kind, using_condition,
 };
-use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, rank, row_keys, sorted};
+use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, rank, row_keys, sorted, leading};
 use crate::lexer::{after, before, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
 use crate::summary::total;
@@ -630,9 +630,30 @@ fn steps_of(found: &[Output]) -> Vec<Vec<Step>>
     list
 }
 
+/// Linear insertion is reserved for small pages. Check both bounds before adding.
+fn prefix(skipped: usize, limit: Option<usize>, size: usize) -> Option<usize>
+    ensures { result ≡ specs.prefix skipped limit size }
+{
+    let Some(count) = limit else { return None; };
+    if count > 16 || skipped > 16 { return None; }
+    let wanted = count + skipped;
+    if wanted <= 16 && wanted < size { Some(wanted) } else { None }
+}
+
+fn ordered(rows: &[usize], keys: Vec<Vec<Rank<'_>>>, skipped: usize, limit: Option<usize>) -> Vec<usize>
+    ensures { result ≡ specs.ordered rows.now keys skipped limit }
+{
+    if let Some(wanted) = prefix(skipped, limit, rows.len()) {
+        let short = rows_at(rows, &leading(&keys, wanted));
+        if short.len() == wanted { return short; }
+    }
+    rows_at(rows, &sorted(keys))
+}
+
 /// The order of the answer's rows, after DISTINCT and ORDER BY.
-fn arranged(columns: &[Column], keys: &[Column], directions: &[Direction], size: usize, distinct: bool) -> Vec<usize>
-    ensures { result ≡ specs.arranged columns.now keys.now directions.now size distinct }
+fn arranged(columns: &[Column], keys: &[Column], directions: &[Direction], size: usize, distinct: bool,
+    skipped: usize, limit: Option<usize>) -> Vec<usize>
+    ensures { result ≡ specs.arranged columns.now keys.now directions.now size distinct skipped limit }
 {
     let rows = if distinct {
         let cells = cells_of(columns);
@@ -642,8 +663,7 @@ fn arranged(columns: &[Column], keys: &[Column], directions: &[Direction], size:
     };
     if keys.is_empty() { return rows; }
     let cells = cells_of(&chosen(keys, &rows));
-    let order = sorted(row_keys(&cells, directions, rows.len()));
-    rows_at(&rows, &order)
+    ordered(&rows, row_keys(&cells, directions, rows.len()), skipped, limit)
 }
 
 fn rows_at(rows: &[usize], order: &[usize]) -> Vec<usize>
@@ -665,7 +685,7 @@ fn finish(found: &[Output], order: &Sorting, distinct: bool, query: &Query, scop
     let keys = columns_for(&order.steps, scope, rows)?;
     let limit = count(&query.limit, scope)?;
     let skipped = match count(&query.offset, scope)? { Some(it) => it, None => 0 };
-    let places = arranged(&columns, &keys, &order.directions, rows.size, distinct);
+    let places = arranged(&columns, &keys, &order.directions, rows.size, distinct, skipped, limit);
     Ok(Table { name: String::new(), columns: chosen(&columns, &part(&places, skipped, limit)) })
 }
 

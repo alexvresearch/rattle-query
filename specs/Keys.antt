@@ -13,7 +13,7 @@ from RattleIeee.Float use Float
 from RattleIntegers.Integer use neg_ℤ, pos, ℤ
 from RattleOwnership.References use RefValue
 from native.Bool use ltb
-from native.List use get_elem?
+from native.List use get_elem?, take
 from std.Bool use Bool, cond, false, true, not
 from std.List use List, [], ◌∷◌, ◌++◌, map
 
@@ -94,6 +94,12 @@ Index K = List (RefValue K × List ℕ)
 abbrev pub Seen : Type 0 → Type 0
 Seen K = List (RefValue K × ⊤)
 
+abbrev pub Prefix : Type 0 → Type 0
+Prefix K = List (Option (RefValue K) × ℕ)
+
+abbrev pub positions : {K : Type 0} → Prefix K → List ℕ
+positions {K} = map (λ (entry : Option (RefValue K) × ℕ). entry.1)
+
 mod _ {K : Type 0} (cmp : K → K → Ordering) where
   abbrev pub against : K → RefValue K → Ordering
   against key other = cmp key other.now
@@ -123,6 +129,26 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
 
   abbrev pub sorted : List K → List ℕ
   sorted keys = joined_rows (grouped keys)
+
+  abbrev pub relative : Option (RefValue K) → Option (RefValue K) → Ordering
+  relative _ None = Ordering.Greater
+  relative None (Some _) = Ordering.Less
+  relative (Some key) (Some other) = cmp key.now other.now
+
+  abbrev pub weave : Option (RefValue K) → ℕ → Prefix K → Prefix K
+  weave tag row [] = [ (tag, row) ]
+  weave tag row (entry ∷ rest) = elim (relative tag entry.0) [
+      Ordering.Less ↦ (tag, row) ∷ entry ∷ rest
+    | Ordering.Equal ↦ entry ∷ weave None row rest
+    | Ordering.Greater ↦ entry ∷ weave tag row rest ]
+
+  abbrev pub leading_from : List K → ℕ → ℕ → Prefix K → Prefix K
+  leading_from [] _ _ kept = kept
+  leading_from (key ∷ rest) row wanted kept =
+    leading_from rest (row + 1) wanted (take wanted (weave (Some (record { now = key })) row kept))
+
+  abbrev pub leading : List K → ℕ → List ℕ
+  leading keys wanted = positions (leading_from keys 0 wanted [])
 
   abbrev pub is_seen : K → Seen K → Bool
   is_seen key = has (against key)

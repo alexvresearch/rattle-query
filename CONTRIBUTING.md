@@ -49,6 +49,10 @@ endless loops and panics in the library's own code.
 a subquery returns the same result as scanning its cells, including
 nulls and errors.
 
+[Pages](proofs/Pages.antt) proves that bounded insertion keeps exactly
+the first requested positions of the existing grouped sort and that
+applying the offset and limit yields the same page.
+
 ### What is not proved
 
 A specification can itself be wrong about SQL. That is why the same queries run

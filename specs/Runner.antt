@@ -12,7 +12,7 @@ from Rattle.core.specs.Numbers.Decimal use of_integer
 from Rattle.query.specs.Cells use joined, known, rounded, settle
 from Rattle.query.specs.Functions use join_kinds
 from Rattle.query.specs.Keys use
-    Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, order_at, rank, row_keys, sorted
+    Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, order_at, rank, row_keys, sorted, leading
 from Rattle.query.specs.Lexing use Parsed, Text, fault, same_name, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, held, holds, passing, value_of, values_of
 from Rattle.query.specs.Summary use total
@@ -386,12 +386,26 @@ abbrev pub rows_at : List ℕ → List ℕ → List ℕ
 rows_at _ [] = []
 rows_at rows (place ∷ rest) = elim (get_elem? rows place) [ Some row ↦ row ∷ rows_at rows rest | None ↦ rows_at rows rest ]
 
+abbrev pub prefix : ℕ → Option ℕ → ℕ → Option ℕ
+prefix _ None _ = None
+prefix skipped (Some count) size =
+  cond (leb (count + skipped) 16 && ltb (count + skipped) size) (Some (count + skipped)) None
+
+abbrev pub ordered : List ℕ → List Key → ℕ → Option ℕ → List ℕ
+ordered rows keys skipped limit =
+  let full = rows_at rows (sorted key_cmp keys) in
+  elim (prefix skipped limit (length rows)) [
+      None ↦ full
+    | Some wanted ↦
+        let short = rows_at rows (leading key_cmp keys wanted) in
+        cond (eqb (length short) wanted) short full ]
+
 -- The order of the answer's rows, after DISTINCT and ORDER BY.
-abbrev pub arranged : Columns → Columns → List keys-Direction → ℕ → Bool → List ℕ
-arranged columns keys directions size distinct =
+abbrev pub arranged : Columns → Columns → List keys-Direction → ℕ → Bool → ℕ → Option ℕ → List ℕ
+arranged columns keys directions size distinct skipped limit =
   let rows = cond distinct (firsts key_cmp (row_keys (cells_of columns) [] size)) (numbers size) in
   cond (is_empty keys) rows
-    (rows_at rows (sorted key_cmp (row_keys (cells_of (chosen keys rows)) directions (length rows))))
+    (ordered rows (row_keys (cells_of (chosen keys rows)) directions (length rows)) skipped limit)
 
 -- Evaluate the outputs, then apply DISTINCT, ORDER BY, OFFSET and LIMIT.
 abbrev pub finish : List binder-Output → runner-Sorting → Bool → syntax-Query → binder-Scope → runner-Rows → Parsed Table
@@ -401,7 +415,7 @@ finish found order distinct query scope rows =
   then_ok (row_limit query.limit scope) (λ limit.
   then_ok (row_limit query.offset scope) (λ skipped.
     let columns = named values found in
-    Ok (table_of (chosen columns (page (arranged columns keys order.directions rows.size distinct) (or_zero skipped) limit)))))))
+    Ok (table_of (chosen columns (page (arranged columns keys order.directions rows.size distinct (or_zero skipped) limit) (or_zero skipped) limit)))))))
 
 abbrev pub is_grouped : Steps → List syntax-Summary → List Steps → Bool
 is_grouped having summaries groups = not (is_empty having) || not (is_empty summaries) || not (is_empty groups)

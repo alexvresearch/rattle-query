@@ -133,6 +133,13 @@ fn groups() {
 }
 
 fn queries() {
+    check("SELECT id FROM people ORDER BY team NULLS FIRST LIMIT 2 OFFSET 1", "1;3");
+    check("SELECT id FROM people ORDER BY team NULLS LAST, id DESC LIMIT 2", "3;1");
+    check("SELECT DISTINCT team FROM people ORDER BY team DESC NULLS LAST LIMIT 1 OFFSET 1", "20");
+    check("SELECT team, COUNT(*) FROM people GROUP BY team ORDER BY COUNT(*) DESC, team NULLS LAST LIMIT 2", "10|2;20|1");
+    check("SELECT id FROM people ORDER BY score DESC NULLS FIRST LIMIT 0", "");
+    check("SELECT id FROM people ORDER BY team LIMIT 9223372036854775807 OFFSET 9223372036854775807", "");
+    check("SELECT id FROM empty ORDER BY id LIMIT 1", "");
     check("WITH keys(k) AS (VALUES (2), (2), (NULL)) SELECT id, id IN (SELECT k FROM keys), id NOT IN (SELECT k FROM keys) FROM people ORDER BY id NULLS LAST", "1|NULL|NULL;2|true|false;3|NULL|NULL;4|NULL|NULL;NULL|NULL|NULL");
     check("SELECT 0 IN (VALUES (0), (1)), 15 IN (VALUES (1), (15)), 16 IN (VALUES (1), (15)), 16 IN (VALUES (1), (16))", "true|true|false|true");
     check("SELECT 1 IN (SELECT id FROM empty), NULL IN (SELECT id FROM empty), NULL NOT IN (SELECT id FROM empty)", "false|false|true");
@@ -166,6 +173,8 @@ fn queries() {
 }
 
 fn errors() {
+    fails("SELECT id FROM people ORDER BY CAST(name AS INT) LIMIT 0", 31, Problem::Cast);
+    fails("SELECT id FROM people ORDER BY id LIMIT 1 OFFSET -1", 49, Problem::Limit);
     fails("SELECT 'x' IN (VALUES (1))", 11, Problem::WrongKind);
     fails("SELECT 1 IN (VALUES (1, 2))", 9, Problem::ColumnCount);
     fails("SELECT CAST('x' AS INT) IN (VALUES (1))", 7, Problem::Cast);
@@ -222,6 +231,11 @@ fn errors() {
 }
 
 fn statements() {
+    let page = Statement::parse("SELECT id FROM people ORDER BY team NULLS LAST LIMIT ? OFFSET ?").unwrap();
+    assert_eq!(shown(&page.run(&tables(), &[Cell::Int(2), Cell::Int(1)], 5).unwrap()), "3;2".to_string());
+    assert_eq!(shown(&page.run(&tables(), &[Cell::Int(0), Cell::Int(2)], 5).unwrap()), "".to_string());
+    assert_eq!(shown(&page.run(&tables(), &[Cell::Int(17), Cell::Null], 5).unwrap()), "1;3;2;NULL;4".to_string());
+    assert_eq!(shown(&page.run(&tables(), &[Cell::Null, Cell::Int(2)], 5).unwrap()), "2;NULL;4".to_string());
     let contains = Statement::parse("SELECT id FROM people WHERE id IN (VALUES (?), (?)) ORDER BY id").unwrap();
     assert_eq!(shown(&contains.run(&tables(), &[Cell::Int(2), Cell::Int(2)], 5).unwrap()), "2".to_string());
     assert_eq!(shown(&contains.run(&tables(), &[Cell::Int(1), Cell::Null], 5).unwrap()), "1".to_string());

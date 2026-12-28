@@ -271,6 +271,19 @@ equal rows in its place. Nulls come first when ascending and
 last when descending, unless you write `NULLS FIRST` or `NULLS LAST`. Rows that
 are equal keep their order.
 
+On `main`, if `LIMIT` plus `OFFSET` is at most 16 and fewer than the number of
+rows to sort, Query maintains a sorted prefix of that many positions. It
+uses two reusable buffers. For example, this query keeps the first twelve
+positions and returns up to ten.
+
+```sql
+SELECT id, score FROM people ORDER BY score DESC NULLS LAST LIMIT 10 OFFSET 2
+```
+
+The limit applies after `DISTINCT`. Query still evaluates output expressions
+and sort keys for all rows, including for `LIMIT 0`, so errors remain visible.
+Larger pages and queries without a limit use the full sort.
+
 ## Differences from SQLite
 
 - Values of different kinds are an error. SQLite compares and adds them anyway.

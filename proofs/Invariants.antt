@@ -7,7 +7,7 @@ from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collec
 from Rattle.query.types use Cell, binder-Pair, syntax-Order
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌, ◌-◌
 from native.List use length
-from std.Bool use false, ◌||◌
+from std.Bool use cond, false, ◌||◌
 from std.List use [], ◌++◌, ◌∷◌, map
 from std.Path use ◌≡◌
 
@@ -244,6 +244,27 @@ keys-grouped generics = record {
 abbrev pub keys-sorted : (generics : _) → goal.keys-sorted-given {0} generics
 keys-sorted generics = record {
   loop-group = λ now. now.rows ++ specs.joined_rows generics.K-Ord.cmp now.group-iterator ≡ specs.sorted generics.K-Ord.cmp now.args.keys;
+}
+
+abbrev pub keys-weave : (generics : _) → goal.keys-weave-given {0} generics
+keys-weave generics = record {
+  loop-entry = λ now. now.output ++ cond now.waiting
+    (specs.weave generics.K-Ord.cmp now.tag now.args.row now.entry-iterator) now.entry-iterator
+    ≡ specs.weave generics.K-Ord.cmp (Some now.key) now.args.row now.entries.now;
+}
+
+abbrev pub keys-positions : (generics : _) → goal.keys-positions-given {0} generics
+keys-positions generics = record {
+  loop-entry = λ now. now.rows ++ specs.positions now.entry-iterator ≡ specs.positions now.entries.now;
+}
+
+abbrev pub keys-leading : (generics : _) → goal.keys-leading-given {0} generics
+keys-leading generics = record {
+  loop-key = λ now. record {
+    size : now.row + length now.key-iterator ≡ length now.keys.now;
+    value : specs.leading_from generics.K-Ord.cmp now.key-iterator now.row now.args.wanted now.kept
+      ≡ specs.leading_from generics.K-Ord.cmp now.keys.now 0 now.args.wanted [];
+  };
 }
 
 abbrev pub keys-firsts : (generics : _) → goal.keys-firsts-given {0} generics

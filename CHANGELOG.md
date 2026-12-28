@@ -2,6 +2,10 @@
 
 ## Unreleased (main)
 
+- Keep a [bounded prefix](docs/README.md#order) for `ORDER BY` when
+  `LIMIT` plus `OFFSET` is at most 16 and the input is longer. Ties keep
+  their input order.
+
 - [Index small integer IDs](docs/README.md#subqueries) for `IN` and
   `NOT IN` subqueries. Prepared queries rebuild the index on each run.
 

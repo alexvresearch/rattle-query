@@ -1,0 +1,135 @@
+-- Cutting off an ordered prefix commutes with stable row insertion.
+from RattleGenerated.Prelude use ThisTarget, Some, None, Option
+mod Pages {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.query.specs use
+  Index, Prefix, against, all, buckets_from, filed, joined_rows, key_cmp, Key,
+  ordered, page, positions, prefix, relative, rows_at, rows_of, sorted, leading, leading_from, weave
+from RattleOwnership.References use RefValue
+from native.List use take, drop, length
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌, ◌++◌, map, append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+shorter : {A : Type 0} (n : ℕ) (xs : List A) → take n (take (suc n) xs) ≡ take n xs
+shorter zero _ = refl
+shorter (suc _) [] = refl
+shorter (suc n) (x ∷ xs) = ap (λ ys. x ∷ ys) (shorter n xs)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) where
+  cut : (n : ℕ) (tag : Option (RefValue K)) (row : ℕ) (xs : Prefix K) →
+    take n (weave cmp tag row (take n xs)) ≡ take n (weave cmp tag row xs)
+  cut zero _ _ _ = refl
+  cut (suc _) _ _ [] = refl
+  cut (suc n) tag row (x ∷ xs) =
+    let test = relative cmp tag x.0 in
+    let less = shorter n (x ∷ xs) in
+    let equal = cut n None row xs in
+    let greater = cut n tag row xs in
+    grind (auto, less, equal, greater)
+
+  -- Keep the BTree key on the first member of each group.
+  abbrev tagged : Option (RefValue K) → List ℕ → Prefix K → Prefix K
+  tagged _ [] tail = tail
+  tagged tag (row ∷ rest) tail = (tag, row) ∷ tagged None rest tail
+
+  abbrev flatten : Index K → Prefix K
+  flatten [] = []
+  flatten (entry ∷ rest) = tagged (Some entry.0) entry.1 (flatten rest)
+
+  abbrev filled : Index K → Bool
+  filled [] = true
+  filled ((_, []) ∷ _) = false
+  filled ((_, _ ∷ _) ∷ rest) = filled rest
+
+  put-after : (tag : Option (RefValue K)) (row : ℕ) (rows : List ℕ) (tail : Prefix K) →
+    weave cmp tag row (tagged None rows tail) ≡ tagged None rows (weave cmp tag row tail)
+  put-after _ _ [] _ = refl
+  put-after tag row (x ∷ xs) tail = ap (λ ys. (None, x) ∷ ys) (put-after tag row xs tail)
+
+  tied : (row : ℕ) (groups : Index K) → filled groups ≡ true →
+    weave cmp None row (flatten groups) ≡ (None, row) ∷ flatten groups
+  tied _ [] _ = refl
+  tied _ ((_, []) ∷ _) bad = absurd (grind only bad)
+  tied _ ((_, _ ∷ _) ∷ _) _ = refl
+
+  at-end : (row : ℕ) (rows : List ℕ) (tail : Prefix K) →
+    tagged None (rows ++ [ row ]) tail ≡ tagged None rows ((None, row) ∷ tail)
+  at-end _ [] _ = refl
+  at-end row (x ∷ xs) tail = ap (λ ys. (None, x) ∷ ys) (at-end row xs tail)
+
+  put : (key : K) (row : ℕ) (groups : Index K) → filled groups ≡ true →
+    (filled (filed cmp key row groups) ≡ true) ×
+    (weave cmp (Some (record { now = key })) row (flatten groups) ≡ flatten (filed cmp key row groups))
+  put _ _ [] _ = (refl, refl)
+  put _ _ ((_, []) ∷ _) bad = absurd (grind only bad)
+  put key row ((k, x ∷ xs) ∷ rest) valid =
+    let step = put key row rest valid in
+    let end = at-end row xs (flatten rest) in
+    let tie = tied row rest valid in
+    let equal = put-after None row xs (flatten rest) in
+    let more = put-after (Some (record { now = key })) row xs (flatten rest) in
+    (grind (auto, valid, step.0), grind (auto, end, tie, equal, more, step.1))
+
+  agree : (keys : List K) (row n : ℕ) (groups : Index K) → filled groups ≡ true →
+    leading_from cmp keys row n (take n (flatten groups)) ≡
+    take n (flatten (buckets_from cmp (all keys) row groups))
+  agree [] _ _ _ _ = refl
+  agree (key ∷ rest) row n groups valid =
+    let next = put key row groups valid in
+    let same = cut n (Some (record { now = key })) row (flatten groups) ∙ ap (take n) next.1 in
+    ap (leading_from cmp rest (row + 1) n) same ∙ agree rest (row + 1) n (filed cmp key row groups) next.0
+
+  untag : (tag : Option (RefValue K)) (rows : List ℕ) (tail : Prefix K) →
+    positions (tagged tag rows tail) ≡ rows ++ positions tail
+  untag _ [] _ = refl
+  untag tag (x ∷ xs) tail = ap (λ ys. x ∷ ys) (untag None xs tail)
+
+  plain : (groups : Index K) → positions (flatten groups) ≡ joined_rows cmp (rows_of cmp groups)
+  plain [] = refl
+  plain (entry ∷ rest) = untag (Some entry.0) entry.1 (flatten rest) ∙ ap (λ ys. entry.1 ++ ys) (plain rest)
+
+  first : (n : ℕ) (xs : Prefix K) → positions (take n xs) ≡ take n (positions xs)
+  first zero _ = refl
+  first (suc _) [] = refl
+  first (suc n) (x ∷ xs) = ap (λ ys. x.1 ∷ ys) (first n xs)
+
+  pub leading-sorted : (keys : List K) (n : ℕ) → leading cmp keys n ≡ take n (sorted cmp keys)
+  leading-sorted keys zero = ap positions (agree keys 0 zero [] refl)
+  leading-sorted keys (suc n) =
+    let groups = buckets_from cmp (all keys) 0 [] in
+    ap positions (agree keys 0 (suc n) [] refl) ∙ first (suc n) (flatten groups) ∙ ap (take (suc n)) (plain groups)
+
+-- A prefix of source positions that supplied a complete page needs no suffix.
+mapped : (rows : List ℕ) (n : ℕ) (xs : List ℕ) →
+  rows_at rows xs ≡ rows_at rows (take n xs) ++ rows_at rows (drop n xs)
+mapped _ zero _ = refl
+mapped _ (suc _) [] = refl
+mapped rows (suc n) (x ∷ xs) =
+  let rest = mapped rows n xs in grind (auto, rest)
+
+whole : (n : ℕ) (xs ys : List ℕ) → length xs ≡ n → take n (xs ++ ys) ≡ take n xs
+whole zero _ _ _ = refl
+whole (suc _) [] _ bad = absurd (grind (auto, bad))
+whole (suc n) (x ∷ xs) ys size = ap (λ zs. x ∷ zs) (whole n xs ys (grind (auto, size)))
+
+enough : (skip count : ℕ) (xs ys : List ℕ) → length xs ≡ count + skip →
+  page xs skip (Some count) ≡ page (xs ++ ys) skip (Some count)
+enough zero count xs ys size = sym (whole count xs ys (grind (auto, size)))
+enough (suc _) _ [] _ bad = absurd (grind (auto, bad))
+enough (suc skip) count (_ ∷ xs) ys size = enough skip count xs ys (grind (auto, size))
+
+pub same-page : (rows : List ℕ) (keys : List Key) (skip : ℕ) (limit : Option ℕ) →
+  page (ordered rows keys skip limit) skip limit ≡ page (rows_at rows (sorted key_cmp keys)) skip limit
+same-page rows keys skip None = refl
+same-page rows keys skip (Some count) =
+  let n = count + skip in
+  let xs = sorted key_cmp keys in
+  let short = rows_at rows (take n xs) in
+  let rest = rows_at rows (drop n xs) in
+  let split = mapped rows n xs in
+  let leading-is = leading-sorted key_cmp keys n in
+  let page-is = enough skip count short rest in
+  grind (auto, split, leading-is, page-is)
