@@ -5,6 +5,7 @@ pub mod Orders
 pub mod Lookup
 pub mod Pages
 pub mod Rankings
+pub mod Frames
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out

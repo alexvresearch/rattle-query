@@ -133,6 +133,20 @@ fn groups() {
 }
 
 fn queries() {
+    check("WITH r(seq,team,v) AS (VALUES (1,1,4),(2,NULL,10),(3,1,NULL),(4,NULL,5),(5,1,8),(6,1,3)) SELECT seq, SUM(v) OVER (PARTITION BY team ORDER BY seq ROWS 1 PRECEDING), COUNT(v) OVER (PARTITION BY team ORDER BY seq ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING), COUNT(*) OVER (PARTITION BY team ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM r ORDER BY seq", "1|4|0|0;2|10|0|0;3|4|1|1;4|15|1|1;5|8|1|2;6|11|1|3");
+    check("WITH r(i,v) AS (VALUES (3,8),(1,NULL),(2,NULL)) SELECT i, SUM(v) OVER (ORDER BY i ROWS 1 PRECEDING), COUNT(v) OVER (ORDER BY i ROWS CURRENT ROW), COUNT(*) OVER (ORDER BY i ROWS 1 PRECEDING) FROM r ORDER BY i", "1|NULL|0|1;2|NULL|0|2;3|8|1|2");
+    check("WITH r(i,v) AS (VALUES (1,10),(2,20),(3,30)) SELECT i, SUM(v) OVER (ORDER BY i DESC ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS prior FROM r ORDER BY i", "1|50;2|30;3|NULL");
+    check("WITH r(i,v) AS (VALUES (1,4),(2,2),(3,3)) SELECT i, AVG(v) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), MIN(v) OVER (ORDER BY i ROWS 1 PRECEDING), MAX(v) OVER (ORDER BY i ROWS 1 PRECEDING) FROM r ORDER BY i", "1|4|4|4;2|3|2|4;3|2.5|2|3");
+    check("SELECT id, SUM(id) OVER (ORDER BY team NULLS LAST ROWS UNBOUNDED PRECEDING) FROM people", "1|1;2|6;3|4;4|10;NULL|6");
+    check("SELECT id, COUNT(*) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING) FROM people WHERE id IS NOT NULL ORDER BY id", "1|0;2|0;3|0;4|0");
+    check("SELECT id, SUM(id) OVER (ORDER BY id ROWS 9223372036854775807 PRECEDING) AS running FROM people WHERE id > 1 ORDER BY running DESC LIMIT 2", "4|9;3|5");
+    check("SELECT team, COUNT(*), SUM(team) OVER (ORDER BY team ROWS UNBOUNDED PRECEDING) FROM people GROUP BY team HAVING COUNT(*) = 1 ORDER BY team", "NULL|1|NULL;20|1|20;30|1|50");
+    check("SELECT COUNT(*) OVER (ROWS UNBOUNDED PRECEDING), SUM(id) OVER (ROWS CURRENT ROW) FROM empty", "");
+    check("SELECT BOOL_AND(id > 1) OVER (ORDER BY id ROWS 1 PRECEDING), BOOL_OR(id = 1) OVER (ORDER BY id ROWS 1 PRECEDING) FROM people WHERE id IS NOT NULL ORDER BY id", "false|true;false|true;true|false;true|false");
+    check("SELECT SUM(id) over FROM people", "10");
+    check("SELECT id, LAG(id) OVER (ORDER BY id), ROW_NUMBER() OVER (ORDER BY id), SUM(id) OVER (ORDER BY id ROWS 1 PRECEDING) FROM people WHERE id IS NOT NULL ORDER BY id LIMIT 2", "1|NULL|1|1;2|1|2|3");
+
+    check("SELECT id, SUM(id) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM people ORDER BY id NULLS LAST", "1|1;2|2;3|4;4|4;NULL|NULL");
     check("SELECT id, LAG(id) OVER (ORDER BY team NULLS LAST), LEAD(id, 1, 99) OVER (ORDER BY team NULLS LAST) FROM people", "1|NULL|3;2|3|NULL;3|1|2;4|NULL|99;NULL|2|4");
     check("SELECT id, LAG(id, 0, 88) OVER (), LEAD(id, NULL, id + 10) OVER () FROM people", "1|1|11;2|2|12;3|3|13;4|4|14;NULL|NULL|NULL");
     check("SELECT LAG(id, 9223372036854775807, -1) OVER (), LEAD(id, 9223372036854775807, -2) OVER () FROM people LIMIT 2", "-1|-2;-1|-2");
@@ -198,6 +212,20 @@ fn queries() {
 }
 
 fn errors() {
+    fails("SELECT SUM(id) OVER (ORDER BY id) FROM people", 32, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS -1 PRECEDING)", 27, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS ? PRECEDING)", 27, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)", 53, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED PRECEDING)", 59, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS CURRENT X)", 35, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) OVER (ROWS BETWEEN CURRENT ROW AND 1 PRECEDING)", 51, Problem::WindowSyntax);
+    fails("SELECT SUM(DISTINCT id) OVER (ROWS CURRENT ROW) FROM people", 24, Problem::WindowSyntax);
+    fails("SELECT COUNT(*) FILTER (WHERE id > 0) OVER (ROWS CURRENT ROW) FROM people", 38, Problem::WindowSyntax);
+    fails("SELECT SUM(name) OVER (ROWS CURRENT ROW) FROM people", 7, Problem::WrongKind);
+    fails("SELECT COUNT(*) OVER (ROWS CURRENT ROW) AS n FROM people GROUP BY n", 66, Problem::MisplacedWindow);
+    fails("SELECT id FROM people WHERE SUM(id) OVER (ROWS CURRENT ROW) > 1", 28, Problem::MisplacedAggregate);
+    fails("WITH r(i,v) AS (VALUES (1,9223372036854775807),(2,1)) SELECT SUM(v) OVER (ORDER BY i ROWS 1 PRECEDING) FROM r", 61, Problem::Overflow);
+
     fails("SELECT id FROM people WHERE LAG(id) OVER () = 1", 28, Problem::MisplacedWindow);
     fails("SELECT LEAD(RANK() OVER ()) OVER ()", 12, Problem::MisplacedWindow);
     fails("SELECT SUM(LEAD(id) OVER ()) FROM people", 11, Problem::MisplacedWindow);
@@ -284,6 +312,9 @@ fn errors() {
 }
 
 fn statements() {
+    let rolling = Statement::parse("SELECT id, SUM(id * ?) OVER (ORDER BY id ROWS 1 PRECEDING) FROM people WHERE id >= ? ORDER BY id").unwrap();
+    assert_eq!(shown(&rolling.run(&tables(), &[Cell::Int(2), Cell::Int(2)], 5).unwrap()), "2|4;3|10;4|14".to_string());
+    assert_eq!(shown(&rolling.run(&tables(), &[Cell::Int(-1), Cell::Int(3)], 5).unwrap()), "3|-3;4|-7".to_string());
     let previous = Statement::parse("SELECT LAG(id, ?, ?) OVER (ORDER BY id NULLS LAST) FROM people ORDER BY id NULLS LAST").unwrap();
     assert_eq!(shown(&previous.run(&tables(), &[Cell::Int(2), Cell::Int(9)], 5).unwrap()), "9;9;1;2;3".to_string());
     let widened = previous.run(&tables(), &[Cell::Int(1), Cell::Float(0.5)], 5).unwrap();

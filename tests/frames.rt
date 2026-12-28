@@ -1,0 +1,42 @@
+//! Check each reported frame against a direct walk over the observations.
+use query::{Cell, Column, Table, query};
+
+fn main() {
+    let mut ids = Vec::new();
+    let mut teams = Vec::new();
+    let mut amounts = Vec::new();
+    for i in 0..47usize {
+        ids.push(Some(i as i64));
+        teams.push(Some((i % 3) as i64));
+        amounts.push(if i % 5 == 0 { None } else { Some(i as i64 - 20) });
+    }
+    let tables = [Table::new("r", vec![
+        Column::ints("id", ids), Column::ints("team", teams), Column::ints("amount", amounts),
+    ])];
+    let answers = query("SELECT id,
+        SUM(amount) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN 4 PRECEDING AND 1 PRECEDING),
+        COUNT(amount) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN 4 PRECEDING AND 1 PRECEDING),
+        COUNT(*) OVER (PARTITION BY team ORDER BY id ROWS BETWEEN 4 PRECEDING AND 1 PRECEDING)
+        FROM r ORDER BY id DESC", &tables, &[]).unwrap();
+    assert_eq!(answers.len(), 47usize);
+    for i in 0..47usize {
+        let mut count = 0i64;
+        let mut rows = 0i64;
+        let mut sum = 0i64;
+        for j in 0..i {
+            if j % 3 == i % 3 && i - j <= 12 {
+                rows += 1;
+                if j % 5 != 0 {
+                    count += 1;
+                    sum += j as i64 - 20;
+                }
+            }
+        }
+        let at = 46 - i;
+        assert_eq!(answers.columns[0].cells[at], Cell::Int(i as i64));
+        assert_eq!(answers.columns[1].cells[at], if count == 0 { Cell::Null } else { Cell::Int(sum) });
+        assert_eq!(answers.columns[2].cells[at], Cell::Int(count));
+        assert_eq!(answers.columns[3].cells[at], Cell::Int(rows));
+    }
+    println!("47 frames agree with direct enumeration");
+}

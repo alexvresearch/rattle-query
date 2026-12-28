@@ -793,26 +793,58 @@ fn shifted(shift: Shift<'_>, rows: &[usize], position: usize, row: usize) -> Res
     Ok(crate::cells::settle(crate::cells::owned(item)?, shift.kind))
 }
 
-fn shift_rows(shift: Shift<'_>, rows: &[usize], mut cells: Vec<Cell>) -> Result<Vec<Cell>, Error>
-    ensures { result ≡ specs.shift_from shift rows.now 0 rows.now cells }
+/// Both shifts and frame aggregates visit a partition in its window order.
+#[derive(Clone, Copy, Drop)]
+enum WindowValue<'a> {
+    Shift(Shift<'a>),
+    Frame(&'a Summary, Env<'a>, Kind, Option<usize>, usize),
+}
+
+/// Both distances count back from the current position. Clip to the
+/// partition start. An end before the partition leaves the frame empty.
+fn frame_rows(rows: &[usize], position: usize, first: Option<usize>, last: usize) -> &[usize]
+    ensures { result.now ≡ specs.frame_rows rows.now position first last }
+{
+    let start = match first {
+        Some(n) => if n < position { position - n } else { 0 },
+        None => 0,
+    };
+    let end = if position < rows.len() && last <= position { position - last + 1 } else { 0 };
+    after(before(rows, end), start)
+}
+
+fn window_cell(calc: WindowValue<'_>, rows: &[usize], position: usize, row: usize) -> Result<Cell, Error>
+    ensures { result ≡ specs.window_cell calc rows.now position row }
+{
+    match calc {
+        WindowValue::Shift(shift) => shifted(shift, rows, position, row),
+        WindowValue::Frame(summary, env, kind, first, last) => {
+            let frame = frame_rows(rows, position, first, last);
+            Ok(crate::cells::settle(total(summary, env, frame)?, kind))
+        }
+    }
+}
+
+fn window_rows(calc: WindowValue<'_>, rows: &[usize], mut cells: Vec<Cell>) -> Result<Vec<Cell>, Error>
+    ensures { result ≡ specs.window_from calc rows.now 0 rows.now cells }
 {
     let mut position = 0usize;
     for row in rows {
-        let answer = shifted(shift, rows, position, *row)?;
+        let answer = window_cell(calc, rows, position, *row)?;
         if *row < cells.len() { cells[*row] = answer; }
         position += 1;
     }
     Ok(cells)
 }
 
-fn shift_parts(shift: Shift<'_>, order: &[Cell], direction: Direction, parts: &[Vec<usize>], mut cells: Vec<Cell>)
+fn window_parts(calc: WindowValue<'_>, order: &[Cell], direction: Direction, parts: &[Vec<usize>], mut cells: Vec<Cell>)
     -> Result<Vec<Cell>, Error>
-    ensures { result ≡ specs.shift_parts shift order.now direction parts.now cells }
+    ensures { result ≡ specs.window_parts calc order.now direction parts.now cells }
 {
     for part in parts {
         let keys = [chosen_cells(order, part)];
         let positions = sorted(row_keys(&keys, &[direction], part.len()));
-        cells = shift_rows(shift, &rows_at(part, &positions), cells)?;
+        cells = window_rows(calc, &rows_at(part, &positions), cells)?;
     }
     Ok(cells)
 }
@@ -860,11 +892,20 @@ fn projected<'a>(steps: &'a [Step], scope: Scope<'a>, rows: &'a Rows) -> Result<
                     let cells = rank_parts(ranking, header.at, &order.cells, direction, &parts, blank)?;
                     return Ok(unnamed(Kind::Int, cells));
                 }
+                WindowFn::Aggregate(op, first, last) => {
+                    let args = after(after(rest, split), 1);
+                    let summary = Summary { total: op, distinct: false, input: copied(args), filter: Vec::new(), at: header.at };
+                    let kind = total_kind(&summary, input_kind(args, scope)?)?;
+                    let env = Env { places: scope.places, picks: &rows.picks, right: None, done: scope.done };
+                    let calc = WindowValue::Frame(&summary, env, kind, first, last);
+                    let cells = window_parts(calc, &order.cells, direction, &parts, blank)?;
+                    return Ok(unnamed(kind, cells));
+                }
                 WindowFn::Lag => false,
                 WindowFn::Lead => true,
             };
             let shift = shift_for(after(after(rest, split), 1), ahead, scope, rows)?;
-            let cells = shift_parts(shift, &order.cells, direction, &parts, blank)?;
+            let cells = window_parts(WindowValue::Shift(shift), &order.cells, direction, &parts, blank)?;
             return Ok(unnamed(shift.kind, cells));
         }
     }

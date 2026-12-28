@@ -1139,17 +1139,88 @@ fn shift_args(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result
     Ok((draft, args))
 }
 
-fn window(tokens: &[Lexeme], depth: usize, which: WindowFn, from: Draft) -> Result<(Draft, Vec<Step>), Error>
+/// A standalone aggregate followed by OVER belongs to its window. Remove
+/// it from the ordinary aggregates so it does not collapse the input.
+fn window_total(tokens: &[Lexeme], mut draft: Draft, steps: &[Step], at: usize)
+    -> Result<(Draft, (WindowFn, Vec<Step>)), Error>
+    ensures { result ≡ specs.window_total tokens.now draft steps.now at }
+{
+    let bad = fail(tokens, draft.at, Problem::WindowSyntax);
+    if steps.len() != 1 { return Err(bad); }
+    let Op::Summary(index) = &steps[0].op else { return Err(bad); };
+    let Some(summary) = pick(&draft.summaries, *index) else { return Err(bad); };
+    if summary.distinct || !summary.filter.is_empty() { return Err(bad); }
+    let which = WindowFn::Aggregate(summary.total, None, 0);
+    let mut args = vec![Step { op: Op::Divider, at }];
+    let mut input = crate::binder::copied(&summary.input);
+    args.append(&mut input);
+    draft.summaries.truncate(*index);
+    Ok((draft, (which, args)))
+}
+
+fn preceding(tokens: &[Lexeme], place: usize) -> Result<(usize, Option<usize>), Error>
+    ensures { result ≡ specs.preceding tokens.now place }
+{
+    let suffix = next(tokens, place);
+    let end = next(tokens, suffix);
+    let name = word(tokens, place);
+    if same(name.as_str(), "CURRENT") {
+        if !same(word(tokens, suffix).as_str(), "ROW") { return Err(fail(tokens, suffix, Problem::WindowSyntax)); }
+        return Ok((end, Some(0)));
+    }
+    let count = if same(name.as_str(), "UNBOUNDED") {
+        None
+    } else {
+        let Token::Int(n) = token(tokens, place) else { return Err(fail(tokens, place, Problem::WindowSyntax)); };
+        if *n < 0 { return Err(fail(tokens, place, Problem::WindowSyntax)); }
+        Some(*n as usize)
+    };
+    if !same(word(tokens, suffix).as_str(), "PRECEDING") { return Err(fail(tokens, suffix, Problem::WindowSyntax)); }
+    Ok((end, count))
+}
+
+fn frame(tokens: &[Lexeme], which: WindowFn, place: usize) -> Result<(usize, WindowFn), Error>
+    ensures { result ≡ specs.parse_frame tokens.now which place }
+{
+    let WindowFn::Aggregate(total, _, _) = which else { return Ok((place, which)); };
+    if !same(word(tokens, place).as_str(), "ROWS") { return Err(fail(tokens, place, Problem::WindowSyntax)); }
+    let start = next(tokens, place);
+    let first = skip_key(tokens, start, Key::Between);
+    let (after, left) = preceding(tokens, first)?;
+    if !is_key(tokens, start, Key::Between) { return Ok((after, WindowFn::Aggregate(total, left, 0))); }
+    let last = want_key(tokens, after, Key::And, Wanted::And)?;
+    let (end, right) = preceding(tokens, last)?;
+    let Some(right) = right else { return Err(fail(tokens, last, Problem::WindowSyntax)); };
+    if same(word(tokens, first).as_str(), "CURRENT") && !same(word(tokens, last).as_str(), "CURRENT") {
+        return Err(fail(tokens, last, Problem::WindowSyntax));
+    }
+    Ok((end, WindowFn::Aggregate(total, left, right)))
+}
+
+fn window(tokens: &[Lexeme], depth: usize, which: Option<WindowFn>, from: Draft) -> Result<(Draft, Vec<Step>), Error>
     ensures { result ≡ specs.parse_window tokens.now (specs.readers tokens.now depth) which from }
 {
     let at = offset(tokens, from.at);
-    let start = next(tokens, next(tokens, from.at));
-    let (from, mut args) = match which {
-        WindowFn::Ranking(_) => (moved(from, start), Vec::new()),
-        _ => shift_args(tokens, depth, at, moved(from, start))?,
+    let (from, (which, mut args)) = match which {
+        Some(function) => {
+            let start = next(tokens, next(tokens, from.at));
+            let (draft, args) = match function {
+                WindowFn::Ranking(_) => (moved(from, start), Vec::new()),
+                _ => shift_args(tokens, depth, at, moved(from, start))?,
+            };
+            if !is_mark(tokens, draft.at, Mark::Close) { return Err(Error { at, problem: Problem::Arguments }); }
+            let over = next(tokens, draft.at);
+            (moved(draft, over), (function, args))
+        }
+        None => {
+            let (draft, steps) = aside(tokens, depth, from)?;
+            if !same(word(tokens, draft.at).as_str(), "OVER") || !is_mark(tokens, next(tokens, draft.at), Mark::Open) {
+                return Ok((draft, steps));
+            }
+            window_total(tokens, draft, &steps, at)?
+        }
     };
-    if !is_mark(tokens, from.at, Mark::Close) { return Err(Error { at, problem: Problem::Arguments }); }
-    let over = next(tokens, from.at);
+    let over = from.at;
     if !same(word(tokens, over).as_str(), "OVER") { return Err(fail(tokens, over, Problem::WindowSyntax)); }
     let start = want_mark(tokens, next(tokens, over), Mark::Open, Wanted::Open)?;
     let (draft, mut parts) = partition(tokens, depth, moved(from, start))?;
@@ -1161,8 +1232,9 @@ fn window(tokens: &[Lexeme], depth: usize, which: WindowFn, from: Draft) -> Resu
         let steps = vec![Step { op: Op::Literal(Cell::Null), at: offset(tokens, place) }];
         (draft, Order { steps, descending: false, nulls_first: true })
     };
-    if !is_mark(tokens, draft.at, Mark::Close) { return Err(fail(tokens, draft.at, Problem::WindowSyntax)); }
-    let end = next(tokens, draft.at);
+    let (close, which) = frame(tokens, which, draft.at)?;
+    if !is_mark(tokens, close, Mark::Close) { return Err(fail(tokens, close, Problem::WindowSyntax)); }
+    let end = next(tokens, close);
     let mut steps = vec![Step { op: Op::Window(which, order.descending, order.nulls_first), at }];
     steps.append(&mut parts);
     steps.push(Step { op: Op::Divider, at });
@@ -1184,10 +1256,7 @@ fn item(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Item), E
         return Ok((moved(from, next(tokens, next(tokens, one))), Item::AllOf(table, at)));
     }
     let which = if is_mark(tokens, one, Mark::Open) { window_named(word(tokens, place).as_str()) } else { None };
-    let (draft, steps) = match which {
-        Some(which) => window(tokens, depth, which, from)?,
-        None => aside(tokens, depth, from)?,
-    };
+    let (draft, steps) = window(tokens, depth, which, from)?;
     let end = draft.at;
     let (draft, alias) = alias(tokens, draft)?;
     Ok((draft, Item::Value(steps, label(alias, at, end_before(tokens, end)))))

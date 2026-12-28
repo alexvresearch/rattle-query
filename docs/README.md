@@ -246,7 +246,7 @@ alias or column position in the final `ORDER BY`.
 
 A ranking must be a complete `SELECT` item. To filter or calculate with a
 rank, put the ranking in a subquery as above. Nested windows, multiple
-keys within either clause, named windows and explicit frames are unsupported.
+keys within either clause, named windows and explicit frames on rankings are unsupported.
 Window expressions refer to input columns, so `ORDER BY 1` inside `OVER`
 is a constant.
 
@@ -284,6 +284,53 @@ was 10, giving a change of 4.
   and default have compatible kinds, widening integers to floats when needed.
 - Put the window function in its own `SELECT` item and use a subquery or
   common table expression to calculate with the result.
+
+## Running and rolling totals
+
+On `main`, add an explicit `ROWS` frame to an aggregate to keep one result
+per input row. This report totals the current and previous reading for
+each sensor. It also counts the non-null readings among the two preceding
+rows, excluding the current one.
+
+```sql
+WITH r(seq, sensor, v) AS (
+  VALUES (1, 1, 4), (2, NULL, 10), (3, 1, NULL),
+         (4, NULL, 5), (5, 1, 8), (6, 1, 3)
+)
+SELECT seq,
+       SUM(v) OVER (PARTITION BY sensor ORDER BY seq ROWS 1 PRECEDING) AS rolling,
+       COUNT(v) OVER (PARTITION BY sensor ORDER BY seq
+                     ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS prior
+FROM r ORDER BY seq
+```
+
+| seq | rolling | prior |
+| ---: | ---: | ---: |
+| 1 | 4 | 0 |
+| 2 | 10 | 0 |
+| 3 | 4 | 1 |
+| 4 | 15 | 1 |
+| 5 | 8 | 1 |
+| 6 | 11 | 1 |
+
+Use `ROWS UNBOUNDED PRECEDING` for a running total from the start of
+each partition. A single bound ends at the current row. For two inclusive
+bounds use `ROWS BETWEEN start AND end`. Each bound can be `CURRENT ROW`
+or a nonnegative integer literal followed by `PRECEDING`. Only the start
+can be `UNBOUNDED PRECEDING`. A frame starting at `CURRENT ROW` must
+end at `CURRENT ROW`.
+
+Frames count individual rows, including nulls and ties. The first rows
+in a partition can have a shorter or empty frame. `COUNT(*)` counts all
+rows, `COUNT(value)` counts non-null values and `SUM(value)` returns null
+when there are no non-null values. Integer overflow is an error.
+
+The same syntax works with `AVG`, `MIN`, `MAX`, `BOOL_AND` and `BOOL_OR`.
+Use one complete `SELECT` item, with at most one partition and order
+expression as for [rankings](#window-rankings). Omit `ORDER BY` to use
+input order. Query rejects `DISTINCT` or `FILTER` on a window aggregate,
+`FOLLOWING` bounds and implicit frames. It evaluates each frame separately,
+so an unbounded running total can take quadratic time in the partition size.
 
 ## Joins
 

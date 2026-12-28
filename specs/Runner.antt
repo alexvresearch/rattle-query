@@ -3,8 +3,8 @@ from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
 from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table, Wanted
 from Rattle.query.types use
     binder-Output, binder-Pair, binder-Place, binder-Scope, cells-Item, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
-    runner-Shift, runner-Sorting, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
-    syntax-SetOp, syntax-Source, syntax-Summary, syntax-WindowFn
+    runner-Shift, runner-Sorting, runner-WindowValue, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
+    syntax-SetOp, syntax-Source, syntax-Summary, syntax-Total, syntax-WindowFn
 from Rattle.query.specs.Binder use
     Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, only, or_text,
     output, outputs, place_of, regroup, table_size, total_kind, using_condition
@@ -470,18 +470,33 @@ shifted shift rows position row =
       | None ↦ value_of shift.fallback.now shift.env row ] in
     then_ok (known item) (λ cell. Ok (settle cell shift.kind))))
 
-abbrev pub shift_from : runner-Shift → List ℕ → ℕ → List ℕ → List Cell → Parsed (List Cell)
-shift_from _ _ _ [] cells = Ok cells
-shift_from shift rows position (row ∷ rest) cells =
-  then_ok (shifted shift rows position row) (λ answer.
-    shift_from shift rows (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells))
+abbrev pub frame_start : ℕ → Option ℕ → ℕ
+frame_start _ None = 0
+frame_start position (Some n) = position - n
 
-abbrev pub shift_parts : runner-Shift → List Cell → keys-Direction → Groups → List Cell → Parsed (List Cell)
-shift_parts _ _ _ [] cells = Ok cells
-shift_parts shift order direction (part ∷ rest) cells =
+abbrev pub frame_rows : List ℕ → ℕ → Option ℕ → ℕ → List ℕ
+frame_rows rows position first last =
+  let end = cond (ltb position (length rows)) (position + 1 - last) 0 in
+  drop (frame_start position first) (take end rows)
+
+abbrev pub window_cell : runner-WindowValue → List ℕ → ℕ → ℕ → Parsed Cell
+window_cell calc rows position row = elim calc [
+    runner-WindowValue.Shift shift ↦ shifted shift rows position row
+  | runner-WindowValue.Frame summary env kind first last ↦
+      then_ok (total summary.now env (frame_rows rows position first last)) (λ cell. Ok (settle cell kind)) ]
+
+abbrev pub window_from : runner-WindowValue → List ℕ → ℕ → List ℕ → List Cell → Parsed (List Cell)
+window_from _ _ _ [] cells = Ok cells
+window_from calc rows position (row ∷ rest) cells =
+  then_ok (window_cell calc rows position row) (λ answer.
+    window_from calc rows (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells))
+
+abbrev pub window_parts : runner-WindowValue → List Cell → keys-Direction → Groups → List Cell → Parsed (List Cell)
+window_parts _ _ _ [] cells = Ok cells
+window_parts calc order direction (part ∷ rest) cells =
   let keys = row_keys [ chosen_cells order part ] [ direction ] (length part) in
-  then_ok (shift_from shift (rows_at part (sorted key_cmp keys)) 0 (rows_at part (sorted key_cmp keys)) cells)
-    (shift_parts shift order direction rest)
+  let positions = rows_at part (sorted key_cmp keys) in
+  then_ok (window_from calc positions 0 positions cells) (window_parts calc order direction rest)
 
 abbrev pub offset_kind : Option Kind → Bool
 offset_kind None = true
@@ -509,7 +524,17 @@ shift_for args ahead scope rows =
 abbrev pub shifted_column : Steps → Bool → binder-Scope → runner-Rows → List Cell → keys-Direction → Groups → List Cell → Parsed Column-Type
 shifted_column args ahead scope rows order direction parts blank =
   then_ok (shift_for args ahead scope rows) (λ shift.
-  then_ok (shift_parts shift order direction parts blank) (λ cells. Ok (unnamed shift.kind cells)))
+  then_ok (window_parts (runner-WindowValue.Shift shift) order direction parts blank) (λ cells. Ok (unnamed shift.kind cells)))
+
+abbrev pub frame_column : syntax-Total → ℕ → Option ℕ → ℕ → Steps → binder-Scope → runner-Rows →
+  List Cell → keys-Direction → Groups → List Cell → Parsed Column-Type
+frame_column op at first last args scope rows order direction parts blank =
+  let summary : syntax-Summary = record { total = op; distinct = false; input = args; filter = []; at = at } in
+  let env = env_of scope.places.now scope.done.now rows in
+  then_ok (input_kind args scope) (λ input.
+  then_ok (total_kind summary input) (λ kind.
+    let calc = runner-WindowValue.Frame (record { now = summary }) env kind first last in
+    then_ok (window_parts calc order direction parts blank) (λ cells. Ok (unnamed kind cells))))
 
 abbrev pub projected : binder-Scope → runner-Rows → Steps → Parsed Column-Type
 projected scope rows steps =
@@ -531,6 +556,8 @@ projected scope rows steps =
             elim which [
                 syntax-WindowFn.Ranking ranking ↦
                   then_ok (rank_parts ranking header.at order.cells direction parts blank) (λ cells. Ok (unnamed Kind.Int cells))
+              | syntax-WindowFn.Aggregate op first last ↦
+                  frame_column op header.at first last args scope rows order.cells direction parts blank
               | syntax-WindowFn.Lag ↦ shifted_column args false scope rows order.cells direction parts blank
               | syntax-WindowFn.Lead ↦ shifted_column args true scope rows order.cells direction parts blank ]))
       | _ ↦ ordinary ] ]

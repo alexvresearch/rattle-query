@@ -19,6 +19,7 @@ programs. Give it tables and a `SELECT`, and it returns a table.
 - [**Inline rows**](docs/README.md#inline-rows) on `main` with `VALUES (2, 'Ben'), (1, 'Ada')`
 - **Joins**: `INNER`, `LEFT`, `RIGHT`, `FULL` and `CROSS`, with `ON` or `USING`
 - **Groups**: `GROUP BY`, `HAVING`, `DISTINCT` and `FILTER` inside aggregates
+- [**Running and rolling totals**](docs/README.md#running-and-rolling-totals) on `main` with explicit `ROWS` frames
 - [**Previous and next values**](docs/README.md#previous-and-next-values) on `main` with `LAG` and `LEAD`
 - [**Window rankings**](docs/README.md#window-rankings) on `main` with `ROW_NUMBER`, `RANK` and `DENSE_RANK`
 - **Subqueries**: `WITH`, `IN`, `EXISTS`, in `FROM` and as one value

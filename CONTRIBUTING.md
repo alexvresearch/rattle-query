@@ -64,6 +64,12 @@ null wins over the default, a missing row uses the current row’s default
 and the bounds check on a forward offset agrees with a lookup at the
 mathematical sum.
 
+[Frames](proofs/Frames.antt) proves that aggregating a clipped slice of
+an ordered partition gives the same answer or error as visiting those
+rows one at a time and applying the aggregate to the collected rows.
+The [frame tests](tests/frames.rt) compare counts and sums with a
+direct walk over the observations.
+
 ### What is not proved
 
 A specification can itself be wrong about SQL. That is why the same queries run
