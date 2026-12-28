@@ -103,6 +103,22 @@ SELECT TRIM(' /reports/2026/ ', ' /'), LTRIM('00042', '0'), RTRIM('café…', '�
 `COUNT(*)` counts rows. `COUNT`, `SUM`, `AVG`, `MIN` and `MAX` skip nulls. Without
 any value `COUNT` is 0 and the others are null.
 
+On `main` (unreleased), `BOOL_AND` returns true if every non-null input is
+true. `BOOL_OR` returns true if any non-null input is true. Both accept a
+boolean expression and skip nulls. Both return null when no non-null
+values remain, including when `FILTER` excludes every row. Passing a number
+or text raises `WrongKind` even on an empty table.
+
+```sql
+SELECT team, BOOL_AND(id < 3), BOOL_OR(DISTINCT id < 3)
+FROM people
+GROUP BY team
+ORDER BY team
+```
+
+For a team with IDs 1 and 3, the results are false and true. A team with
+only null IDs gets two nulls.
+
 ```sql
 SELECT shop,
        COUNT(DISTINCT customer) AS customers,

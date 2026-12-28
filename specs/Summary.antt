@@ -114,4 +114,6 @@ total summary env rows =
             | syntax-Total.Avg ↦ placed (average items) summary.at
             | syntax-Total.Min ↦ extreme_item items Ordering.Less
             | syntax-Total.Max ↦ extreme_item items Ordering.Greater
+            | syntax-Total.BoolAnd ↦ extreme_item items Ordering.Less
+            | syntax-Total.BoolOr ↦ extreme_item items Ordering.Greater
             | _ ↦ Ok (Cell.Int (pos (length items))) ])) ])

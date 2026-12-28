@@ -285,7 +285,9 @@ total_named name =
   cond (same name [ 65, 86, 71 ]) (Some syntax-Total.Avg) (  -- AVG
   cond (same name [ 77, 73, 78 ]) (Some syntax-Total.Min) (  -- MIN
   cond (same name [ 77, 65, 88 ]) (Some syntax-Total.Max) (  -- MAX
-  None)))))
+  cond (same name [ 66, 79, 79, 76, 95, 65, 78, 68 ]) (Some syntax-Total.BoolAnd) (  -- BOOL_AND
+  cond (same name [ 66, 79, 79, 76, 95, 79, 82 ]) (Some syntax-Total.BoolOr) (  -- BOOL_OR
+  None)))))))
 
 abbrev pub function_named : Text → Option syntax-Function
 function_named name =

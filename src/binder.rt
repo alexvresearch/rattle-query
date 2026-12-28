@@ -440,6 +440,14 @@ pub(crate) fn total_kind(summary: &Summary, input: Option<Kind>) -> Result<Kind,
             let _ = located(numeric(input), summary.at)?;
             Ok(Kind::Float)
         }
+        Total::BoolAnd => {
+            located(is_or_null(input, Kind::Bool), summary.at)?;
+            Ok(Kind::Bool)
+        }
+        Total::BoolOr => {
+            located(is_or_null(input, Kind::Bool), summary.at)?;
+            Ok(Kind::Bool)
+        }
         _ => Ok(or_text(input)),
     }
 }

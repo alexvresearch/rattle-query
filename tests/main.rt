@@ -108,6 +108,14 @@ fn joins() {
 }
 
 fn groups() {
+    check("SELECT BOOL_AND(id < 3), BOOL_OR(id < 3) FROM people", "false|true");
+    check("SELECT BOOL_AND(id > 0), BOOL_OR(id < 0) FROM people", "true|false");
+    check("SELECT BOOL_AND(TRUE), BOOL_OR(FALSE) FROM empty", "NULL|NULL");
+    check("SELECT BOOL_AND(NULL), BOOL_OR(NULL) FROM people", "NULL|NULL");
+    check("SELECT team, BOOL_AND(id < 3), BOOL_OR(DISTINCT id < 3) FROM people GROUP BY team ORDER BY team",
+        "NULL|false|false;10|false|true;20|true|true;30|NULL|NULL");
+    check("SELECT BOOL_AND(id < 3) FILTER (WHERE team = 20), BOOL_OR(id < 3) FILTER (WHERE team = 40) FROM people", "true|NULL");
+    check("SELECT team FROM people GROUP BY team HAVING bool_and(score > 0) ORDER BY team", "NULL;10");
     check("SELECT team, COUNT(*), COUNT(score), SUM(score) FROM people GROUP BY team ORDER BY team", "NULL|1|1|4;10|2|1|1.5;20|1|1|-2;30|1|1|0");
     check("SELECT COUNT(*), SUM(id), MIN(name), MAX(name), AVG(id) FROM people", "5|10|Ada|Zoë|2.5");
     check("SELECT COUNT(*), SUM(id), MIN(name) FROM empty", "0|NULL|NULL");
@@ -142,6 +150,8 @@ fn errors() {
     fails("SELECT TRIM()", 12, Problem::Expected(Wanted::Expression));
     fails("SELECT LTRIM('a', 'a', 'b')", 7, Problem::Arguments);
     fails("SELECT RTRIM(id, 'x') FROM empty", 7, Problem::WrongKind);
+    fails("SELECT BOOL_AND(id) FROM empty", 7, Problem::WrongKind);
+    fails("SELECT BOOL_OR(name) FROM people", 7, Problem::WrongKind);
     fails("SELECT ABS(1, 2)", 7, Problem::Arguments);
     fails("SELECT id + name FROM people", 10, Problem::WrongKind);
     fails("SELECT name, COUNT(*) FROM people", 7, Problem::NotGrouped);
@@ -156,6 +166,13 @@ fn errors() {
 }
 
 fn statements() {
+    let flags = Statement::parse("SELECT BOOL_AND(id > ?), BOOL_OR(id > ?) FROM people").unwrap();
+    let none = flags.run(&tables(), &[Cell::Null, Cell::Null], 5).unwrap();
+    assert_eq!(shown(&none), "NULL|NULL".to_string());
+    assert_eq!(none.columns[0].kind, query::Kind::Bool);
+    assert_eq!(none.columns[1].kind, query::Kind::Bool);
+    let answered = flags.run(&tables(), &[Cell::Int(0), Cell::Int(4)], 5).unwrap();
+    assert_eq!(shown(&answered), "true|false".to_string());
     let clean = Statement::parse("SELECT TRIM(name, ?) FROM people ORDER BY id NULLS LAST").unwrap();
     let names = clean.run(&tables(), &[Cell::Text("Aëa".to_string())], 5).unwrap();
     assert_eq!(shown(&names), "d;Ben;Zo;NULL;Eli".to_string());

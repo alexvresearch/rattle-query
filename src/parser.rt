@@ -680,6 +680,8 @@ fn total_named(name: &str) -> Option<Total>
     if same(name, "AVG") { return Some(Total::Avg); }
     if same(name, "MIN") { return Some(Total::Min); }
     if same(name, "MAX") { return Some(Total::Max); }
+    if same(name, "BOOL_AND") { return Some(Total::BoolAnd); }
+    if same(name, "BOOL_OR") { return Some(Total::BoolOr); }
     None
 }
 

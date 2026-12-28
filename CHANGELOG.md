@@ -2,6 +2,9 @@
 
 ## Unreleased (main)
 
+- [`BOOL_AND` and `BOOL_OR`](docs/README.md#aggregates) summarize boolean
+  expressions across rows. They skip nulls and return null if no values remain.
+
 - The [DataFrame example](README.md#reuse-an-invoice-report-on-a-dataframe-batch)
   reports unsupported columns and mismatched cells, checks nullable round trips
   and runs a prepared invoice report with two minimum counts.

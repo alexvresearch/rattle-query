@@ -54,7 +54,7 @@ pub(crate) struct Step {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub(crate) enum Total { Rows, Count, Sum, Avg, Min, Max }
+pub(crate) enum Total { Rows, Count, Sum, Avg, Min, Max, BoolAnd, BoolOr }
 
 #[derive(Clone, Debug, Drop)]
 pub(crate) struct Summary {

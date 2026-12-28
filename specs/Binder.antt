@@ -233,6 +233,8 @@ total_kind summary input = elim summary.total [
   | syntax-Total.Count ↦ Ok Kind.Int
   | syntax-Total.Sum ↦ then_ok (located (numeric input) summary.at) (λ kind. Ok (elim kind [ Some it ↦ it | None ↦ Kind.Int ]))
   | syntax-Total.Avg ↦ then_ok (located (numeric input) summary.at) (λ _. Ok Kind.Float)
+  | syntax-Total.BoolAnd ↦ then_ok (located (is_or_null input Kind.Bool) summary.at) (λ _. Ok Kind.Bool)
+  | syntax-Total.BoolOr ↦ then_ok (located (is_or_null input Kind.Bool) summary.at) (λ _. Ok Kind.Bool)
   | _ ↦ Ok (or_text input) ]
 
 -- Outputs

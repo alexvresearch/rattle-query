@@ -150,6 +150,9 @@ pub(crate) fn total<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> R
         Total::Avg => placed(average(&items), summary.at),
         Total::Min => extreme(items, Ordering::Less),
         Total::Max => extreme(items, Ordering::Greater),
+        // False sorts before true, and an empty input has no extreme.
+        Total::BoolAnd => extreme(items, Ordering::Less),
+        Total::BoolOr => extreme(items, Ordering::Greater),
         _ => Ok(Cell::Int(items.len() as i64)),
     }
 }
