@@ -8,7 +8,7 @@ use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, ra
 use crate::lexer::{after, before, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
 use crate::summary::total;
-use crate::syntax::{Body, JoinKind, Op, Order, Origin, Query, Select, SetOp, Source, Step, Summary};
+use crate::syntax::{Body, JoinKind, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary};
 use crate::{Cell, Column, Error, Kind, Problem, Table};
 use std::collections::BTreeMap;
 
@@ -676,13 +676,111 @@ fn rows_at(rows: &[usize], order: &[usize]) -> Vec<usize>
     output
 }
 
+// ---- Ranking windows
+
+fn advance(n: usize, at: usize) -> Result<usize, Error>
+    ensures { result ≡ specs.advance n at }
+{
+    if n >= 9223372036854775807 { return fault(at, Problem::Overflow); }
+    Ok(n + 1)
+}
+
+/// Assign consecutive row numbers, the first number of the tie, or the
+/// number of the peer group. Write back at the original input positions.
+fn assign(which: Ranking, at: usize, peers: &[usize], start: usize, dense: usize, mut cells: Vec<Cell>)
+    -> Result<(usize, Vec<Cell>), Error>
+    ensures { result ≡ specs.assign which at peers.now start dense cells }
+{
+    let first = advance(start, at)?;
+    let mut number = start;
+    for row in peers {
+        number = advance(number, at)?;
+        let value = match which {
+            Ranking::Number => number,
+            Ranking::Rank => first,
+            Ranking::Dense => dense,
+        };
+        if value > 9223372036854775807 { return fault(at, Problem::Overflow); }
+        if *row < cells.len() { cells[*row] = Cell::Int(value as i64); }
+    }
+    Ok((number, cells))
+}
+
+fn rank_groups(which: Ranking, at: usize, rows: &[usize], groups: &[Vec<usize>], mut cells: Vec<Cell>)
+    -> Result<Vec<Cell>, Error>
+    ensures { result ≡ specs.rank_groups which at rows.now groups.now cells }
+{
+    let mut dense = 0usize;
+    let mut number = 0usize;
+    for group in groups {
+        dense = advance(dense, at)?;
+        let peers = rows_at(rows, group);
+        let (last, assigned) = assign(which, at, &peers, number, dense, cells)?;
+        number = last;
+        cells = assigned;
+    }
+    Ok(cells)
+}
+
+fn rank_parts(which: Ranking, at: usize, order: &[Cell], direction: Direction,
+    parts: &[Vec<usize>], mut cells: Vec<Cell>) -> Result<Vec<Cell>, Error>
+    ensures { result ≡ specs.rank_parts which at order.now direction parts.now cells }
+{
+    for part in parts {
+        let keys = [chosen_cells(order, part)];
+        let groups = grouped(row_keys(&keys, &[direction], part.len()));
+        cells = rank_groups(which, at, part, &groups, cells)?;
+    }
+    Ok(cells)
+}
+
+/// Locate the separator after binding and regrouping, which may change
+/// the length of either expression.
+fn divider(steps: &[Step]) -> usize
+    ensures { result ≡ specs.divider_from steps.now 0 }
+{
+    let mut index = 0usize;
+    for step in steps {
+        if let Op::Divider = &step.op { return index; }
+        index += 1;
+    }
+    index
+}
+
+fn projected<'a>(steps: &'a [Step], scope: Scope<'a>, rows: &'a Rows) -> Result<Column, Error>
+    ensures { result ≡ specs.projected scope rows.now steps.now }
+{
+    if let Some(header) = pick(steps, 0) {
+        if let Op::Window(which, descending, nulls_first) = &header.op {
+            let body = after(steps, 1);
+            let split = divider(body);
+            let partition = column_for(before(body, split), scope, rows)?;
+            let order = column_for(after(after(body, split), 1), scope, rows)?;
+            let parts = groups_of(&[partition], rows.size);
+            let direction = Direction { descending: *descending, nulls_first: *nulls_first };
+            let blank = chosen_cells(&[], &numbers(rows.size));
+            let cells = rank_parts(*which, header.at, &order.cells, direction, &parts, blank)?;
+            return Ok(unnamed(Kind::Int, cells));
+        }
+    }
+    column_for(steps, scope, rows)
+}
+
+fn projections<'a>(list: &'a [Vec<Step>], scope: Scope<'a>, rows: &'a Rows) -> Result<Vec<Column>, Error>
+    ensures { result ≡ specs.projections list.now scope rows.now }
+{
+    let mut columns = Vec::with_capacity(list.len());
+    for steps in list { columns.push(projected(steps, scope, rows)?); }
+    Ok(columns)
+}
+
 /// Evaluate the outputs, then apply DISTINCT, ORDER BY, OFFSET and LIMIT.
 fn finish(found: &[Output], order: &Sorting, distinct: bool, query: &Query, scope: Scope<'_>, rows: &Rows) -> Result<Table, Error>
     ensures { result ≡ specs.finish found.now order.now distinct query.now scope rows.now }
 {
     let steps = steps_of(found);
-    let columns = named(columns_for(&steps, scope, rows)?, found);
-    let keys = columns_for(&order.steps, scope, rows)?;
+    let columns = named(projections(&steps, scope, rows)?, found);
+    let keys = projections(&order.steps, scope, rows)?;
     let limit = count(&query.limit, scope)?;
     let skipped = match count(&query.offset, scope)? { Some(it) => it, None => 0 };
     let places = arranged(&columns, &keys, &order.directions, rows.size, distinct, skipped, limit);

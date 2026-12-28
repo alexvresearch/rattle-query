@@ -2,6 +2,11 @@
 
 ## Unreleased (main)
 
+- [Rank rows within partitions](docs/README.md#window-rankings) with
+  `ROW_NUMBER()`, `RANK()` and `DENSE_RANK()` as standalone `SELECT` items.
+  If you match every `Problem` variant, add cases for `MisplacedWindow`
+  and `WindowSyntax`.
+
 - Keep a [bounded prefix](docs/README.md#order) for `ORDER BY` when
   `LIMIT` plus `OFFSET` is at most 16 and the input is longer. Ties keep
   their input order.

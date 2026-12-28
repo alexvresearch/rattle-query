@@ -19,6 +19,7 @@ programs. Give it tables and a `SELECT`, and it returns a table.
 - [**Inline rows**](docs/README.md#inline-rows) on `main` with `VALUES (2, 'Ben'), (1, 'Ada')`
 - **Joins**: `INNER`, `LEFT`, `RIGHT`, `FULL` and `CROSS`, with `ON` or `USING`
 - **Groups**: `GROUP BY`, `HAVING`, `DISTINCT` and `FILTER` inside aggregates
+- [**Window rankings**](docs/README.md#window-rankings) on `main` with `ROW_NUMBER`, `RANK` and `DENSE_RANK`
 - **Subqueries**: `WITH`, `IN`, `EXISTS`, in `FROM` and as one value
 - **Sets**: `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT`
 - **Expressions**: `CASE`, `CAST`, `LIKE`, `BETWEEN`, `IS DISTINCT FROM` and [scalar functions](docs/README.md#functions)

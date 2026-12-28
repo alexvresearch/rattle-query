@@ -3,9 +3,9 @@ from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
 from Rattle.query.types use Cell, Error, Kind, Problem, Wanted
 from Rattle.query.types use
     lexer-Key, lexer-Lexeme, lexer-Mark, lexer-Token, parser-Draft, parser-Infix, syntax-Binary, syntax-Body,
-    syntax-Function, syntax-Item, syntax-JoinKind, syntax-Label, syntax-Op, syntax-Order, syntax-Origin, syntax-Query,
+    syntax-Function, syntax-Item, syntax-JoinKind, syntax-Label, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking,
     syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary
-from Rattle.query.specs.Binder use has_name
+from Rattle.query.specs.Binder use has_name, only
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
 from Rattle.query.specs.Rows use Steps
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
@@ -485,6 +485,11 @@ parse_applied tokens read function at draft = then_ok (parse_list tokens read dr
   then_ok (want_close tokens inside.0.at) (λ end. Ok (moved (pushed inside.0 (syntax-Op.Call function inside.1) at) end)))
 
 -- A function or an aggregate, at its name.
+abbrev pub ranking : Text → Option syntax-Ranking
+ranking name = cond (same name [ 82, 79, 87, 95, 78, 85, 77, 66, 69, 82 ]) (Some syntax-Ranking.Number)
+  (cond (same name [ 82, 65, 78, 75 ]) (Some syntax-Ranking.Rank)
+  (cond (same name [ 68, 69, 78, 83, 69, 95, 82, 65, 78, 75 ]) (Some syntax-Ranking.Dense) None))
+
 abbrev pub parse_call : Tokens → Readers → Draft → Parsed Draft
 parse_call tokens read draft =
   let at = offset_at tokens draft.at in
@@ -494,7 +499,9 @@ parse_call tokens read draft =
       Some total ↦ parse_aggregate tokens read total at inside
     | None ↦ elim (function_named name) [
         Some function ↦ parse_applied tokens read function at inside
-      | None ↦ Err (mistake tokens draft.at Problem.UnknownFunction) ] ]
+      | None ↦ elim (ranking name) [
+          Some _ ↦ Err (mistake tokens draft.at Problem.MisplacedWindow)
+        | None ↦ Err (mistake tokens draft.at Problem.UnknownFunction) ] ] ]
 
 abbrev pub parse_free : Tokens → Readers → lexer-Key → Draft → Parsed Draft
 parse_free tokens read key draft = cond (is_free key && is_mark tokens (next_at tokens draft.at) lexer-Mark.Open)
@@ -633,6 +640,54 @@ label_of (Some name) _ _ = syntax-Label.Given name
 label_of None start end = syntax-Label.Text start end
 
 -- A star, a table's star or an expression with an optional name.
+-- Nulls come first when ascending and last when descending, unless the query says otherwise.
+abbrev pub parse_order : Tokens → Readers → Draft → Parsed (Draft × syntax-Order)
+parse_order tokens read draft = then_ok (parse_aside read draft) (λ done.
+  let descending = is_key tokens done.0.at lexer-Key.Desc in
+  let place = skip_key tokens (skip_key tokens done.0.at lexer-Key.Desc) lexer-Key.Asc in
+  let side = next_at tokens place in
+  let first = is_key tokens side lexer-Key.First in
+  cond (is_key tokens place lexer-Key.Nulls)
+    (cond (first || is_key tokens side lexer-Key.Last)
+      (Ok (moved done.0 (next_at tokens side), record { steps = done.1; descending = descending; nulls_first = first }))
+      (expected tokens side Wanted.Null))
+    (Ok (moved done.0 place, record { steps = done.1; descending = descending; nulls_first = not descending })))
+
+abbrev pub parse_partition : Tokens → Readers → Draft → Parsed (Draft × Steps)
+parse_partition tokens read draft = cond (same (word_at tokens draft.at) [ 80, 65, 82, 84, 73, 84, 73, 79, 78 ])
+  (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start. parse_aside read (moved draft start)))
+  (Ok (draft, only (syntax-Op.Literal Cell.Null) (offset_at tokens draft.at)))
+
+abbrev pub parse_window_order : Tokens → Readers → Draft → Parsed (Draft × syntax-Order)
+parse_window_order tokens read draft = cond (is_key tokens draft.at lexer-Key.Order)
+  (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start. parse_order tokens read (moved draft start)))
+  (Ok (draft, record { steps = only (syntax-Op.Literal Cell.Null) (offset_at tokens draft.at); descending = false; nulls_first = true }))
+
+abbrev pub parse_window : Tokens → Readers → syntax-Ranking → Draft → Parsed (Draft × Steps)
+parse_window tokens read which draft =
+  let at = offset_at tokens draft.at in
+  let close = next_at tokens (next_at tokens draft.at) in
+  let over = next_at tokens close in
+  cond (is_mark tokens close lexer-Mark.Close)
+    (cond (same (word_at tokens over) [ 79, 86, 69, 82 ])
+      (then_ok (want_open tokens (next_at tokens over)) (λ start.
+       then_ok (parse_partition tokens read (moved draft start)) (λ parts.
+       then_ok (parse_window_order tokens read parts.0) (λ order.
+         let header = syntax-Op.Window which order.1.descending order.1.nulls_first in
+         let steps = only header at ++ parts.1 ++ only syntax-Op.Divider at ++ order.1.steps in
+         cond (is_mark tokens order.0.at lexer-Mark.Close)
+           (Ok (moved order.0 (next_at tokens order.0.at), steps))
+           (Err (mistake tokens order.0.at Problem.WindowSyntax))))))
+      (Err (mistake tokens over Problem.WindowSyntax)))
+    (Err (mistake tokens draft.at Problem.Arguments))
+
+abbrev pub parse_projection : Tokens → Readers → Draft → Parsed (Draft × Steps)
+parse_projection tokens read draft = cond (is_mark tokens (next_at tokens draft.at) lexer-Mark.Open)
+  (elim (ranking (word_at tokens draft.at)) [
+      Some which ↦ parse_window tokens read which draft
+    | None ↦ parse_aside read draft ])
+  (parse_aside read draft)
+
 abbrev pub parse_item : Tokens → Readers → Draft → Parsed (Draft × syntax-Item)
 parse_item tokens read draft =
   let at = offset_at tokens draft.at in
@@ -641,7 +696,7 @@ parse_item tokens read draft =
   (cond (is_mark tokens one lexer-Mark.Dot && is_mark tokens (next_at tokens one) lexer-Mark.Star)
     (then_ok (want_name tokens draft.at) (λ table.
       Ok (moved draft (next_at tokens (next_at tokens one)), syntax-Item.AllOf table at)))
-    (then_ok (parse_aside read draft) (λ done.
+    (then_ok (parse_projection tokens read draft) (λ done.
      then_ok (parse_alias tokens done.0) (λ named.
        Ok (named.0, syntax-Item.Value done.1 (label_of named.1 at (end_before tokens done.0.at)))))))
 
@@ -730,19 +785,6 @@ parse_grouping tokens read draft = cond (is_key tokens draft.at lexer-Key.Group)
   (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start.
     some_items tokens (parse_plain tokens read) (moved draft start)))
   (Ok (draft, []))
-
--- Nulls come first when ascending and last when descending, unless the query says otherwise.
-abbrev pub parse_order : Tokens → Readers → Draft → Parsed (Draft × syntax-Order)
-parse_order tokens read draft = then_ok (parse_aside read draft) (λ done.
-  let descending = is_key tokens done.0.at lexer-Key.Desc in
-  let place = skip_key tokens (skip_key tokens done.0.at lexer-Key.Desc) lexer-Key.Asc in
-  let side = next_at tokens place in
-  let first = is_key tokens side lexer-Key.First in
-  cond (is_key tokens place lexer-Key.Nulls)
-    (cond (first || is_key tokens side lexer-Key.Last)
-      (Ok (moved done.0 (next_at tokens side), record { steps = done.1; descending = descending; nulls_first = first }))
-      (expected tokens side Wanted.Null))
-    (Ok (moved done.0 place, record { steps = done.1; descending = descending; nulls_first = not descending })))
 
 abbrev pub parse_ordering : Tokens → Readers → Draft → Parsed (Draft × List syntax-Order)
 parse_ordering tokens read draft = cond (is_key tokens draft.at lexer-Key.Order)

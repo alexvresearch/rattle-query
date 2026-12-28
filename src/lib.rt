@@ -75,6 +75,10 @@ pub enum Problem {
     NotGrouped,
     /// An aggregate where none is allowed, such as in WHERE or inside another one.
     MisplacedAggregate,
+    /// A ranking function outside a standalone SELECT item.
+    MisplacedWindow,
+    /// A missing OVER or an unsupported window clause.
+    WindowSyntax,
     /// A position in GROUP BY or ORDER BY that selects nothing.
     Position,
     /// A subquery used as one value, or a set operation, with the wrong number of columns.

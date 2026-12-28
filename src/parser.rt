@@ -2,7 +2,7 @@
 
 use crate::lexer::{Key, Lexeme, Mark, Token, go, pick, raised, same, same_name, spelling};
 use crate::syntax::{
-    Binary, Body, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Select, SetOp, Source, Step, Summary, Total, Unary,
+    Binary, Body, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, Total, Unary,
 };
 use crate::{Cell, Error, Kind, Problem, Wanted};
 
@@ -725,6 +725,15 @@ fn function_named(name: &str) -> Option<Function>
     None
 }
 
+fn ranking(name: &str) -> Option<Ranking>
+    ensures { result ≡ specs.ranking name.now }
+{
+    if same(name, "ROW_NUMBER") { return Some(Ranking::Number); }
+    if same(name, "RANK") { return Some(Ranking::Rank); }
+    if same(name, "DENSE_RANK") { return Some(Ranking::Dense); }
+    None
+}
+
 /// A function or an aggregate, at its name.
 fn call(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
     ensures { result ≡ specs.parse_call tokens.now (specs.readers tokens.now depth) from }
@@ -737,7 +746,10 @@ fn call(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
         Some(total) => aggregate(tokens, depth, total, at, moved(from, inside)),
         None => match function_named(name.as_str()) {
             Some(function) => applied(tokens, depth, function, at, moved(from, inside)),
-            None => Err(fail(tokens, place, Problem::UnknownFunction)),
+            None => match ranking(name.as_str()) {
+                Some(_) => Err(fail(tokens, place, Problem::MisplacedWindow)),
+                None => Err(fail(tokens, place, Problem::UnknownFunction)),
+            },
         },
     }
 }
@@ -1076,6 +1088,45 @@ fn items(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Ite
     Ok((draft, items))
 }
 
+/// OVER and PARTITION are contextual words. An absent clause has one constant key.
+fn partition(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Step>), Error>
+    ensures { result ≡ specs.parse_partition tokens.now (specs.readers tokens.now depth) from }
+{
+    let place = from.at;
+    if !same(word(tokens, place).as_str(), "PARTITION") {
+        return Ok((from, vec![Step { op: Op::Literal(Cell::Null), at: offset(tokens, place) }]));
+    }
+    let start = want_key(tokens, next(tokens, place), Key::By, Wanted::By)?;
+    aside(tokens, depth, moved(from, start))
+}
+
+fn window(tokens: &[Lexeme], depth: usize, which: Ranking, from: Draft) -> Result<(Draft, Vec<Step>), Error>
+    ensures { result ≡ specs.parse_window tokens.now (specs.readers tokens.now depth) which from }
+{
+    let at = offset(tokens, from.at);
+    let close = next(tokens, next(tokens, from.at));
+    if !is_mark(tokens, close, Mark::Close) { return Err(fail(tokens, from.at, Problem::Arguments)); }
+    let over = next(tokens, close);
+    if !same(word(tokens, over).as_str(), "OVER") { return Err(fail(tokens, over, Problem::WindowSyntax)); }
+    let start = want_mark(tokens, next(tokens, over), Mark::Open, Wanted::Open)?;
+    let (draft, mut parts) = partition(tokens, depth, moved(from, start))?;
+    let place = draft.at;
+    let (draft, mut order) = if is_key(tokens, place, Key::Order) {
+        let start = want_key(tokens, next(tokens, place), Key::By, Wanted::By)?;
+        order(tokens, depth, moved(draft, start))?
+    } else {
+        let steps = vec![Step { op: Op::Literal(Cell::Null), at: offset(tokens, place) }];
+        (draft, Order { steps, descending: false, nulls_first: true })
+    };
+    if !is_mark(tokens, draft.at, Mark::Close) { return Err(fail(tokens, draft.at, Problem::WindowSyntax)); }
+    let end = next(tokens, draft.at);
+    let mut steps = vec![Step { op: Op::Window(which, order.descending, order.nulls_first), at }];
+    steps.append(&mut parts);
+    steps.push(Step { op: Op::Divider, at });
+    steps.append(&mut order.steps);
+    Ok((moved(draft, end), steps))
+}
+
 /// A star, a table's star or an expression with an optional name.
 fn item(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Item), Error>
     ensures { result ≡ specs.parse_item tokens.now (specs.readers tokens.now depth) from }
@@ -1088,7 +1139,11 @@ fn item(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Item), E
         let table = want_name(tokens, place)?;
         return Ok((moved(from, next(tokens, next(tokens, one))), Item::AllOf(table, at)));
     }
-    let (draft, steps) = aside(tokens, depth, from)?;
+    let which = if is_mark(tokens, one, Mark::Open) { ranking(word(tokens, place).as_str()) } else { None };
+    let (draft, steps) = match which {
+        Some(which) => window(tokens, depth, which, from)?,
+        None => aside(tokens, depth, from)?,
+    };
     let end = draft.at;
     let (draft, alias) = alias(tokens, draft)?;
     Ok((draft, Item::Value(steps, label(alias, at, end_before(tokens, end)))))

@@ -3,7 +3,7 @@ from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
 from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table, Wanted
 from Rattle.query.types use
     binder-Output, binder-Pair, binder-Place, binder-Scope, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
-    runner-Sorting, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Select,
+    runner-Sorting, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
     syntax-SetOp, syntax-Source, syntax-Summary
 from Rattle.query.specs.Binder use
     Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, only, or_text,
@@ -407,11 +407,76 @@ arranged columns keys directions size distinct skipped limit =
   cond (is_empty keys) rows
     (ordered rows (row_keys (cells_of (chosen keys rows)) directions (length rows)) skipped limit)
 
+-- Ranking windows are evaluated on all surviving rows, before final ordering.
+abbrev pub advance : ℕ → ℕ → Parsed ℕ
+advance n at = cond (ltb n 9223372036854775807) (Ok (n + 1)) (fault at Problem.Overflow)
+
+abbrev pub rank_value : syntax-Ranking → ℕ → ℕ → ℕ → ℕ
+rank_value syntax-Ranking.Number number _ _ = number
+rank_value syntax-Ranking.Rank _ first _ = first
+rank_value syntax-Ranking.Dense _ _ dense = dense
+
+abbrev pub assign_from : syntax-Ranking → ℕ → ℕ → ℕ → List ℕ → ℕ → List Cell → Parsed (ℕ × List Cell)
+assign_from _ _ _ _ [] number cells = Ok (number, cells)
+assign_from which at first dense (row ∷ rest) number cells =
+  then_ok (advance number at) (λ next.
+    let value = rank_value which next first dense in
+    cond (leb value 9223372036854775807)
+      (assign_from which at first dense rest next
+        (cond (ltb row (length cells)) (set cells row (Cell.Int (pos value))) cells))
+      (fault at Problem.Overflow))
+
+abbrev pub assign : syntax-Ranking → ℕ → List ℕ → ℕ → ℕ → List Cell → Parsed (ℕ × List Cell)
+assign which at peers start dense cells =
+  then_ok (advance start at) (λ first. assign_from which at first dense peers start cells)
+
+abbrev pub rank_from : syntax-Ranking → ℕ → List ℕ → Groups → ℕ → ℕ → List Cell → Parsed (List Cell)
+rank_from _ _ _ [] _ _ cells = Ok cells
+rank_from which at rows (group ∷ rest) number dense cells =
+  then_ok (advance dense at) (λ next.
+  then_ok (assign which at (rows_at rows group) number next cells) (λ done.
+    rank_from which at rows rest done.0 next done.1))
+
+abbrev pub rank_groups : syntax-Ranking → ℕ → List ℕ → Groups → List Cell → Parsed (List Cell)
+rank_groups which at rows groups cells = rank_from which at rows groups 0 0 cells
+
+abbrev pub rank_parts : syntax-Ranking → ℕ → List Cell → keys-Direction → Groups → List Cell → Parsed (List Cell)
+rank_parts _ _ _ _ [] cells = Ok cells
+rank_parts which at order direction (part ∷ rest) cells =
+  let keys = row_keys [ chosen_cells order part ] [ direction ] (length part) in
+  then_ok (rank_groups which at part (grouped key_cmp keys) cells) (rank_parts which at order direction rest)
+
+abbrev pub divider_from : Steps → ℕ → ℕ
+divider_from [] index = index
+divider_from (it ∷ rest) index = elim it.op [
+    syntax-Op.Divider ↦ index
+  | _ ↦ divider_from rest (index + 1) ]
+
+abbrev pub projected : binder-Scope → runner-Rows → Steps → Parsed Column-Type
+projected scope rows steps =
+  let ordinary = column_for scope rows steps in
+  elim (get_elem? steps 0) [
+      None ↦ ordinary
+    | Some header ↦ elim header.op [
+        syntax-Op.Window which descending nulls_first ↦
+          let body = drop 1 steps in
+          let split = divider_from body 0 in
+          then_ok (column_for scope rows (take split body)) (λ partition.
+          then_ok (column_for scope rows (drop 1 (drop split body))) (λ order.
+            let parts = groups_of [ partition ] rows.size in
+            let direction : keys-Direction = record { descending = descending; nulls_first = nulls_first } in
+            let blank = chosen_cells [] (numbers rows.size) in
+            then_ok (rank_parts which header.at order.cells direction parts blank) (λ cells. Ok (unnamed Kind.Int cells))))
+      | _ ↦ ordinary ] ]
+
+abbrev pub projections : List Steps → binder-Scope → runner-Rows → Parsed Columns
+projections list scope rows = each (projected scope rows) list
+
 -- Evaluate the outputs, then apply DISTINCT, ORDER BY, OFFSET and LIMIT.
 abbrev pub finish : List binder-Output → runner-Sorting → Bool → syntax-Query → binder-Scope → runner-Rows → Parsed Table
 finish found order distinct query scope rows =
-  then_ok (columns_for (steps_of found) scope rows) (λ values.
-  then_ok (columns_for order.steps scope rows) (λ keys.
+  then_ok (projections (steps_of found) scope rows) (λ values.
+  then_ok (projections order.steps scope rows) (λ keys.
   then_ok (row_limit query.limit scope) (λ limit.
   then_ok (row_limit query.offset scope) (λ skipped.
     let columns = named values found in

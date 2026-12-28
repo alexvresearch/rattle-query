@@ -12,6 +12,7 @@ what a complete `SELECT` covers.
 | Joins | Inner, left, right, full and cross, with `ON` or `USING` | No `NATURAL` |
 | Groups | `GROUP BY`, `HAVING`, `DISTINCT`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `FILTER` | No `ROLLUP` or `GROUPING SETS` |
 | Groups on `main` (unreleased) | [`BOOL_AND` and `BOOL_OR`](docs/README.md#aggregates) with `DISTINCT` and `FILTER` | Boolean inputs only |
+| Rankings on `main` (unreleased) | [`ROW_NUMBER`, `RANK` and `DENSE_RANK`](docs/README.md#window-rankings) | Standalone `SELECT` items. One partition expression and one order expression |
 | Common table expressions on `main` (unreleased) | [`WITH name(columns) AS (query)`](docs/README.md#name-the-columns-of-a-common-table-expression) | One distinct name per output column |
 | Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value | An inner query can't use the outer row. No `WITH RECURSIVE` |
 | Sets | `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` | No `INTERSECT ALL` or `EXCEPT ALL` |
@@ -25,7 +26,7 @@ what a complete `SELECT` covers.
 ## Next
 
 1. Extend indexed `IN (SELECT …)` to sparse integer and text keys, and extend bounded ordering to larger pages.
-2. Window functions, such as `ROW_NUMBER() OVER (PARTITION BY …)`.
+2. Multiple window keys, `LAG`, `LEAD` and aggregates over row frames.
 3. Dates and timestamps.
 4. Subqueries that use the outer row.
 5. More functions and aggregates.

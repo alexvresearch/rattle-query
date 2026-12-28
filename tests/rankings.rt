@@ -1,0 +1,66 @@
+//! A direct counting reference for rankings, independent of the query's sort.
+use query::{Cell, Column, Statement, Table};
+
+fn team(i: usize) -> i64 {
+    if i % 7 == 0 { -1 } else { ((i * 5) % 4) as i64 }
+}
+
+// A sentinel below every score models DESC NULLS LAST.
+fn score(i: usize) -> i64 {
+    if i % 6 == 0 { -1 } else { ((i * 17) % 9) as i64 }
+}
+
+fn key(value: i64) -> Option<i64> {
+    if value < 0 { None } else { Some(value) }
+}
+
+fn compare(statement: &Statement, size: usize) {
+    let mut ids = Vec::new();
+    let mut teams = Vec::new();
+    let mut scores = Vec::new();
+    for i in 0..size {
+        ids.push(Some(i as i64));
+        teams.push(key(team(i)));
+        scores.push(key(score(i)));
+    }
+    let input = Table::new("scores", vec![
+        Column::ints("id", ids), Column::ints("team", teams), Column::ints("score", scores),
+    ]);
+    let answer = statement.run(&[input], &[], size).unwrap();
+    assert_eq!(answer.len(), size);
+    for i in 0..size {
+        let mut better = 0i64;
+        let mut tied_before = 0i64;
+        let mut distinct = 0i64;
+        for j in 0..size {
+            if team(i) == team(j) {
+                if score(j) == score(i) && j < i { tied_before += 1; }
+                if score(j) > score(i) {
+                    better += 1;
+                    let mut seen = false;
+                    for k in 0..j {
+                        if team(k) == team(j) && score(k) == score(j) { seen = true; }
+                    }
+                    if !seen { distinct += 1; }
+                }
+            }
+        }
+        let row = size - 1 - i;
+        assert_eq!(answer.columns[0].cells[row], Cell::Int(i as i64));
+        assert_eq!(answer.columns[1].cells[row], Cell::Int(1 + better + tied_before));
+        assert_eq!(answer.columns[2].cells[row], Cell::Int(1 + better));
+        assert_eq!(answer.columns[3].cells[row], Cell::Int(1 + distinct));
+    }
+}
+
+fn main() {
+    let statement = Statement::parse("SELECT id,
+        ROW_NUMBER() OVER (PARTITION BY team ORDER BY score DESC NULLS LAST),
+        RANK() OVER (PARTITION BY team ORDER BY score DESC NULLS LAST),
+        DENSE_RANK() OVER (PARTITION BY team ORDER BY score DESC NULLS LAST)
+        FROM scores ORDER BY id DESC").unwrap();
+    compare(&statement, 0);
+    compare(&statement, 1);
+    compare(&statement, 97);
+    println!("rankings agree with direct counts");
+}

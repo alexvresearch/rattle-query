@@ -210,6 +210,46 @@ An output column has to be grouped or inside an aggregate. `GROUP BY` and
 `ORDER BY` also take an output's name or its position, such as `ORDER BY 2`.
 `HAVING` doesn't, so repeat the aggregate there.
 
+## Window rankings
+
+On `main`, use a ranking in a `SELECT` list to give each row a position within
+its partition. For example, this query picks one person per team. If two
+people share the best score, it picks the first one in the input.
+
+```sql
+WITH w AS (
+  SELECT id, ROW_NUMBER() OVER (PARTITION BY team ORDER BY score DESC) AS rn
+  FROM people
+)
+SELECT id FROM w WHERE rn = 1 ORDER BY id NULLS LAST
+```
+
+For scores `90, 90, 80` in descending order, the functions give these
+integer results.
+
+| Function | Results | Ties |
+| --- | --- | --- |
+| `ROW_NUMBER()` | 1, 2, 3 | Keep input order |
+| `RANK()` | 1, 1, 3 | Share the first position |
+| `DENSE_RANK()` | 1, 1, 2 | Count distinct scores |
+
+Each `OVER (...)` accepts one optional `PARTITION BY` expression and one
+optional `ORDER BY` expression with the usual direction and null placement.
+Null partition keys belong together. Tied nulls share a rank. Without a
+partition key all rows belong together. Without an order key all rows tie,
+and `ROW_NUMBER()` counts them in input order. Use `OVER ()` to omit both.
+
+Rankings see rows after `WHERE`, grouping and `HAVING`, before `DISTINCT`,
+the final `ORDER BY` and pagination. The window order alone leaves the
+output in its original order. To sort the result by a ranking, use its
+alias or column position in the final `ORDER BY`.
+
+A ranking must be a complete `SELECT` item. To filter or calculate with a
+rank, put the ranking in a subquery as above. Nested windows, multiple
+keys within either clause, named windows and explicit frames are unsupported.
+Window expressions refer to input columns, so `ORDER BY 1` inside `OVER`
+is a constant.
+
 ## Joins
 
 | Join | Rows without a match |

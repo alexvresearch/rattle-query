@@ -648,6 +648,39 @@ runner-join_all = record {
   };
 }
 
+abbrev pub runner-assign : goal.runner-assign-given {0}
+runner-assign = record {
+  loop-row = λ now. specs.assign_from now.args.which now.args.at now.first now.args.dense
+    now.row-iterator now.number now.cells ≡ specs.assign now.args.which now.args.at now.peers.now
+    now.args.start now.args.dense now.args.cells;
+}
+
+abbrev pub runner-rank_groups : goal.runner-rank_groups-given {0}
+runner-rank_groups = record {
+  loop-group = λ now. specs.rank_from now.args.which now.args.at now.rows.now now.group-iterator
+    now.number now.dense now.cells ≡ specs.rank_groups now.args.which now.args.at now.rows.now
+    now.groups.now now.args.cells;
+}
+
+abbrev pub runner-rank_parts : goal.runner-rank_parts-given {0}
+runner-rank_parts = record {
+  loop-part = λ now. specs.rank_parts now.args.which now.args.at now.order.now now.args.direction
+    now.part-iterator now.cells ≡ specs.rank_parts now.args.which now.args.at now.order.now now.args.direction
+    now.parts.now now.args.cells;
+}
+
+abbrev pub runner-divider : goal.runner-divider-given {0}
+runner-divider = record {
+  loop-step = λ now. (now.index + length now.step-iterator ≡ length now.steps.now) ×
+    (specs.divider_from now.step-iterator now.index ≡ specs.divider_from now.steps.now 0);
+}
+
+abbrev pub runner-projections : goal.runner-projections-given {0}
+runner-projections = record {
+  loop-steps = λ now. specs.then_ok (specs.projections now.steps-iterator now.scope now.rows.now) (λ rest. Ok (now.columns ++ rest))
+    ≡ specs.projections now.list.now now.scope now.rows.now;
+}
+
 abbrev pub runner-columns_for : goal.runner-columns_for-given {0}
 runner-columns_for = record {
   loop-steps = λ now. specs.then_ok (specs.columns_for now.steps-iterator now.scope now.rows.now) (λ rest. Ok (now.columns ++ rest))
@@ -921,8 +954,14 @@ parser-origin-size = λ _ depth _. depth * 12 + 2
 abbrev pub parser-applied-size : goal.parser-applied-size-type
 parser-applied-size = λ _ depth _ _ _. depth * 12 + 2
 
+abbrev pub parser-partition-size : goal.parser-partition-size-type
+parser-partition-size = λ _ depth _. depth * 12 + 2
+
+abbrev pub parser-window-size : goal.parser-window-size-type
+parser-window-size = λ _ depth _ _. depth * 12 + 3
+
 abbrev pub parser-item-size : goal.parser-item-size-type
-parser-item-size = λ _ depth _. depth * 12 + 2
+parser-item-size = λ _ depth _. depth * 12 + 4
 
 abbrev pub parser-order-size : goal.parser-order-size-type
 parser-order-size = λ _ depth _. depth * 12 + 2
@@ -961,7 +1000,7 @@ abbrev pub parser-ordering-size : goal.parser-ordering-size-type
 parser-ordering-size = λ _ depth _. depth * 12 + 3
 
 abbrev pub parser-items-size : goal.parser-items-size-type
-parser-items-size = λ _ depth _. depth * 12 + 3
+parser-items-size = λ _ depth _. depth * 12 + 5
 
 abbrev pub parser-aggregate-size : goal.parser-aggregate-size-type
 parser-aggregate-size = λ _ depth _ _ _. depth * 12 + 4

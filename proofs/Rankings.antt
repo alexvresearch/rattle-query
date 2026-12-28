@@ -1,0 +1,65 @@
+-- Successful ranking is a sequence of writes to the input positions.
+-- Count earlier rows and earlier peer groups separately.
+from RattleGenerated.Prelude use ThisTarget, Ok
+mod Rankings {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.query.specs use Groups, assign, assign_from, rank_from, rank_groups, rows_at, rank_value
+from Rattle.query.types use Cell, syntax-Ranking
+from RattleIntegers.Integer use pos
+from native.Bool use ltb
+from native.List use length, set
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev score : syntax-Ranking → ℕ → ℕ → ℕ → Cell
+score syntax-Ranking.Number earlier _ _ = Cell.Int (pos (earlier + 1))
+score syntax-Ranking.Rank _ earlier _ = Cell.Int (pos (earlier + 1))
+score syntax-Ranking.Dense _ _ earlier = Cell.Int (pos (earlier + 1))
+
+calculated : (which : syntax-Ranking) (n rows groups : ℕ) →
+  Cell.Int (pos (rank_value which (n + 1) (rows + 1) (groups + 1))) ≡ score which n rows groups
+calculated syntax-Ranking.Number _ _ _ = refl
+calculated syntax-Ranking.Rank _ _ _ = refl
+calculated syntax-Ranking.Dense _ _ _ = refl
+
+-- Visit one peer group in stable order. Only the row counter changes.
+abbrev writes : syntax-Ranking → ℕ → ℕ → ℕ → List ℕ → List Cell → List Cell
+writes _ _ _ _ [] cells = cells
+writes which rows groups n (i ∷ rest) cells =
+  let next = cond (ltb i (length cells)) (set cells i (score which n rows groups)) cells in
+  writes which rows groups (n + 1) rest next
+
+numbered : (which : syntax-Ranking) (at rows groups n : ℕ) (peers : List ℕ)
+  (cells : List Cell) (last : ℕ) (out : List Cell) →
+  assign_from which at (rows + 1) (groups + 1) peers n cells ≡ Ok (last, out) →
+  (last ≡ n + length peers) × (out ≡ writes which rows groups n peers cells)
+numbered _ _ _ _ _ [] _ _ _ done = (grind (auto, done), grind (auto, done))
+numbered which at rows groups n (i ∷ rest) cells last out done =
+  let next = cond (ltb i (length cells)) (set cells i (score which n rows groups)) cells in
+  let value = calculated which n rows groups in
+  let more = numbered which at rows groups (n + 1) rest next last out (grind (auto, value, done)) in
+  (grind (auto, more.0), more.1)
+
+-- Within one partition, advance by the size of each group for RANK,
+-- but by one for DENSE_RANK.
+abbrev reference : syntax-Ranking → List ℕ → Groups → ℕ → ℕ → List Cell → List Cell
+reference _ _ [] _ _ cells = cells
+reference which rows (group ∷ rest) n g cells =
+  let peers = rows_at rows group in
+  reference which rows rest (n + length peers) (g + 1) (writes which n g n peers cells)
+
+agree : (which : syntax-Ranking) (at : ℕ) (rows : List ℕ) (groups : Groups)
+  (n g : ℕ) (cells out : List Cell) → rank_from which at rows groups n g cells ≡ Ok out →
+  out ≡ reference which rows groups n g cells
+agree _ _ _ [] _ _ _ _ done = grind only done
+agree which at rows (group ∷ rest) n g cells out done =
+  let peers = rows_at rows group in
+  let law = numbered which at n g n peers cells in
+  agree which at rows rest (n + length peers) (g + 1) (writes which n g n peers cells) out (grind (auto, law, done))
+
+pub partition-ranks : (which : syntax-Ranking) (at : ℕ) (rows : List ℕ) (groups : Groups)
+  (cells out : List Cell) → rank_groups which at rows groups cells ≡ Ok out →
+  out ≡ reference which rows groups 0 0 cells
+partition-ranks which at rows groups = agree which at rows groups 0 0

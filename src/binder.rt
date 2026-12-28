@@ -376,6 +376,8 @@ fn step_kind(step: &Step, scope: Scope<'_>, kinds: &[Option<Kind>]) -> Result<Op
             let _ = located(join_kinds(first, other), at)?;
             Ok(Some(Kind::Bool))
         }
+        Op::Window(_, _, _) => fault(at, Problem::MisplacedWindow),
+        Op::Divider => fault(at, Problem::MisplacedWindow),
         Op::Summary(_) => fault(at, Problem::MisplacedAggregate),
         _ => fault(at, Problem::UnknownColumn),
     }
@@ -622,11 +624,22 @@ fn bind_group(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -> Result<Ve
     }
 }
 
+/// An alias or position can refer to a window only after grouping.
+fn group_key(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.group_key steps.now outputs.now scope }
+{
+    let bound = bind_group(steps, outputs, scope)?;
+    if let Some(first) = pick(&bound, 0) {
+        if let Op::Window(_, _, _) = &first.op { return fault(place_of(steps), Problem::MisplacedWindow); }
+    }
+    Ok(bound)
+}
+
 pub(crate) fn bind_groups(groups: &[Vec<Step>], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Vec<Step>>, Error>
     ensures { result ≡ specs.bind_groups groups.now outputs.now scope }
 {
     let mut bound = Vec::with_capacity(groups.len());
-    for steps in groups { bound.push(bind_group(steps, outputs, scope)?); }
+    for steps in groups { bound.push(group_key(steps, outputs, scope)?); }
     Ok(bound)
 }
 

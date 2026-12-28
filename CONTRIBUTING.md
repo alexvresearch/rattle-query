@@ -53,6 +53,12 @@ nulls and errors.
 the first requested positions of the existing grouped sort and that
 applying the offset and limit yields the same page.
 
+[Rankings](proofs/Rankings.antt) checks successful assignments within a
+partition against counts of earlier rows and earlier peer groups. It takes
+the ordered groups from [Keys](specs/Keys.antt) as given. The
+[ranking tests](tests/rankings.rt) independently count better scores and
+earlier ties directly from input rows.
+
 ### What is not proved
 
 A specification can itself be wrong about SQL. That is why the same queries run

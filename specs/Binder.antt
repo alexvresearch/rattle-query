@@ -201,6 +201,8 @@ step_kind it scope kinds = elim it.op [
   | syntax-Op.Call function count ↦ located (call_kind function count kinds) it.at
   | syntax-Op.Within index _ ↦ then_ok (within_kind scope.done.now index it.at) (λ other.
       then_ok (located (join_kinds (kind_at kinds 0) other) it.at) (λ _. Ok (Some Kind.Bool)))
+  | syntax-Op.Window _ _ _ ↦ fault it.at Problem.MisplacedWindow
+  | syntax-Op.Divider ↦ fault it.at Problem.MisplacedWindow
   | syntax-Op.Summary _ ↦ fault it.at Problem.MisplacedAggregate
   | _ ↦ fault it.at Problem.UnknownColumn ]
 
@@ -343,8 +345,16 @@ bind_group steps outputs scope = elim (target_of (sole steps)) [
       | Err error ↦ elim (output_named outputs name) [ Some found ↦ Ok found | None ↦ Err error ] ]
   | Other ↦ bind steps scope ]
 
+abbrev pub group_key : Steps → List binder-Output → binder-Scope → Parsed Steps
+group_key steps outputs scope = then_ok (bind_group steps outputs scope) (λ bound.
+  elim (get_elem? bound 0) [
+      Some first ↦ elim first.op [
+          syntax-Op.Window _ _ _ ↦ fault (place_of steps) Problem.MisplacedWindow
+        | _ ↦ Ok bound ]
+    | None ↦ Ok bound ])
+
 abbrev pub bind_groups : List Steps → List binder-Output → binder-Scope → Parsed (List Steps)
-bind_groups groups outputs scope = each (λ steps. bind_group steps outputs scope) groups
+bind_groups groups outputs scope = each (λ steps. group_key steps outputs scope) groups
 
 -- Grouping
 

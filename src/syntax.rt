@@ -17,6 +17,9 @@ pub(crate) enum Function {
     NullIf, Replace, Round, RTrim, Sqrt, Substr, Trim, Upper, Instr, EscapedLike, EscapedILike,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Ranking { Number, Rank, Dense }
+
 #[derive(Clone, Debug, PartialEq, Drop)]
 pub(crate) enum Op {
     /// A column as written, with its table's name if that was given.
@@ -37,6 +40,9 @@ pub(crate) enum Op {
     Match(usize),
     Cast(Kind),
     Call(Function, usize),
+    /// A projection header followed by the partition steps, Divider and order steps.
+    Window(Ranking, bool, bool),
+    Divider,
     /// One of the query's aggregates.
     Summary(usize),
     /// An earlier query's only value.
