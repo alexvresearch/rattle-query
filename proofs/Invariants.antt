@@ -443,6 +443,21 @@ binder-regroup = record {
   };
 }
 
+abbrev pub binder-append_columns : goal.binder-append_columns-given {0}
+binder-append_columns = record {
+  loop-column = λ now. now.output ++ now.column-iterator ≡ now.args.initial ++ now.columns.now;
+}
+
+abbrev pub binder-pairs_of : goal.binder-pairs_of-given {0}
+binder-pairs_of = record {
+  loop-pair = λ now. now.output ++ now.pair-iterator ≡ now.pairs.now;
+}
+
+abbrev pub binder-first_key : goal.binder-first_key-given {0}
+binder-first_key = record {
+  loop-part = λ now. specs.first_key_from now.columns now.floating now.part-iterator ≡ specs.first_key_from [] false now.parts.now;
+}
+
 abbrev pub binder-equal_columns : goal.binder-equal_columns-given {0}
 binder-equal_columns = record {
   loop-step = λ now. specs.clues_from now.places.now now.right now.stack now.step-iterator ≡ specs.clues_from now.places.now now.right [] now.steps.now;
@@ -508,14 +523,20 @@ runner-has_null = record {
 
 abbrev pub runner-right_key : goal.runner-right_key-given {0}
 runner-right_key = record {
-  loop-pair = λ now. now.cells ++ map (λ (pair : binder-Pair). specs.table_rank now.table.now pair.right (Some now.row)) now.pair-iterator
-    ≡ map (λ (pair : binder-Pair). specs.table_rank now.table.now pair.right (Some now.row)) now.pairs.now;
+  loop-pair = λ now. now.cells ++ map (λ (pair : binder-Pair). specs.table_rank now.table.now pair.right (Some now.row) pair.floating) now.pair-iterator
+    ≡ map (λ (pair : binder-Pair). specs.table_rank now.table.now pair.right (Some now.row) pair.floating) now.pairs.now;
 }
 
 abbrev pub runner-right_keys : goal.runner-right_keys-given {0}
 runner-right_keys = record {
   loop-row = λ now. now.keys ++ map (specs.right_key now.table.now now.pairs.now) (specs.count_from now.row (specs.table_size now.table.now - now.row))
     ≡ specs.right_keys now.table.now now.pairs.now;
+}
+
+abbrev pub runner-left_rank : goal.runner-left_rank-given {0}
+runner-left_rank = record {
+  loop-column = λ now. specs.first_rank now.places.now now.picks.now now.row now.pair.now.floating now.column-iterator
+    ≡ specs.left_rank now.places.now now.picks.now now.pair.now now.row;
 }
 
 abbrev pub runner-left_key : goal.runner-left_key-given {0}

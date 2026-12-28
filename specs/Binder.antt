@@ -4,6 +4,7 @@ from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table
 from Rattle.query.types use
     binder-Clue, binder-Output, binder-Pair, binder-Place, binder-Scope, syntax-Binary, syntax-Function,
     syntax-Item, syntax-Label, syntax-Op, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary
+from Rattle.query.specs.Cells use nan
 from Rattle.query.specs.Functions use Kinds, Wide, accepts, answer, is_or_null, join_kinds, kind_at, numeric, same_kind, shared
 from Rattle.query.specs.Lexing use Parsed, Text, between, fault, same, same_name, spelling, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, plus, split_last, takes
@@ -399,7 +400,7 @@ abbrev pub same_cell : Cell → Cell → Bool
 same_cell Cell.Null Cell.Null = true
 same_cell (Cell.Bool a) (Cell.Bool b) = same_bool a b
 same_cell (Cell.Int a) (Cell.Int b) = eqb_ℤ a b
-same_cell (Cell.Float a) (Cell.Float b) = eq a b
+same_cell (Cell.Float a) (Cell.Float b) = eq a b || (nan a && nan b)
 same_cell (Cell.Text a) (Cell.Text b) = same a b
 same_cell _ _ = false
 
@@ -464,38 +465,50 @@ regroup steps keys = regroup_from steps keys 0 0 steps
 
 -- Join keys
 
-abbrev pub alike_kinds : Option Kind → Option Kind → Bool
-alike_kinds (Some a) (Some b) = same_kind a b
-alike_kinds _ _ = false
-
 abbrev pub Pairs : Type 0
 Pairs = List binder-Pair
 
-abbrev pub equal_pair : binder-Clue → binder-Clue → List binder-Place → ℕ → Pairs
-equal_pair (binder-Clue.Column x i) (binder-Clue.Column y j) places right =
-  cond (alike_kinds (column_kind places x i) (column_kind places y j))
-    (cond (eqb y right && ltb x right) [ record { source = x; left = i; right = j } ]
-      (cond (eqb x right && ltb y right) [ record { source = y; left = j; right = i } ] []))
-    []
-equal_pair _ _ _ _ = []
+abbrev pub floating_column : Option Kind → Bool
+floating_column (Some Kind.Float) = true
+floating_column _ = false
+
+abbrev pub join_column : ℕ → ℕ → List binder-Place → ℕ → binder-Clue
+join_column source column places right =
+  let floating = floating_column (column_kind places source column) in
+  cond (ltb source right) (binder-Clue.Left [ (source, column) ] floating)
+    (cond (eqb source right) (binder-Clue.Right column floating) (binder-Clue.Pairs []))
+
+abbrev pub first_key_from : List (ℕ × ℕ) → Bool → List binder-Clue → binder-Clue
+first_key_from columns floating [] = binder-Clue.Left columns floating
+first_key_from columns floating (binder-Clue.Left more real ∷ rest) =
+  first_key_from (columns ++ more) (floating || real) rest
+first_key_from _ _ _ = binder-Clue.Pairs []
+
+abbrev pub equal_pair : binder-Clue → binder-Clue → Pairs
+equal_pair (binder-Clue.Left columns f) (binder-Clue.Right column g) =
+  [ record { left = columns; right = column; floating = f || g } ]
+equal_pair (binder-Clue.Right column g) (binder-Clue.Left columns f) =
+  [ record { left = columns; right = column; floating = f || g } ]
+equal_pair _ _ = []
 
 abbrev pub pairs_of : binder-Clue → Pairs
 pairs_of (binder-Clue.Pairs pairs) = pairs
-pairs_of (binder-Clue.Column _ _) = []
+pairs_of _ = []
 
 abbrev pub two_clues : List binder-Clue → (binder-Clue → binder-Clue → Pairs) → binder-Clue
 two_clues parts make = binder-Clue.Pairs (elim (get_elem? parts 0) [
     None ↦ []
   | Some a ↦ elim (get_elem? parts 1) [ None ↦ [] | Some b ↦ make a b ] ])
 
-abbrev pub clue_of_binary : syntax-Binary → List binder-Clue → List binder-Place → ℕ → binder-Clue
-clue_of_binary syntax-Binary.Equal parts places right = two_clues parts (λ a b. equal_pair a b places right)
-clue_of_binary syntax-Binary.And parts _ _ = two_clues parts (λ a b. pairs_of a ++ pairs_of b)
-clue_of_binary _ _ _ _ = binder-Clue.Pairs []
+abbrev pub clue_of_binary : syntax-Binary → List binder-Clue → binder-Clue
+clue_of_binary syntax-Binary.Equal parts = two_clues parts equal_pair
+clue_of_binary syntax-Binary.And parts = two_clues parts (λ a b. pairs_of a ++ pairs_of b)
+clue_of_binary _ _ = binder-Clue.Pairs []
 
 abbrev pub clue : syntax-Op → List binder-Clue → List binder-Place → ℕ → binder-Clue
-clue (syntax-Op.Column source column) _ _ _ = binder-Clue.Column source column
-clue (syntax-Op.Binary op) parts places right = clue_of_binary op parts places right
+clue (syntax-Op.Column source column) _ places right = join_column source column places right
+clue (syntax-Op.Call syntax-Function.Coalesce _) parts _ _ = first_key_from [] false parts
+clue (syntax-Op.Binary op) parts _ _ = clue_of_binary op parts
 clue _ _ _ _ = binder-Clue.Pairs []
 
 abbrev pub clues_from : List binder-Place → ℕ → List binder-Clue → Steps → List binder-Clue
@@ -504,7 +517,7 @@ clues_from places right stack (it ∷ rest) =
   let parts = split_last stack (takes it.op) in
   clues_from places right (parts.0 ++ [ clue it.op parts.1 places right ]) rest
 
--- Pairs of columns that are equal wherever the condition holds.
+-- Keys used to find candidates for the original condition.
 abbrev pub equal_columns : Steps → List binder-Place → ℕ → Pairs
 equal_columns steps places right = elim (get_elem? (clues_from places right [] steps) 0) [ Some it ↦ pairs_of it | None ↦ [] ]
 

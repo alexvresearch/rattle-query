@@ -117,6 +117,11 @@ The January and February 2024 inputs give 1,440 hourly counts totaling
 
 ## Benchmarks
 
+On `main`, the [quarterly sales report](benches/workload-expressions.md) joins 100,000
+sales to stores and products. Rattle took 35.55–36.24 ms and SQLite
+took 48.53–49.51 ms. These are the medians of two seven-round runs
+in x86-64 Linux Docker. All 464 groups matched.
+
 One million rows, times in **milliseconds** on one core. Lower is faster.
 
 | Query | Rattle | SQLite |

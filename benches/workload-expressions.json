@@ -1,0 +1,325 @@
+{
+  "workload": {
+    "peer": "SQLite",
+    "version": "3.46.1",
+    "python": "3.12.16",
+    "rows": {
+      "sales": 100000,
+      "stores": 128,
+      "products": 2048
+    },
+    "options": "in-memory, dimension primary keys, cached statement, fetchall"
+  },
+  "check": {
+    "groups": 464,
+    "integer_cells": 2320
+  },
+  "samples": [
+    {
+      "order": [
+        "before",
+        "after",
+        "peer"
+      ],
+      "elapsed_ns": {
+        "before": 39890259,
+        "after": 35490203,
+        "peer": 47588327
+      },
+      "check": {
+        "groups": 464,
+        "integer_cells": 2320
+      },
+      "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+    },
+    {
+      "order": [
+        "after",
+        "peer",
+        "before"
+      ],
+      "elapsed_ns": {
+        "after": 34621199,
+        "peer": 50560461,
+        "before": 39721592
+      },
+      "check": {
+        "groups": 464,
+        "integer_cells": 2320
+      },
+      "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+    },
+    {
+      "order": [
+        "peer",
+        "before",
+        "after"
+      ],
+      "elapsed_ns": {
+        "peer": 52126217,
+        "before": 39695675,
+        "after": 37153958
+      },
+      "check": {
+        "groups": 464,
+        "integer_cells": 2320
+      },
+      "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+    },
+    {
+      "order": [
+        "peer",
+        "after",
+        "before"
+      ],
+      "elapsed_ns": {
+        "peer": 47373534,
+        "after": 36239955,
+        "before": 40187052
+      },
+      "check": {
+        "groups": 464,
+        "integer_cells": 2320
+      },
+      "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+    },
+    {
+      "order": [
+        "before",
+        "peer",
+        "after"
+      ],
+      "elapsed_ns": {
+        "before": 42018392,
+        "peer": 49895668,
+        "after": 36678331
+      },
+      "check": {
+        "groups": 464,
+        "integer_cells": 2320
+      },
+      "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+    },
+    {
+      "order": [
+        "after",
+        "before",
+        "peer"
+      ],
+      "elapsed_ns": {
+        "after": 37181417,
+        "before": 40028009,
+        "peer": 49507958
+      },
+      "check": {
+        "groups": 464,
+        "integer_cells": 2320
+      },
+      "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+    },
+    {
+      "order": [
+        "before",
+        "after",
+        "peer"
+      ],
+      "elapsed_ns": {
+        "before": 38734880,
+        "after": 34854867,
+        "peer": 48097870
+      },
+      "check": {
+        "groups": 464,
+        "integer_cells": 2320
+      },
+      "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+    }
+  ],
+  "summary_ns": {
+    "before": {
+      "min": 38734880,
+      "median": 39890259,
+      "max": 42018392
+    },
+    "after": {
+      "min": 34621199,
+      "median": 36239955,
+      "max": 37181417
+    },
+    "peer": {
+      "min": 47373534,
+      "median": 49507958,
+      "max": 52126217
+    }
+  },
+  "python": "3.12.16",
+  "platform": "Linux-6.8.0-117-generic-x86_64-with-glibc2.41",
+  "binary_sha256": {
+    "before": "c4b334518920f64ea5195a7cb4329afaae56a913b7b9ee0ac29d4a1f8ef79d57",
+    "after": "b0aa95312d822781bcd884f4b16b5e03452797e21eb4527ff41361b139231264"
+  },
+  "toolchain": "ghcr.io/rattle-tools/rattle@sha256:63a26ab8cb51849f2247d9e47f4b2af3a6fcb786e558e908f761bcdba9cdddc8",
+  "driver_sha256": "8a957bd74b89ef9eae2b378fd3618a70952c0dc1af5eda9713b041568e388710",
+  "base_commit": "3330f9af82026e76249853edabfe81ab0b01fd40",
+  "repeat": {
+    "workload": {
+      "peer": "SQLite",
+      "version": "3.46.1",
+      "python": "3.12.16",
+      "rows": {
+        "sales": 100000,
+        "stores": 128,
+        "products": 2048
+      },
+      "options": "in-memory, dimension primary keys, cached statement, fetchall"
+    },
+    "check": {
+      "groups": 464,
+      "integer_cells": 2320
+    },
+    "samples": [
+      {
+        "order": [
+          "before",
+          "after",
+          "peer"
+        ],
+        "elapsed_ns": {
+          "before": 39052297,
+          "after": 36061495,
+          "peer": 50049417
+        },
+        "check": {
+          "groups": 464,
+          "integer_cells": 2320
+        },
+        "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+      },
+      {
+        "order": [
+          "after",
+          "peer",
+          "before"
+        ],
+        "elapsed_ns": {
+          "after": 37343667,
+          "peer": 48729288,
+          "before": 38271878
+        },
+        "check": {
+          "groups": 464,
+          "integer_cells": 2320
+        },
+        "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+      },
+      {
+        "order": [
+          "peer",
+          "before",
+          "after"
+        ],
+        "elapsed_ns": {
+          "peer": 45608611,
+          "before": 39348048,
+          "after": 35108159
+        },
+        "check": {
+          "groups": 464,
+          "integer_cells": 2320
+        },
+        "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+      },
+      {
+        "order": [
+          "peer",
+          "after",
+          "before"
+        ],
+        "elapsed_ns": {
+          "peer": 47670575,
+          "after": 35545952,
+          "before": 41998474
+        },
+        "check": {
+          "groups": 464,
+          "integer_cells": 2320
+        },
+        "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+      },
+      {
+        "order": [
+          "before",
+          "peer",
+          "after"
+        ],
+        "elapsed_ns": {
+          "before": 39563091,
+          "peer": 48063202,
+          "after": 35659411
+        },
+        "check": {
+          "groups": 464,
+          "integer_cells": 2320
+        },
+        "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+      },
+      {
+        "order": [
+          "after",
+          "before",
+          "peer"
+        ],
+        "elapsed_ns": {
+          "after": 35102409,
+          "before": 40578802,
+          "peer": 49647499
+        },
+        "check": {
+          "groups": 464,
+          "integer_cells": 2320
+        },
+        "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+      },
+      {
+        "order": [
+          "before",
+          "after",
+          "peer"
+        ],
+        "elapsed_ns": {
+          "before": 37996085,
+          "after": 34332240,
+          "peer": 48534328
+        },
+        "check": {
+          "groups": 464,
+          "integer_cells": 2320
+        },
+        "output_sha256": "31bda0b56f6d8c549f3dffa868a2af4eefe85d7a6b94317ef31957526ec27b44"
+      }
+    ],
+    "summary_ns": {
+      "before": {
+        "min": 37996085,
+        "median": 39348048,
+        "max": 41998474
+      },
+      "after": {
+        "min": 34332240,
+        "median": 35545952,
+        "max": 37343667
+      },
+      "peer": {
+        "min": 45608611,
+        "median": 48534328,
+        "max": 50049417
+      }
+    },
+    "python": "3.12.16",
+    "platform": "Linux-6.8.0-117-generic-x86_64-with-glibc2.41",
+    "binary_sha256": {
+      "before": "c4b334518920f64ea5195a7cb4329afaae56a913b7b9ee0ac29d4a1f8ef79d57",
+      "after": "b0aa95312d822781bcd884f4b16b5e03452797e21eb4527ff41361b139231264"
+    }
+  }
+}

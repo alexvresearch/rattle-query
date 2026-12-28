@@ -1,6 +1,8 @@
 # Benchmarks
 
-[Latest comparison · Reusing the expression stack](workload-stack.md)
+[Latest comparison · Evaluating simple expressions without a stack](workload-expressions.md)
+
+[Previous comparison · Reusing the expression stack](workload-stack.md)
 
 See the [quarterly retail revenue report](workload.md) for a three-table
 comparison with SQLite that checks every result row.

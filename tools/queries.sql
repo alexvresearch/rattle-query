@@ -35,3 +35,9 @@ SELECT 1 WHERE NULL IS NULL AND NOT FALSE;
 SELECT k IS DISTINCT FROM 1, k IS NOT DISTINCT FROM NULL FROM a;
 -- a comment
 SELECT /* another */ "id" FROM "a" ORDER BY "id" LIMIT 2;
+SELECT COUNT(*) FROM a JOIN b USING (id) JOIN a AS c USING (id);
+SELECT COUNT(*) FROM a LEFT JOIN b USING (id) JOIN b AS c USING (id);
+SELECT a.id, b.id, c.id FROM a FULL JOIN b USING (id) JOIN a AS c USING (id);
+SELECT COUNT(*) FROM a JOIN b ON a.x = b.id;
+SELECT COUNT(*) FROM b JOIN a ON a.x = b.id AND b.id = a.k;
+SELECT COUNT(*) FROM a JOIN b ON a.x = b.id OR b.id = a.k;

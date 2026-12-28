@@ -695,7 +695,8 @@ fn same_cell(a: &Cell, b: &Cell) -> bool
         (Cell::Null, Cell::Null) => true,
         (Cell::Bool(x), Cell::Bool(y)) => *x == *y,
         (Cell::Int(x), Cell::Int(y)) => *x == *y,
-        (Cell::Float(x), Cell::Float(y)) => *x == *y,
+        // A grouping expression must match its own bound parameters, even a typed null.
+        (Cell::Float(x), Cell::Float(y)) => *x == *y || (crate::cells::nan(*x) && crate::cells::nan(*y)),
         (Cell::Text(x), Cell::Text(y)) => same(x.as_str(), y.as_str()),
         _ => false,
     }
@@ -791,40 +792,66 @@ pub(crate) fn regroup(steps: &[Step], keys: &[Vec<Step>]) -> Result<Vec<Step>, E
 
 // ---- Join keys
 
-/// A column of a join's left side and the column of its right side that it has to equal.
-#[derive(Clone, Copy, Drop)]
+/// The first non-null column on the left must equal the column on the right.
+#[derive(Clone, Drop)]
 pub(crate) struct Pair {
-    pub source: usize,
-    pub left: usize,
+    pub left: Vec<(usize, usize)>,
     pub right: usize,
+    pub floating: bool,
 }
 
-/// What a condition's parts say about the join: a column, or pairs that are equal where it is true.
+/// An operand on one side of the join, or equalities required by a predicate.
+/// The flag says whether a float can supply the operand.
 #[derive(Clone, Drop)]
 enum Clue {
-    Column(usize, usize),
+    Left(Vec<(usize, usize)>, bool),
+    Right(usize, bool),
     Pairs(Vec<Pair>),
 }
 
-fn alike(a: Option<Kind>, b: Option<Kind>) -> bool
-    ensures { result ≡ specs.alike_kinds a b }
+fn join_column(source: usize, column: usize, places: &[Place<'_>], right: usize) -> Clue
+    ensures { result ≡ specs.join_column source column places.now right }
 {
-    match (a, b) {
-        (Some(first), Some(second)) => crate::functions::same_kind(first, second),
+    let floating = match column_kind(places, source, column) {
+        Some(Kind::Float) => true,
         _ => false,
-    }
+    };
+    if source < right { return Clue::Left(vec![(source, column)], floating); }
+    if source == right { return Clue::Right(column, floating); }
+    Clue::Pairs(Vec::new())
 }
 
-fn equal_pair(a: &Clue, b: &Clue, places: &[Place<'_>], right: usize) -> Vec<Pair>
-    ensures { result ≡ specs.equal_pair a.now b.now places.now right }
+fn append_columns(initial: Vec<(usize, usize)>, columns: &[(usize, usize)]) -> Vec<(usize, usize)>
+    ensures { result ≡ initial ++ columns.now }
+{
+    let mut output = initial;
+    for column in columns { output.push(*column); }
+    output
+}
+
+/// USING after another USING reads the first non-null value. Keep every
+/// alternative, since a right or full join can leave the first one empty.
+fn first_key(parts: &[Clue]) -> Clue
+    ensures { result ≡ specs.first_key_from [] false parts.now }
+{
+    let mut columns = Vec::new();
+    let mut floating = false;
+    for part in parts {
+        let Clue::Left(more, real) = part else { return Clue::Pairs(Vec::new()); };
+        columns = append_columns(columns, more);
+        floating = floating || *real;
+    }
+    Clue::Left(columns, floating)
+}
+
+fn equal_pair(a: &Clue, b: &Clue) -> Vec<Pair>
+    ensures { result ≡ specs.equal_pair a.now b.now }
 {
     match (a, b) {
-        (Clue::Column(x, i), Clue::Column(y, j)) => {
-            if !alike(column_kind(places, *x, *i), column_kind(places, *y, *j)) { return Vec::new(); }
-            if *y == right && *x < right { return vec![Pair { source: *x, left: *i, right: *j }]; }
-            if *x == right && *y < right { return vec![Pair { source: *y, left: *j, right: *i }]; }
-            Vec::new()
-        }
+        (Clue::Left(columns, f), Clue::Right(column, g)) =>
+            vec![Pair { left: append_columns(Vec::new(), columns), right: *column, floating: *f || *g }],
+        (Clue::Right(column, g), Clue::Left(columns, f)) =>
+            vec![Pair { left: append_columns(Vec::new(), columns), right: *column, floating: *f || *g }],
         _ => Vec::new(),
     }
 }
@@ -833,8 +860,15 @@ fn pairs_of(clue: &Clue) -> Vec<Pair>
     ensures { result ≡ specs.pairs_of clue.now }
 {
     match clue {
-        Clue::Pairs(pairs) => pairs.clone(),
-        Clue::Column(_, _) => Vec::new(),
+        Clue::Pairs(pairs) => {
+            let mut output = Vec::with_capacity(pairs.len());
+            for pair in pairs {
+                let left = append_columns(Vec::new(), &pair.left);
+                output.push(Pair { left, right: pair.right, floating: pair.floating });
+            }
+            output
+        },
+        _ => Vec::new(),
     }
 }
 
@@ -851,9 +885,10 @@ fn clue(op: &Op, parts: &[Clue], places: &[Place<'_>], right: usize) -> Clue
     ensures { result ≡ specs.clue op.now parts.now places.now right }
 {
     match op {
-        Op::Column(source, column) => Clue::Column(*source, *column),
+        Op::Column(source, column) => join_column(*source, *column, places, right),
+        Op::Call(Function::Coalesce, _) => first_key(parts),
         Op::Binary(Binary::Equal) => match (pick(parts, 0), pick(parts, 1)) {
-            (Some(a), Some(b)) => Clue::Pairs(equal_pair(a, b, places, right)),
+            (Some(a), Some(b)) => Clue::Pairs(equal_pair(a, b)),
             _ => Clue::Pairs(Vec::new()),
         },
         Op::Binary(Binary::And) => match (pick(parts, 0), pick(parts, 1)) {
@@ -864,7 +899,7 @@ fn clue(op: &Op, parts: &[Clue], places: &[Place<'_>], right: usize) -> Clue
     }
 }
 
-/// Pairs of columns that are equal wherever the condition holds. An index on them finds every match.
+/// Equality keys required for a match. Candidates still have to pass the original condition.
 pub(crate) fn equal_columns(steps: &[Step], places: &[Place<'_>], right: usize) -> Vec<Pair>
     ensures { result ≡ specs.equal_columns steps.now places.now right }
 {

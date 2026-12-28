@@ -52,10 +52,20 @@ pub(crate) fn printed_at(cells: &[Cell], row: usize) -> String
     match pick(cells, row) { Some(cell) => cell.to_text(), None => String::from("NULL") }
 }
 
+/// Treat NaNs in borrowed columns and parameters like arithmetic NaNs.
+fn view<'a>(cell: &'a Cell) -> Item<'a>
+    ensures { result ≡ specs.view cell.now }
+{
+    if let Cell::Float(it) = cell {
+        if crate::cells::nan(*it) { return Item::Own(Cell::Null); }
+    }
+    Item::View(cell)
+}
+
 fn item_at<'a>(cells: &'a [Cell], row: usize) -> Item<'a>
     ensures { result ≡ specs.item_at cells.now row }
 {
-    match pick(cells, row) { Some(cell) => Item::View(cell), None => Item::Own(Cell::Null) }
+    match pick(cells, row) { Some(cell) => view(cell), None => Item::Own(Cell::Null) }
 }
 
 pub(crate) fn cell_at<'a>(places: &'a [Place<'a>], source: usize, column: usize, row: Option<usize>) -> Item<'a>
@@ -90,7 +100,7 @@ fn among_cells<'a>(value: &Item<'_>, choices: &[Cell], at: usize) -> Item<'a>
 {
     let mut open = false;
     for choice in choices {
-        let same: Item<'a> = binary(Binary::Equal, value, &Item::View(choice), at);
+        let same: Item<'a> = binary(Binary::Equal, value, &view(choice), at);
         match truth(&same) {
             Truth::Yes => return Item::Own(Cell::Bool(true)),
             Truth::No => {}
@@ -152,7 +162,7 @@ fn step_value<'a>(step: &'a Step, env: Env<'a>, row: usize, args: &[Item<'a>]) -
     let at = step.at;
     match &step.op {
         Op::Column(source, column) => return cell_at(env.places, *source, *column, row_of(env, *source, row)),
-        Op::Literal(cell) => return Item::View(cell),
+        Op::Literal(cell) => return view(cell),
         _ => {}
     }
     match &step.op {
@@ -183,6 +193,20 @@ fn step_value<'a>(step: &'a Step, env: Env<'a>, row: usize, args: &[Item<'a>]) -
 pub(crate) fn value<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Item<'a>
     ensures { result ≡ specs.value_of steps.now env row }
 {
+    // A single column or literal needs no expression stack.
+    if steps.len() == 1 {
+        return step_value(&steps[0], env, row, &[]);
+    }
+    // The second operand takes no stack entries, so it leaves the first in place.
+    if steps.len() == 3 {
+        if let Op::Binary(op) = &steps[2].op {
+            if takes(&steps[1].op) == 0 {
+                let left = step_value(&steps[0], env, row, &[]);
+                let right = step_value(&steps[1], env, row, &[]);
+                return binary(*op, &left, &right, steps[2].at);
+            }
+        }
+    }
     let mut stack: Vec<Item<'a>> = Vec::new();
     for step in steps {
         let count = takes(&step.op);

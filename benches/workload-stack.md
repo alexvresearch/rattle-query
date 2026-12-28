@@ -1,5 +1,7 @@
 # Reusing the expression stack
 
+[Latest comparison · Evaluating simple expressions without a stack](workload-expressions.md)
+
 The [row evaluator](../src/rows.rt) used to split the arguments for
 each operation into a new vector. It now reads them from the end of the
 stack, truncates the stack and pushes the result. Earlier operands stay

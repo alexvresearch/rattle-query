@@ -1,6 +1,8 @@
 # Quarterly retail revenue
 
-[Latest comparison · Reusing the expression stack](workload-stack.md)
+[Latest comparison · Evaluating simple expressions without a stack](workload-expressions.md)
+
+[Previous comparison · Reusing the expression stack](workload-stack.md)
 
 A retailer wants to rank regional product categories by revenue over the
 last 90 days. Both programs generate the same 100,000 sales lines over 180

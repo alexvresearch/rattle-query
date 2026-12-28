@@ -33,6 +33,12 @@ Integers turn into floats where the two meet. Other kinds don't mix, so
 `1 + 'a'` is an error before any row is read. Use `CAST(value AS kind)` with
 `INTEGER`, `REAL`, `TEXT` or `BOOLEAN`.
 
+On `main`, NaN from a column, a parameter or a cast gives SQL `NULL`, just
+as it does in arithmetic. For example, `CAST('nan' AS REAL) = 1` gives
+`NULL` and `CAST('nan' AS REAL) IS NULL` gives `TRUE`. NaNs group with
+nulls, do not match in equality joins and do not contribute to `COUNT(x)`.
+Positive and negative infinity keep their usual order.
+
 ## Operators
 
 From the loosest to the tightest:
@@ -106,9 +112,24 @@ An output column has to be grouped or inside an aggregate. `GROUP BY` and
 | `LEFT JOIN`, `RIGHT JOIN`, `FULL JOIN` | Kept from that side, with nulls |
 | `CROSS JOIN` or a comma | Every pair of rows |
 
-`ON` takes any condition. If it has `a.x = b.y` in it, the join uses an index
-instead of testing every pair. `USING (x)` joins on a column that both tables
-have, and the answer has that column once.
+`USING (x)` joins on a shared column and includes it once in `SELECT *`.
+The next join can use that column too.
+
+```sql
+SELECT id, a.name, b.city, c.zone
+FROM a FULL JOIN b USING (id) LEFT JOIN c USING (id)
+```
+
+On `main`, the second join looks up the first non-null `id` from `a` and
+`b`. Rows supplied only by `b` can still match `c`.
+
+A required equality such as `a.x = b.y` in `ON` can supply an index key.
+`AND` can combine keys. An equality inside `OR` alone cannot narrow the
+search. Null keys never match. Integer keys stay exact when both sides
+are integers. If a key can come from a float column, the index rounds
+integers to floats. Distinct large integers can then share a bucket.
+Every candidate still has to pass the original condition. See the
+[pair limit](../API.md#run-a-query).
 
 ## Subqueries
 

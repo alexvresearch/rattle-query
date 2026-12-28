@@ -2,11 +2,21 @@
 
 ## Unreleased (main)
 
+- Use the join index for repeated `USING` columns and for equality between
+  integer and float columns. The [pair limit](API.md#run-a-query) still
+  applies to duplicate keys and other candidates in a matching bucket.
+
+- Evaluate a single step or two independent operands and a binary operator
+  without allocating an expression stack for each row.
+
 - Reuse the stack when evaluating a [row expression](benches/workload-stack.md).
   Nested calls can borrow their arguments before replacing them with the result.
 
 - `TRIM`, `LTRIM` and `RTRIM` now accept a second text argument listing the
   characters to remove. One argument still trims spaces.
+
+- Queries now treat NaN in float columns, parameters and casts as SQL
+  `NULL`, including in comparisons, groups and indexed joins.
 
 ## 0.1.0
 

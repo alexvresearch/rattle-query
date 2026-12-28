@@ -4,6 +4,7 @@ from Rattle.core.specs.Numbers.F64 use to_bits, zero as float_zero
 from Rattle.core.specs.Traits.Cmp use Ordering, bool_cmp, int_cmp, list_cmp, nat_cmp, text_cmp
 from Rattle.query.types use Cell
 from Rattle.query.types use keys-Direction, keys-Rank, keys-Value
+from Rattle.query.specs.Cells use nan
 from Rattle.query.specs.Lexing use Text
 from Rattle.std.specs.Collections.BTree use altered, has, lookup
 from RattleGenerated.Prelude use Some, None, Option, ⊤
@@ -27,7 +28,8 @@ abbrev pub rank : Cell → keys-Direction → keys-Rank
 rank Cell.Null order = cond order.nulls_first keys-Rank.NullFirst keys-Rank.NullLast
 rank (Cell.Bool it) order = ranked (keys-Value.Bool it) order.descending
 rank (Cell.Int it) order = ranked (keys-Value.Int it) order.descending
-rank (Cell.Float it) order = ranked (keys-Value.Float (float_place it)) order.descending
+rank (Cell.Float it) order = cond (nan it) (cond order.nulls_first keys-Rank.NullFirst keys-Rank.NullLast)
+  (ranked (keys-Value.Float (float_place it)) order.descending)
 rank (Cell.Text it) order = ranked (keys-Value.Text (record { now = it })) order.descending
 
 abbrev pub order_at : List keys-Direction → ℕ → keys-Direction

@@ -69,6 +69,12 @@ pub(crate) fn maybe(value: f64) -> MaybeNan<f64>
     MaybeNan::<f64>::new(value)
 }
 
+pub(crate) fn nan(value: f64) -> bool
+    ensures { result ≡ specs.nan value }
+{
+    maybe(value).is_nan()
+}
+
 fn integer(value: Option<i64>) -> Result<Cell, Problem>
     ensures { result ≡ specs.integer value }
 {
@@ -542,7 +548,7 @@ pub(crate) fn cast(cell: &Cell, kind: Kind) -> Result<Cell, Problem>
     if is_null(cell) { return Ok(Cell::Null); }
     match kind {
         Kind::Int => match to_int(cell) { Some(it) => Ok(Cell::Int(it)), None => Err(Problem::Cast) },
-        Kind::Float => match to_float(cell) { Some(it) => Ok(Cell::Float(it)), None => Err(Problem::Cast) },
+        Kind::Float => match to_float(cell) { Some(it) => Ok(real(maybe(it))), None => Err(Problem::Cast) },
         Kind::Bool => match to_bool(cell) { Some(it) => Ok(Cell::Bool(it)), None => Err(Problem::Cast) },
         Kind::Text => Ok(Cell::Text(show(cell))),
     }

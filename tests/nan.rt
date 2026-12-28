@@ -1,0 +1,47 @@
+//! NaNs at the public SQL input boundaries.
+use query::{Cell, Column, Kind, Statement, Table, query};
+
+fn main() {
+    let nan = f64::from_bits(9221120237041090560);
+    let t = Table::new("t", vec![Column::floats("x", vec![Some(nan)])]);
+    let result = query("SELECT x = 1, ? = 2.5, CAST('nan' AS REAL) = 3 FROM t", &[t], &[Cell::Float(nan)]).unwrap();
+    assert_eq!(result.line(0), "NULL  NULL  NULL".to_string());
+
+    let samples = vec![Table::new("s", vec![
+        Column::floats("x", vec![Some(nan), None, Some(1.5), Some(nan)]),
+    ])];
+    let groups = query("SELECT x, COUNT(*), COUNT(x) FROM s GROUP BY x ORDER BY x", &samples, &[]).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups.line(0), "NULL  3  0".to_string());
+    assert_eq!(groups.line(1), "1.5  1  1".to_string());
+
+    // Four NaN pairs would exhaust the limit before the one real match.
+    let join = Statement::parse("SELECT a.x FROM s a JOIN s b ON a.x = b.x").unwrap();
+    let rows = join.run(&samples, &[], 4).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.line(0), "1.5".to_string());
+    let grouped = query("SELECT x + ?, COUNT(*) FROM s GROUP BY 1", &samples, &[Cell::Float(nan)]);
+    assert_eq!(grouped.unwrap().line(0), "NULL  4".to_string());
+
+    // Raw cells can also come from callers who build a Column by hand.
+    let infinity = f64::from_bits(9218868437227405312);
+    let raw = Column {
+        name: "f".to_string(),
+        kind: Kind::Float,
+        cells: vec![Cell::Float(-nan), Cell::Float(infinity), Cell::Float(-infinity), Cell::Float(0.0)],
+    };
+    let tables = vec![Table::new("raw", vec![raw])];
+    let ordered = query("SELECT f FROM raw ORDER BY f NULLS LAST", &tables, &[]).unwrap();
+    assert_eq!(ordered.columns[0].cells, vec![Cell::Float(-infinity), Cell::Float(0.0), Cell::Float(infinity), Cell::Null]);
+    let projected = query("SELECT f, ?, CAST('nan' AS REAL) FROM raw WHERE f IS NULL", &tables, &[Cell::Float(nan)]).unwrap();
+    assert_eq!(projected.len(), 1);
+    for column in &projected.columns {
+        assert_eq!(column.kind, Kind::Float);
+        assert_eq!(column.cells[0], Cell::Null);
+    }
+    let checks = query("SELECT ? IS NULL, CAST('nan' AS REAL) IS NULL, (? - ?) IS NULL", &[], &[
+        Cell::Float(nan), Cell::Float(infinity), Cell::Float(infinity),
+    ]).unwrap();
+    assert_eq!(checks.line(0), "true  true  true".to_string());
+    println!("ok");
+}

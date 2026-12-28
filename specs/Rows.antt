@@ -2,7 +2,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from Rattle.query.types use Cell, Error, Kind, Table
 from Rattle.query.types use binder-Place, cells-Item, cells-Truth, rows-Env, syntax-Binary, syntax-Op, syntax-Step
-from Rattle.query.specs.Cells use binary, casted, is_null, known, ranged, settle, truth, unary
+from Rattle.query.specs.Cells use binary, casted, is_null, known, nan, ranged, settle, truth, unary
 from Rattle.query.specs.Functions use call
 from Rattle.query.specs.Keys use count_from
 from Rattle.query.specs.Lexing use then_ok
@@ -48,6 +48,7 @@ abbrev pub column_at : Table → ℕ → List Cell
 column_at table column = elim (get_elem? table.columns column) [ Some it ↦ it.cells | None ↦ [] ]
 
 abbrev pub view : Cell → cells-Item
+view (Cell.Float it) = cond (nan it) (cells-Item.Own Cell.Null) (cells-Item.View (record { now = Cell.Float it }))
 view cell = cells-Item.View (record { now = cell })
 
 abbrev pub nothing_there : cells-Item

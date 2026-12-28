@@ -49,6 +49,9 @@ maybe = forget_nan_bits
 abbrev pub real : Float → Cell
 real x = cond (is_nan x) Cell.Null (Cell.Float x)
 
+abbrev pub nan : Float → Bool
+nan value = is_nan (maybe value)
+
 abbrev pub integer : Option ℤ → Outcome
 integer (Some n) = Ok (Cell.Int n)
 integer None = Err Problem.Overflow
@@ -331,7 +334,7 @@ cell_or _ None = Err Problem.Cast
 abbrev pub cast : Cell → Kind → Outcome
 cast cell kind = cond (is_null cell) (Ok Cell.Null) (elim kind [
     Kind.Int ↦ cell_or Cell.Int (to_int cell)
-  | Kind.Float ↦ cell_or Cell.Float (to_float cell)
+  | Kind.Float ↦ cell_or (λ it. real (maybe it)) (to_float cell)
   | Kind.Bool ↦ cell_or Cell.Bool (to_bool cell)
   | Kind.Text ↦ Ok (Cell.Text (show cell)) ])
 

@@ -141,12 +141,25 @@ fn has_null(cells: &[Rank<'_>]) -> bool
     false
 }
 
-fn table_rank<'a>(table: &'a Table, column: usize, row: Option<usize>) -> Rank<'a>
-    ensures { result ≡ specs.table_rank table.now column row }
+/// Follow comparison's integer-to-float rounding only for a floating key.
+/// Integer-only joins retain all 64 bits. Null and signed zero follow rank.
+fn join_rank<'a>(cell: &'a Cell, floating: bool) -> Rank<'a>
+    ensures { result ≡ specs.join_rank cell.now floating }
+{
+    if floating {
+        if let Cell::Int(value) = cell {
+            return Rank::Up(Value::Float(crate::keys::float_place(crate::cells::rounded(*value))));
+        }
+    }
+    rank(cell, Direction { descending: false, nulls_first: true })
+}
+
+fn table_rank<'a>(table: &'a Table, column: usize, row: Option<usize>, floating: bool) -> Rank<'a>
+    ensures { result ≡ specs.table_rank table.now column row floating }
 {
     match row {
         Some(it) => match pick(column_at(table, column), it) {
-            Some(cell) => rank(cell, Direction { descending: false, nulls_first: true }),
+            Some(cell) => join_rank(cell, floating),
             None => Rank::NullFirst,
         },
         None => Rank::NullFirst,
@@ -157,7 +170,7 @@ fn right_key<'a>(table: &'a Table, pairs: &[Pair], row: usize) -> Option<Vec<Ran
     ensures { result ≡ specs.right_key table.now pairs.now row }
 {
     let mut cells = Vec::with_capacity(pairs.len());
-    for pair in pairs { cells.push(table_rank(table, pair.right, Some(row))); }
+    for pair in pairs { cells.push(table_rank(table, pair.right, Some(row), pair.floating)); }
     join_key(cells)
 }
 
@@ -175,20 +188,31 @@ fn picked(picks: &[Vec<Option<usize>>], source: usize, row: usize) -> Option<usi
     match pick(picks, source) { Some(rows) => held(rows, row), None => None }
 }
 
-fn left_rank<'a>(places: &[Place<'a>], picks: &[Vec<Option<usize>>], pair: Pair, row: usize) -> Rank<'a>
-    ensures { result ≡ specs.left_rank places.now picks.now pair row }
+fn source_rank<'a>(places: &[Place<'a>], picks: &[Vec<Option<usize>>], column: (usize, usize), row: usize, floating: bool) -> Rank<'a>
+    ensures { result ≡ specs.source_rank places.now picks.now column row floating }
 {
-    match pick(places, pair.source) {
-        Some(place) => table_rank(place.table, pair.left, picked(picks, pair.source, row)),
+    match pick(places, column.0) {
+        Some(place) => table_rank(place.table, column.1, picked(picks, column.0, row), floating),
         None => Rank::NullFirst,
     }
+}
+
+fn left_rank<'a>(places: &[Place<'a>], picks: &[Vec<Option<usize>>], pair: &Pair, row: usize) -> Rank<'a>
+    ensures { result ≡ specs.left_rank places.now picks.now pair.now row }
+{
+    for column in &pair.left {
+        let key = source_rank(places, picks, *column, row, pair.floating);
+        if let Rank::NullFirst = key { continue; }
+        return key;
+    }
+    Rank::NullFirst
 }
 
 fn left_key<'a>(places: &[Place<'a>], picks: &[Vec<Option<usize>>], pairs: &[Pair], row: usize) -> Option<Vec<Rank<'a>>>
     ensures { result ≡ specs.left_key places.now picks.now pairs.now row }
 {
     let mut cells = Vec::with_capacity(pairs.len());
-    for pair in pairs { cells.push(left_rank(places, picks, *pair, row)); }
+    for pair in pairs { cells.push(left_rank(places, picks, pair, row)); }
     join_key(cells)
 }
 

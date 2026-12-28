@@ -33,7 +33,7 @@ pub(crate) struct Direction {
 }
 
 /// A number that rises with the float. Both zeros have 0.
-fn float_place(value: f64) -> i64
+pub(crate) fn float_place(value: f64) -> i64
     ensures { result ≡ specs.float_place value }
 {
     if value == 0.0 { return 0; }
@@ -54,7 +54,10 @@ pub(crate) fn rank<'a>(cell: &'a Cell, order: Direction) -> Rank<'a>
         Cell::Null => if order.nulls_first { Rank::NullFirst } else { Rank::NullLast },
         Cell::Bool(it) => ranked(Value::Bool(*it), order.descending),
         Cell::Int(it) => ranked(Value::Int(*it), order.descending),
-        Cell::Float(it) => ranked(Value::Float(float_place(*it)), order.descending),
+        Cell::Float(it) => {
+            if crate::cells::nan(*it) { return if order.nulls_first { Rank::NullFirst } else { Rank::NullLast }; }
+            ranked(Value::Float(float_place(*it)), order.descending)
+        }
         Cell::Text(it) => ranked(Value::Text(it.as_str()), order.descending),
     }
 }

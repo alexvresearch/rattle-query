@@ -2,16 +2,16 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
 from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table, Wanted
 from Rattle.query.types use
-    binder-Output, binder-Pair, binder-Place, binder-Scope, keys-Direction, keys-Rank, rows-Env, runner-Rows,
+    binder-Output, binder-Pair, binder-Place, binder-Scope, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
     runner-Sorting, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Select,
     syntax-SetOp, syntax-Source, syntax-Summary
 from Rattle.query.specs.Binder use
     Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, only, or_text,
     output, outputs, place_of, regroup, table_size, total_kind, using_condition
-from Rattle.query.specs.Cells use known, settle
+from Rattle.query.specs.Cells use known, rounded, settle
 from Rattle.query.specs.Functions use join_kinds
 from Rattle.query.specs.Keys use
-    Index, Key, against, buckets, count_from, filtered, firsts, grouped, key_cmp, order_at, rank, row_keys, sorted
+    Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, order_at, rank, row_keys, sorted
 from Rattle.query.specs.Lexing use Parsed, Text, fault, same_name, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, held, holds, passing, value_of, values_of
 from Rattle.query.specs.Summary use total
@@ -95,13 +95,17 @@ has_null (cell ∷ rest) = is_null_rank cell || has_null rest
 abbrev pub join_key : Key → Option Key
 join_key cells = cond (has_null cells) None (Some cells)
 
-abbrev pub table_rank : Table → ℕ → Option ℕ → keys-Rank
-table_rank _ _ None = keys-Rank.NullFirst
-table_rank table column (Some row) = elim (get_elem? (column_at table column) row) [
-    Some cell ↦ rank cell (order_at [] 0) | None ↦ keys-Rank.NullFirst ]
+abbrev pub join_rank : Cell → Bool → keys-Rank
+join_rank (Cell.Int n) true = keys-Rank.Up (keys-Value.Float (float_place (rounded n)))
+join_rank cell _ = rank cell (order_at [] 0)
+
+abbrev pub table_rank : Table → ℕ → Option ℕ → Bool → keys-Rank
+table_rank _ _ None _ = keys-Rank.NullFirst
+table_rank table column (Some row) floating = elim (get_elem? (column_at table column) row) [
+    Some cell ↦ join_rank cell floating | None ↦ keys-Rank.NullFirst ]
 
 abbrev pub right_key : Table → Pairs → ℕ → Option Key
-right_key table pairs row = join_key (map (λ (pair : binder-Pair). table_rank table pair.right (Some row)) pairs)
+right_key table pairs row = join_key (map (λ (pair : binder-Pair). table_rank table pair.right (Some row) pair.floating) pairs)
 
 abbrev pub right_keys : Table → Pairs → List (Option Key)
 right_keys table pairs = map (right_key table pairs) (count_from 0 (table_size table))
@@ -112,9 +116,18 @@ Picks = List (List (Option ℕ))
 abbrev pub picked : Picks → ℕ → ℕ → Option ℕ
 picked picks source row = elim (get_elem? picks source) [ Some rows ↦ held rows row | None ↦ None ]
 
+abbrev pub source_rank : List binder-Place → Picks → (ℕ × ℕ) → ℕ → Bool → keys-Rank
+source_rank places picks column row floating = elim (get_elem? places column.0) [
+    Some place ↦ table_rank place.table.now column.1 (picked picks column.0 row) floating | None ↦ keys-Rank.NullFirst ]
+
+abbrev pub first_rank : List binder-Place → Picks → ℕ → Bool → List (ℕ × ℕ) → keys-Rank
+first_rank _ _ _ _ [] = keys-Rank.NullFirst
+first_rank places picks row floating (column ∷ rest) =
+  let key = source_rank places picks column row floating in
+  cond (is_null_rank key) (first_rank places picks row floating rest) key
+
 abbrev pub left_rank : List binder-Place → Picks → binder-Pair → ℕ → keys-Rank
-left_rank places picks pair row = elim (get_elem? places pair.source) [
-    Some place ↦ table_rank place.table.now pair.left (picked picks pair.source row) | None ↦ keys-Rank.NullFirst ]
+left_rank places picks pair row = first_rank places picks row pair.floating pair.left
 
 abbrev pub left_key : List binder-Place → Picks → Pairs → ℕ → Option Key
 left_key places picks pairs row = join_key (map (λ pair. left_rank places picks pair row) pairs)

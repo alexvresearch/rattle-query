@@ -10,9 +10,14 @@ Import from `query`. The [SQL guide](docs/README.md) covers the language itself.
 | `Statement::parse(sql)` | A parsed query, to run any number of times. |
 | `statement.run(&tables, &values, max_pairs)` | The answer as a `Table`. The values replace each `?` in order. |
 
-Each join returns `TooManyRows` before it looks at more than `max_pairs` pairs
-of rows. With equal columns in `ON` or `USING`, only rows with equal keys count
-as pairs. The first table in `FROM` counts as one pair for each of its rows.
+The first table in `FROM` costs one pair per row. Each later join gets its
+own `max_pairs` budget. The engine returns `TooManyRows` before testing a
+pair beyond that limit.
+
+On `main`, chained `USING` joins and integer-to-float equality joins can
+use the [join index](docs/README.md#joins). Only pairs in the same index
+bucket count, including duplicates and candidates that fail a further
+condition. Without an index, every pair counts.
 
 Every table's rows and columns are checked before a query uses the table.
 `BadTable` means that its columns differ in length or hold a cell of another kind.
@@ -41,6 +46,10 @@ Every table's rows and columns are checked before a query uses the table.
 
 `Cell` is `Null`, `Bool(bool)`, `Int(i64)`, `Float(f64)` or `Text(String)`.
 `to_text()` gives the value as text, with `NULL` for null.
+
+On `main`, queries read a NaN in a float column or a `Cell::Float` parameter
+as a null of kind `Float`. The input cells keep their original values.
+Positive and negative infinity remain numbers.
 
 ## Errors
 
