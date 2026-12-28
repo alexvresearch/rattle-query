@@ -8,7 +8,8 @@ from Rattle.query.types use
 from Rattle.query.specs.Binder use
     Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, only, or_text,
     output, outputs, place_of, regroup, table_size, total_kind, using_condition
-from Rattle.query.specs.Cells use known, rounded, settle
+from Rattle.core.specs.Numbers.Decimal use of_integer
+from Rattle.query.specs.Cells use joined, known, rounded, settle
 from Rattle.query.specs.Functions use join_kinds
 from Rattle.query.specs.Keys use
     Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, order_at, rank, row_keys, sorted
@@ -452,6 +453,37 @@ select_rows sql query select given tables limit =
 abbrev pub settled_cells : List Cell → Kind → List Cell
 settled_cells cells kind = map (λ cell. settle cell kind) cells
 
+-- Keep a column's kind open until the first typed value. An integer may
+-- widen to a float when a later row requires it.
+abbrev pub inline_cell : Steps → binder-Scope → Option Kind → Parsed (Option Kind × Cell)
+inline_cell steps scope kind = then_ok (bind steps scope) (λ bound.
+  then_ok (infer bound scope) (λ found.
+    elim (join_kinds kind found) [
+        Err problem ↦ fault (place_of steps) problem
+      | Ok wide ↦ then_ok (known (value_of bound (env_of [] scope.done.now (record { picks = []; size = 0 })) 0))
+          (λ cell. Ok (wide, cell)) ]))
+
+abbrev pub inline_from : ℕ → binder-Scope → ℕ → Option Kind → List Cell → List (List Steps) → Parsed (Option Kind × List Cell)
+inline_from _ _ _ kind cells [] = Ok (kind, cells)
+inline_from index scope at kind cells (row ∷ rest) = elim (get_elem? row index) [
+    None ↦ fault at Problem.ColumnCount
+  | Some steps ↦ then_ok (inline_cell steps scope kind) (λ found.
+      inline_from index scope at found.0 (cells ++ [ found.1 ]) rest) ]
+
+abbrev pub inline_columns_from : List (List Steps) → binder-Scope → ℕ → ℕ → List Steps → Parsed Columns
+inline_columns_from _ _ _ _ [] = Ok []
+inline_columns_from rows scope at index (_ ∷ rest) =
+  then_ok (inline_from index scope at None [] rows) (λ found.
+  let kind = or_text found.0 in
+  let name = joined [ 99, 111, 108, 117, 109, 110 ] (of_integer (pos (index + 1))) in
+  then_ok (inline_columns_from rows scope at (index + 1) rest) (λ more.
+    Ok (record { name = name; kind = kind; cells = settled_cells found.1 kind } ∷ more)))
+
+abbrev pub inline_table : List (List Steps) → binder-Scope → ℕ → Parsed Table
+inline_table rows scope at = elim (get_elem? rows 0) [
+    None ↦ fault at Problem.ColumnCount
+  | Some first ↦ then_ok (inline_columns_from rows scope at 0 first) (λ columns. Ok (table_of columns)) ]
+
 abbrev pub appended : Column-Type → Column-Type → ℕ → Parsed Column-Type
 appended left right at = elim (join_kinds (Some left.kind) (Some right.kind)) [
     Err _ ↦ fault at Problem.WrongKind
@@ -502,6 +534,7 @@ whole_table table query given =
 abbrev pub query_answer : Text → syntax-Query → binder-Scope → List Table → ℕ → Parsed Table
 query_answer sql query scope tables limit = elim query.body [
     syntax-Body.Select it ↦ select_rows sql query it scope tables limit
+  | syntax-Body.Values rows ↦ then_ok (inline_table rows scope query.at) (λ table. whole_table table query scope)
   | syntax-Body.Whole index ↦ then_ok (table_at scope.done.now index query.at) (λ table. whole_table table query scope)
   | syntax-Body.Combine op left right ↦
       then_ok (table_at scope.done.now left query.at) (λ first.

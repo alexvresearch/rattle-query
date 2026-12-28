@@ -209,7 +209,7 @@ pub(crate) fn show(cell: &Cell) -> String
     }
 }
 
-fn joined(a: &str, b: &str) -> String
+pub(crate) fn joined(a: &str, b: &str) -> String
     ensures { result ≡ specs.joined a.now b.now }
 {
     let mut bytes = Vec::with_capacity(a.len());

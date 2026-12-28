@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 ghost { from std.Path use ◌≡◌ };
 ghost { from std.List use ◌++◌ };
-ghost { from RattleGenerated.Prelude use Ok };
+ghost { from RattleGenerated.Prelude use Ok, None, [] };
 
 fn fits(cell: &Cell, kind: Kind) -> bool
     ensures { result ≡ specs.fits cell.now kind }
@@ -748,6 +748,62 @@ fn append(left: &Column, right: &Column, at: usize) -> Result<Column, Error>
     Ok(Column { name: left.name.clone(), kind, cells })
 }
 
+/// A VALUES cell has no input row. Parameters and completed subqueries
+/// are available just as they are in a LIMIT expression.
+fn inline_cell(steps: &[Step], scope: Scope<'_>, kind: Option<Kind>) -> Result<(Option<Kind>, Cell), Error>
+    ensures { result ≡ specs.inline_cell steps.now scope kind }
+{
+    let bound = bind(steps, scope)?;
+    let found = infer(&bound, scope)?;
+    let wide = match crate::functions::join_kinds(kind, found) {
+        Err(problem) => return fault(place_of(steps), problem),
+        Ok(it) => it,
+    };
+    let env = Env { places: &[], picks: &[], right: None, done: scope.done };
+    let cell = crate::cells::owned(value(&bound, env, 0))?;
+    Ok((wide, cell))
+}
+
+fn inline_column(rows: &[Vec<Vec<Step>>], index: usize, scope: Scope<'_>, at: usize)
+    -> Result<(Option<Kind>, Vec<Cell>), Error>
+    ensures { result ≡ specs.inline_from index scope at None [] rows.now }
+{
+    let mut cells = Vec::with_capacity(rows.len());
+    let mut kind = None;
+    for row in rows {
+        let Some(steps) = pick(row, index) else { return fault(at, Problem::ColumnCount); };
+        let (wide, cell) = inline_cell(steps, scope, kind)?;
+        kind = wide;
+        cells.push(cell);
+    }
+    Ok((kind, cells))
+}
+
+/// Settle each column once, after all its expressions have a common kind.
+fn inline_columns(rows: &[Vec<Vec<Step>>], first: &[Vec<Step>], scope: Scope<'_>, at: usize)
+    -> Result<Vec<Column>, Error>
+    ensures { result ≡ specs.inline_columns_from rows.now scope at 0 first.now }
+{
+    let mut columns = Vec::with_capacity(first.len());
+    let mut index = 0usize;
+    for _entry in first {
+        let (found, cells) = inline_column(rows, index, scope, at)?;
+        let kind = or_text(found);
+        index += 1;
+        let name = crate::cells::joined("column", index.to_string().as_str());
+        columns.push(Column { name, kind, cells: settled_cells(&cells, kind) });
+    }
+    Ok(columns)
+}
+
+fn inline_table(rows: &[Vec<Vec<Step>>], scope: Scope<'_>, at: usize) -> Result<Table, Error>
+    ensures { result ≡ specs.inline_table rows.now scope at }
+{
+    let Some(first) = pick(rows, 0) else { return fault(at, Problem::ColumnCount); };
+    let columns = inline_columns(rows, first, scope, at)?;
+    Ok(Table { name: String::new(), columns })
+}
+
 fn settled_cells(cells: &[Cell], kind: Kind) -> Vec<Cell>
     ensures { result ≡ specs.settled_cells cells.now kind }
 {
@@ -829,6 +885,7 @@ fn answer(sql: &[u8], query: &Query, scope: Scope<'_>, tables: &[Table], max_pai
 {
     match &query.body {
         Body::Select(it) => select(sql, query, it, scope, tables, max_pairs),
+        Body::Values(rows) => whole(&inline_table(rows, scope, query.at)?, query, scope),
         Body::Whole(index) => whole(table_at(scope.done, *index, query.at)?, query, scope),
         Body::Combine(op, left, right) => {
             let first = table_at(scope.done, *left, query.at)?;

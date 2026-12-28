@@ -39,6 +39,37 @@ as it does in arithmetic. For example, `CAST('nan' AS REAL) = 1` gives
 nulls, do not match in equality joins and do not contribute to `COUNT(x)`.
 Positive and negative infinity keep their usual order.
 
+## Inline rows
+
+On `main` (unreleased), `VALUES` creates a table directly in a query.
+Each parenthesized row must have the same positive number of expressions.
+Rows keep their written order and duplicates. Columns are named `column1`,
+`column2` and so on.
+
+```sql
+VALUES (2, 'Ben'), (1, 'Ada'), (2, 'Ben')
+```
+
+Use the table in a subquery, join, set operation or `WITH` clause. For
+example, this query puts the two customers in price order.
+
+```sql
+WITH prices AS (VALUES ('Ada', 2), ('Ben', 3))
+SELECT column1, column2 FROM prices ORDER BY column2
+```
+
+For a reusable fixture, parse `VALUES (?, NULL), (?, NULL)` once with
+[`Statement::parse`](../API.md#run-a-query). Each run infers a common kind
+for each column from that run's expressions. Integers and floats together
+give a float column. Untyped nulls fit any kind. A column of only untyped
+nulls defaults to text. Use `CAST(NULL AS INTEGER)` to give a null a kind.
+A row can contain scalar expressions and subqueries. It has no input
+columns of its own and cannot contain an aggregate directly.
+
+The parser reports `ColumnCount` at the opening parenthesis of a row with
+the wrong width. Evaluation checks columns from left to right and reports
+`WrongKind` at an incompatible expression.
+
 ## Operators
 
 From the loosest to the tightest:

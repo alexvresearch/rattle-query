@@ -712,6 +712,21 @@ runner-settled_cells = record {
   loop-cell = λ now. now.output ++ specs.settled_cells now.cell-iterator now.kind ≡ specs.settled_cells now.cells.now now.kind;
 }
 
+abbrev pub runner-inline_column : goal.runner-inline_column-given {0}
+runner-inline_column = record {
+  loop-row = λ now. specs.inline_from now.index now.scope now.at now.kind now.cells now.row-iterator
+    ≡ specs.inline_from now.index now.scope now.at None [] now.rows.now;
+}
+
+abbrev pub runner-inline_columns : goal.runner-inline_columns-given {0}
+runner-inline_columns = record {
+  loop-_entry = λ now. record {
+    size : now.index + length now._entry-iterator ≡ length now.first.now;
+    value : specs.then_ok (specs.inline_columns_from now.rows.now now.scope now.at now.index now._entry-iterator)
+      (λ rest. Ok (now.columns ++ rest)) ≡ specs.inline_columns_from now.rows.now now.scope now.at 0 now.first.now;
+  };
+}
+
 abbrev pub runner-stacked : goal.runner-stacked-given {0}
 runner-stacked = record {
   loop-column = λ now. record {
@@ -772,10 +787,16 @@ parser-items = record {
     ≡ specs.parse_items now.tokens.now (specs.readers now.tokens.now now.depth) now.args.from;
 }
 
-abbrev pub parser-grouping : goal.parser-grouping-given {0}
-parser-grouping = record {
+abbrev pub parser-value_rows : goal.parser-value_rows-given {0}
+parser-value_rows = record {
+  loop-_token = λ now. specs.more_items now.tokens.now (specs.parse_value_row now.tokens.now (specs.readers now.tokens.now now.depth) (Some now.width)) now._token-iterator now.draft now.rows
+    ≡ specs.parse_value_rows now.tokens.now (specs.readers now.tokens.now now.depth) now.args.from;
+}
+
+abbrev pub parser-plain_list : goal.parser-plain_list-given {0}
+parser-plain_list = record {
   loop-_token = λ now. specs.more_items now.tokens.now (specs.parse_plain now.tokens.now (specs.readers now.tokens.now now.depth)) now._token-iterator now.draft now.groups
-    ≡ specs.parse_grouping now.tokens.now (specs.readers now.tokens.now now.depth) now.args.from;
+    ≡ specs.plain_list now.tokens.now (specs.readers now.tokens.now now.depth) now.args.from;
 }
 
 abbrev pub parser-ordering : goal.parser-ordering-given {0}
@@ -885,7 +906,16 @@ abbrev pub parser-condition-size : goal.parser-condition-size-type
 parser-condition-size = λ _ depth _ _. depth * 12 + 3
 
 abbrev pub parser-grouping-size : goal.parser-grouping-size-type
-parser-grouping-size = λ _ depth _. depth * 12 + 3
+parser-grouping-size = λ _ depth _. depth * 12 + 4
+
+abbrev pub parser-plain_list-size : goal.parser-plain_list-size-type
+parser-plain_list-size = λ _ depth _. depth * 12 + 3
+
+abbrev pub parser-value_row-size : goal.parser-value_row-size-type
+parser-value_row-size = λ _ depth _ _. depth * 12 + 4
+
+abbrev pub parser-value_rows-size : goal.parser-value_rows-size-type
+parser-value_rows-size = λ _ depth _. depth * 12 + 5
 
 abbrev pub parser-ordering-size : goal.parser-ordering-size-type
 parser-ordering-size = λ _ depth _. depth * 12 + 3

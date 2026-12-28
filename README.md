@@ -16,6 +16,7 @@
 **rattle-query** is a SQL engine for [Rattle](https://github.com/anthropics/rattle)
 programs. Give it tables and a `SELECT`, and it returns a table.
 
+- [**Inline rows**](docs/README.md#inline-rows) on `main` with `VALUES (2, 'Ben'), (1, 'Ada')`
 - **Joins**: `INNER`, `LEFT`, `RIGHT`, `FULL` and `CROSS`, with `ON` or `USING`
 - **Groups**: `GROUP BY`, `HAVING`, `DISTINCT` and `FILTER` inside aggregates
 - **Subqueries**: `WITH`, `IN`, `EXISTS`, in `FROM` and as one value

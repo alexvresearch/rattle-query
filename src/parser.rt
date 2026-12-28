@@ -166,6 +166,7 @@ fn is_query(tokens: &[Lexeme], at: usize) -> bool
     ensures { result ≡ specs.starts_query tokens.now at }
 {
     is_key(tokens, at, Key::Select) || is_key(tokens, at, Key::With)
+        || (values_word(tokens, at) && is_mark(tokens, next(tokens, at), Mark::Open))
 }
 
 fn fail(tokens: &[Lexeme], at: usize, problem: Problem) -> Error
@@ -988,7 +989,44 @@ fn intersection(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, 
     Ok(left)
 }
 
-/// One SELECT, or a whole query in parentheses.
+/// Keep VALUES available as an identifier outside a query start.
+fn values_word(tokens: &[Lexeme], at: usize) -> bool
+    ensures { result ≡ specs.values_word tokens.now at }
+{
+    same(word(tokens, at).as_str(), "VALUES")
+}
+
+fn value_row(tokens: &[Lexeme], depth: usize, width: Option<usize>, from: Draft) -> Result<(Draft, Vec<Vec<Step>>), Error>
+    ensures { result ≡ specs.parse_value_row tokens.now (specs.readers tokens.now depth) width from }
+{
+    let at = from.at;
+    let start = want_mark(tokens, at, Mark::Open, Wanted::Open)?;
+    let (draft, row) = plain_list(tokens, depth, moved(from, start))?;
+    let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
+    if let Some(n) = width {
+        if row.len() != n { return Err(fail(tokens, at, Problem::ColumnCount)); }
+    }
+    Ok((moved(draft, end), row))
+}
+
+fn value_rows(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Vec<Vec<Step>>>), Error>
+    ensures { result ≡ specs.parse_value_rows tokens.now (specs.readers tokens.now depth) from }
+{
+    let (mut draft, first) = value_row(tokens, depth, None, from)?;
+    let width = first.len();
+    let mut rows = Vec::new();
+    rows.push(first);
+    for _token in tokens {
+        if !is_mark(tokens, draft.at, Mark::Comma) { return Ok((draft, rows)); }
+        let start = next(tokens, draft.at);
+        let (after, more) = value_row(tokens, depth, Some(width), moved(draft, start))?;
+        rows.push(more);
+        draft = after;
+    }
+    Ok((draft, rows))
+}
+
+/// One SELECT, a VALUES relation or a query in parentheses.
 fn core(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), Error>
     ensures { result ≡ specs.parse_core tokens.now (specs.readers tokens.now depth) from }
 {
@@ -996,6 +1034,11 @@ fn core(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), E
         let start = next(tokens, from.at);
         let (inside, index) = nested(tokens, depth, moved(from, start))?;
         return Ok((inside, Body::Whole(index)));
+    }
+    if values_word(tokens, from.at) {
+        let start = next(tokens, from.at);
+        let (draft, rows) = value_rows(tokens, depth, moved(from, start))?;
+        return Ok((draft, Body::Values(rows)));
     }
     let one = want_key(tokens, from.at, Key::Select, Wanted::Select)?;
     let distinct = is_key(tokens, one, Key::Distinct);
@@ -1190,10 +1233,17 @@ fn column_names(tokens: &[Lexeme], start: usize) -> Result<(usize, Vec<String>),
 fn grouping(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Vec<Step>>), Error>
     ensures { result ≡ specs.parse_grouping tokens.now (specs.readers tokens.now depth) from }
 {
-    let mut groups = Vec::new();
-    if !is_key(tokens, from.at, Key::Group) { return Ok((from, groups)); }
+    if !is_key(tokens, from.at, Key::Group) { return Ok((from, Vec::new())); }
     let start = want_key(tokens, next(tokens, from.at), Key::By, Wanted::By)?;
-    let (mut draft, first) = plain(tokens, depth, moved(from, start))?;
+    plain_list(tokens, depth, moved(from, start))
+}
+
+/// Nonempty expressions without aggregates, shared by GROUP BY and VALUES.
+fn plain_list(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Vec<Step>>), Error>
+    ensures { result ≡ specs.plain_list tokens.now (specs.readers tokens.now depth) from }
+{
+    let mut groups = Vec::new();
+    let (mut draft, first) = plain(tokens, depth, from)?;
     groups.push(first);
     for _token in tokens {
         if !is_mark(tokens, draft.at, Mark::Comma) { return Ok((draft, groups)); }

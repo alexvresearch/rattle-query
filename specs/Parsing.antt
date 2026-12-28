@@ -112,9 +112,6 @@ is_key tokens at wanted = eqb (key_number (key_of tokens at)) (key_number wanted
 abbrev pub is_mark : Tokens → ℕ → lexer-Mark → Bool
 is_mark tokens at wanted = elim (mark_of tokens at) [ Some it ↦ eqb (mark_number it) (mark_number wanted) | None ↦ false ]
 
-abbrev pub starts_query : Tokens → ℕ → Bool
-starts_query tokens at = is_key tokens at lexer-Key.Select || is_key tokens at lexer-Key.With
-
 abbrev pub mistake : Tokens → ℕ → Problem → Error
 mistake tokens at problem = record { at = offset_at tokens at; problem = problem }
 
@@ -130,6 +127,16 @@ want_key tokens at wanted name = cond (is_key tokens at wanted) (Ok (next_at tok
 
 abbrev pub want_mark : Tokens → ℕ → lexer-Mark → Wanted → Parsed ℕ
 want_mark tokens at wanted name = cond (is_mark tokens at wanted) (Ok (next_at tokens at)) (expected tokens at name)
+
+abbrev pub word_at : Tokens → ℕ → Text
+word_at tokens at = elim (token_at tokens at) [ lexer-Token.Word _ text ↦ spelling (raised text) | _ ↦ [] ]
+
+abbrev pub values_word : Tokens → ℕ → Bool
+values_word tokens at = same (word_at tokens at) [ 86, 65, 76, 85, 69, 83 ]
+
+abbrev pub starts_query : Tokens → ℕ → Bool
+starts_query tokens at = is_key tokens at lexer-Key.Select || is_key tokens at lexer-Key.With
+  || (values_word tokens at && is_mark tokens (next_at tokens at) lexer-Mark.Open)
 
 abbrev pub want_open : Tokens → ℕ → Parsed ℕ
 want_open tokens at = want_mark tokens at lexer-Mark.Open Wanted.Open
@@ -265,9 +272,6 @@ negated draft denied at = cond denied (pushed draft (syntax-Op.Unary syntax-Unar
 
 abbrev pub past_not : Tokens → ℕ → Bool → ℕ
 past_not tokens at denied = cond denied (next_at tokens at) at
-
-abbrev pub word_at : Tokens → ℕ → Text
-word_at tokens at = elim (token_at tokens at) [ lexer-Token.Word _ text ↦ spelling (raised text) | _ ↦ [] ]
 
 abbrev pub parse_kind : Tokens → ℕ → Parsed Kind
 parse_kind tokens at =
@@ -734,10 +738,26 @@ parse_ordering tokens read draft = cond (is_key tokens draft.at lexer-Key.Order)
 abbrev pub Bodied : Type 0
 Bodied = Draft × syntax-Body
 
--- One SELECT, or a whole query in parentheses.
+abbrev pub plain_list : Tokens → Readers → Draft → Parsed (Draft × List Steps)
+plain_list tokens read = some_items tokens (parse_plain tokens read)
+
+abbrev pub parse_value_row : Tokens → Readers → Option ℕ → Draft → Parsed (Draft × List Steps)
+parse_value_row tokens read width draft = then_ok (want_open tokens draft.at) (λ start.
+  then_ok (plain_list tokens read (moved draft start)) (λ row.
+  then_ok (want_close tokens row.0.at) (λ end.
+    cond (elim width [ None ↦ true | Some n ↦ eqb (length row.1) n ])
+      (Ok (moved row.0 end, row.1)) (Err (mistake tokens draft.at Problem.ColumnCount)))))
+
+abbrev pub parse_value_rows : Tokens → Readers → Draft → Parsed (Draft × List (List Steps))
+parse_value_rows tokens read draft = then_ok (parse_value_row tokens read None draft) (λ first.
+  more_items tokens (parse_value_row tokens read (Some (length first.1))) tokens first.0 [ first.1 ])
+
+-- One SELECT, a VALUES relation or a query in parentheses.
 abbrev pub parse_core : Tokens → Readers → Draft → Parsed Bodied
 parse_core tokens read draft = cond (is_mark tokens draft.at lexer-Mark.Open)
   (then_ok (parse_nested tokens read (moved draft (next_at tokens draft.at))) (λ inside. Ok (inside.0, syntax-Body.Whole inside.1)))
+  (cond (values_word tokens draft.at)
+    (then_ok (parse_value_rows tokens read (moved draft (next_at tokens draft.at))) (λ rows. Ok (rows.0, syntax-Body.Values rows.1)))
   (then_ok (want_key tokens draft.at lexer-Key.Select Wanted.Select) (λ one.
    then_ok (parse_items tokens read (moved draft (skip_key tokens (skip_key tokens one lexer-Key.Distinct) lexer-Key.All))) (λ items.
    then_ok (parse_sources tokens read items.0) (λ sources.
@@ -745,7 +765,7 @@ parse_core tokens read draft = cond (is_mark tokens draft.at lexer-Mark.Open)
    then_ok (parse_grouping tokens read filter.0) (λ groups.
    then_ok (parse_having tokens read groups.0) (λ having.
      Ok (having.0, syntax-Body.Select (record {
-       distinct = is_key tokens one lexer-Key.Distinct; items = items.1; sources = sources.1; filter = filter.1; groups = groups.1; having = having.1 })))))))))
+       distinct = is_key tokens one lexer-Key.Distinct; items = items.1; sources = sources.1; filter = filter.1; groups = groups.1; having = having.1 }))))))))))
 
 -- Seal a query's body with its aggregates, and give the query's number.
 abbrev pub sealed : Draft → syntax-Body → List syntax-Order → Steps → Steps → ℕ → Draft × ℕ

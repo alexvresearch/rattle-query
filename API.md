@@ -70,7 +70,7 @@ Positive and negative infinity remain numbers.
 | `NotGrouped` | A column that is neither grouped nor inside an aggregate. |
 | `MisplacedAggregate` | An aggregate in `WHERE` or inside another one. |
 | `Position` | A number in `GROUP BY` or `ORDER BY` that selects no column. |
-| `ColumnCount` | A subquery or a set operation with the wrong number of columns. |
+| `ColumnCount` | A subquery, set operation or [`VALUES` row](docs/README.md#inline-rows) with the wrong number of columns. |
 | `RowCount` | A subquery used as one value that returned several rows. |
 | `MissingParameter` | A `?` without a value. |
 | `Limit` | A `LIMIT` or `OFFSET` that isn't a whole number from zero. |

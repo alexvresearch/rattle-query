@@ -2,6 +2,10 @@
 
 ## Unreleased (main)
 
+- Create [inline tables](docs/README.md#inline-rows) with `VALUES` in a
+  standalone query, subquery, join, set operation or `WITH` clause. Prepared
+  queries infer column kinds again for each set of parameter values.
+
 - Match [literal wildcards](docs/README.md#literal-wildcards) with `LIKE`
   and `ILIKE` using `ESCAPE`. If you match every `Problem` variant,
   add a case for `InvalidEscape`. Use `AS escape` for a column alias

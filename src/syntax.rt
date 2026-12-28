@@ -123,6 +123,7 @@ pub(crate) enum SetOp { UnionAll, Union, Intersect, Except }
 #[derive(Clone, Debug, Drop)]
 pub(crate) enum Body {
     Select(Select),
+    Values(Vec<Vec<Vec<Step>>>),
     /// The rows of an earlier query.
     Whole(usize),
     Combine(SetOp, usize, usize),

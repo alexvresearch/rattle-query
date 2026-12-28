@@ -8,6 +8,7 @@ what a complete `SELECT` covers.
 
 | Area | Supported | Limits |
 | --- | --- | --- |
+| Inline rows on `main` (unreleased) | [`VALUES`](docs/README.md#inline-rows) with expressions, parameters and subqueries | One width for all rows and one kind per column |
 | Joins | Inner, left, right, full and cross, with `ON` or `USING` | No `NATURAL` |
 | Groups | `GROUP BY`, `HAVING`, `DISTINCT`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `FILTER` | No `ROLLUP` or `GROUPING SETS` |
 | Groups on `main` (unreleased) | [`BOOL_AND` and `BOOL_OR`](docs/README.md#aggregates) with `DISTINCT` and `FILTER` | Boolean inputs only |
@@ -24,7 +25,7 @@ what a complete `SELECT` covers.
 2. Window functions, such as `ROW_NUMBER() OVER (PARTITION BY …)`.
 3. Dates and timestamps.
 4. Subqueries that use the outer row.
-5. More functions and aggregates, and `VALUES`.
+5. More functions and aggregates.
 6. A proof that a join on equal columns gives the same rows as testing every pair.
 
 ## Not planned

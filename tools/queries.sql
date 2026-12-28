@@ -48,3 +48,10 @@ SELECT '日%本' LIKE '_🥝%_' ESCAPE '🥝', '🥝' LIKE '🥝🥝' ESCAPE '�
 SELECT 'a%' LIKE 'a%%' ESCAPE '%', 'a_' LIKE 'a__' ESCAPE '_', '日本x' LIKE '%_x' ESCAPE '!';
 SELECT NULL LIKE 'a' ESCAPE '!', 'a' NOT LIKE NULL ESCAPE '!', 'b' LIKE 'b' ESCAPE NULL;
 SELECT s, s LIKE '%!%%' ESCAPE '!', s NOT LIKE '%!_%' ESCAPE '!' FROM a;
+VALUES (2, 'Ben'), (1, 'Ada'), (2, 'Ben');
+SELECT column1 FROM (VALUES (4), (1), (4)) AS nums ORDER BY column1;
+WITH prices AS (VALUES ('Ada', 2), ('Ben', 3)) SELECT column1, column2 FROM prices ORDER BY column2;
+SELECT 2 IN (VALUES (1), (2)), (VALUES (9));
+SELECT * FROM (VALUES (NULL, 1), (4, NULL), (5, 0.5));
+VALUES (1) UNION ALL SELECT 2;
+VALUES (1 + 2, COALESCE(NULL, 'x')), ((SELECT 4), 'y');
