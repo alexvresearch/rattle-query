@@ -14,7 +14,7 @@ pub(crate) enum Binary {
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub(crate) enum Function {
     Abs, Ceil, Coalesce, Concat, Floor, Greatest, Least, Length, Lower, LTrim,
-    NullIf, Replace, Round, RTrim, Sqrt, Substr, Trim, Upper, Instr,
+    NullIf, Replace, Round, RTrim, Sqrt, Substr, Trim, Upper, Instr, EscapedLike, EscapedILike,
 }
 
 #[derive(Clone, Debug, PartialEq, Drop)]

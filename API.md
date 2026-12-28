@@ -65,6 +65,7 @@ Positive and negative infinity remain numbers.
 | `UnknownTable`, `UnknownColumn`, `UnknownFunction` | A name that nothing has. |
 | `AmbiguousColumn` | A name that several columns have. |
 | `Arguments` | A function called with the wrong number of arguments. |
+| `InvalidEscape` (unreleased) | [`ESCAPE`](docs/README.md#literal-wildcards) has a length other than one character, or the pattern ends with an unpaired escape. |
 | `WrongKind` | A value of the wrong kind, such as text in a sum. |
 | `NotGrouped` | A column that is neither grouped nor inside an aggregate. |
 | `MisplacedAggregate` | An aggregate in `WHERE` or inside another one. |

@@ -684,6 +684,8 @@ fn function_number(it: Function) -> usize
         Function::Trim => 16,
         Function::Upper => 17,
         Function::Instr => 18,
+        Function::EscapedLike => 19,
+        Function::EscapedILike => 20,
     }
 }
 

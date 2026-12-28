@@ -2,6 +2,11 @@
 
 ## Unreleased (main)
 
+- Match [literal wildcards](docs/README.md#literal-wildcards) with `LIKE`
+  and `ILIKE` using `ESCAPE`. If you match every `Problem` variant,
+  add a case for `InvalidEscape`. Use `AS escape` for a column alias
+  immediately after a pattern.
+
 - [`BOOL_AND` and `BOOL_OR`](docs/README.md#aggregates) summarize boolean
   expressions across rows. They skip nulls and return null if no values remain.
 

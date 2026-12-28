@@ -415,7 +415,7 @@ fn follow(tokens: &[Lexeme], depth: usize, found: Infix, from: Draft) -> Result<
         }
         Infix::Like(op, not) => {
             let start = past_not(tokens, one, not);
-            compared(tokens, depth, op, 4, not, at, moved(from, start))
+            like_test(tokens, depth, op, not, at, moved(from, start))
         }
     }
 }
@@ -432,6 +432,20 @@ fn compared(tokens: &[Lexeme], depth: usize, op: Binary, level: u8, not: bool, a
 {
     let right = expression(tokens, depth, level, from)?;
     Ok(negated(push(right, Op::Binary(op), at), not, at))
+}
+
+/// Keep ESCAPE contextual so it still works as a column name.
+fn like_test(tokens: &[Lexeme], depth: usize, op: Binary, not: bool, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_like tokens.now (specs.readers tokens.now depth) op not at from }
+{
+    let pattern = expression(tokens, depth, 4, from)?;
+    let place = pattern.at;
+    if same(word(tokens, place).as_str(), "ESCAPE") {
+        let marker = expression(tokens, depth, 4, moved(pattern, next(tokens, place)))?;
+        let function = match op { Binary::ILike => Function::EscapedILike, _ => Function::EscapedLike };
+        return Ok(negated(push(marker, Op::Call(function, 3), offset(tokens, place)), not, at));
+    }
+    Ok(negated(push(pattern, Op::Binary(op), at), not, at))
 }
 
 /// After BETWEEN: low AND high.

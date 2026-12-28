@@ -49,7 +49,7 @@ pub(crate) fn same(left: &str, right: &str) -> bool
     PartialEq::eq(&left, &right)
 }
 
-fn raise(byte: u8) -> u8
+pub(crate) fn raise(byte: u8) -> u8
     ensures { result ≡ specs.raise byte }
 {
     if byte >= b'a' && byte <= b'z' { byte - 32 } else { byte }

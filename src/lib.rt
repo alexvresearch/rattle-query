@@ -69,6 +69,8 @@ pub enum Problem {
     Arguments,
     /// A value of the wrong kind, such as text in a sum.
     WrongKind,
+    /// ESCAPE needs one character and a complete escape sequence.
+    InvalidEscape,
     /// A column that is neither grouped nor inside an aggregate.
     NotGrouped,
     /// An aggregate where none is allowed, such as in WHERE or inside another one.

@@ -60,6 +60,28 @@ An operator with a null gives null, except that `FALSE AND NULL` is false,
 In a `LIKE` pattern `%` stands for any text and `_` for one character. `LIKE`
 tells capitals apart and `ILIKE` doesn't, for ASCII letters.
 
+### Literal wildcards
+
+On `main` (unreleased), add `ESCAPE` to `LIKE`, `NOT LIKE`, `ILIKE` or
+`NOT ILIKE` to quote the next character in the pattern. With `!` as the
+escape character, `!%` matches a percent sign, `!_` matches an underscore
+and `!!` matches an exclamation mark. Without `ESCAPE` no character quotes
+the next one.
+
+```sql
+SELECT '100%' LIKE '100!%' ESCAPE '!', '1000' LIKE '100!%' ESCAPE '!'
+-- true, false
+```
+
+The escape expression can be a parameter, as in `SELECT ? LIKE ? ESCAPE ?`.
+It must evaluate to one Unicode code point. Even with `ILIKE`, the escape
+character itself is recognized exactly before ASCII case folding. All
+three operands must be text or null. A null operand gives null.
+
+An empty or multi-character escape or an unpaired escape at the end of
+the pattern raises [`InvalidEscape`](../API.md#errors) at the `ESCAPE`
+keyword when the expression runs.
+
 ## Functions
 
 | Functions | Result |
@@ -186,7 +208,9 @@ are equal keep their order.
 ## Differences from SQLite
 
 - Values of different kinds are an error. SQLite compares and adds them anyway.
-- `LIKE` tells capitals apart.
+- `LIKE` tells capitals apart. Use `ILIKE` for ASCII case-insensitive matching.
+- A trailing unpaired escape raises `InvalidEscape` on `main`. SQLite 3.49.1
+  returns false for `'a' LIKE 'a!' ESCAPE '!'`.
 - An integer sum that doesn't fit is an error, as in SQLite. So is an integer
   `+`, where SQLite turns to floats.
 - A column that is neither grouped nor inside an aggregate is an error.

@@ -15,6 +15,7 @@ what a complete `SELECT` covers.
 | Sets | `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` | No `INTERSECT ALL` or `EXCEPT ALL` |
 | Types | 64-bit integers and floats, text, booleans | No dates or decimals |
 | Text on `main` (unreleased) | [Find text with `INSTR`](docs/README.md#functions) and trim character sets with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
+| Patterns on `main` (unreleased) | [`LIKE` and `ILIKE` with `ESCAPE`](docs/README.md#literal-wildcards) | One Unicode code point as the escape |
 | Speed | Joins on equal columns use an index | One thread. See the [benchmarks](benches/README.md) |
 
 ## Next
@@ -23,7 +24,7 @@ what a complete `SELECT` covers.
 2. Window functions, such as `ROW_NUMBER() OVER (PARTITION BY …)`.
 3. Dates and timestamps.
 4. Subqueries that use the outer row.
-5. More functions and aggregates, `VALUES` and `LIKE … ESCAPE`.
+5. More functions and aggregates, and `VALUES`.
 6. A proof that a join on equal columns gives the same rows as testing every pair.
 
 ## Not planned

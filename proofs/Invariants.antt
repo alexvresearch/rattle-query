@@ -133,6 +133,15 @@ functions-replaced = record {
   };
 }
 
+abbrev pub functions-escaped_match : goal.functions-escaped_match-given {0}
+functions-escaped_match = record {
+  loop-byte = λ now. record {
+    size : now.at + length now.byte-iterator ≡ length now.pattern.now;
+    value : specs.escaped_steps now.text.now now.pattern.now now.marker.now now.fold now.reached now.at now.skip now.quoted now.byte-iterator
+      ≡ specs.escaped_match now.text.now now.pattern.now now.marker.now now.fold;
+  };
+}
+
 abbrev pub functions-search : goal.functions-search-given {0}
 functions-search = record {
   loop-byte = λ now. record {
@@ -802,6 +811,9 @@ parser-nested-size = λ _ depth _. depth * 12 + 1
 
 abbrev pub parser-compared-size : goal.parser-compared-size-type
 parser-compared-size = λ _ depth _ _ _ _ _. depth * 12 + 1
+
+abbrev pub parser-like_test-size : goal.parser-like_test-size-type
+parser-like_test-size = λ _ depth _ _ _ _. depth * 12 + 1
 
 abbrev pub parser-limits-size : goal.parser-limits-size-type
 parser-limits-size = λ _ depth _ _. depth * 12 + 1

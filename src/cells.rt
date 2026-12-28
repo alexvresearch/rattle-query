@@ -258,7 +258,7 @@ pub(crate) fn like(text: &[u8], pattern: &[u8]) -> bool
     flag(&reached, text.len())
 }
 
-fn first_reached(size: usize) -> Vec<bool>
+pub(crate) fn first_reached(size: usize) -> Vec<bool>
     ensures { result ≡ specs.first_reached size }
 {
     let mut reached = Vec::with_capacity(size);
@@ -267,7 +267,7 @@ fn first_reached(size: usize) -> Vec<bool>
     reached
 }
 
-fn after_byte(reached: &[bool], text: &[u8], byte: u8) -> Vec<bool>
+pub(crate) fn after_byte(reached: &[bool], text: &[u8], byte: u8) -> Vec<bool>
     ensures { result ≡ specs.after_byte reached.now text.now byte }
 {
     let mut next = Vec::with_capacity(reached.len());
@@ -280,7 +280,7 @@ fn after_byte(reached: &[bool], text: &[u8], byte: u8) -> Vec<bool>
     next
 }
 
-fn after_any(reached: &[bool]) -> Vec<bool>
+pub(crate) fn after_any(reached: &[bool]) -> Vec<bool>
     ensures { result ≡ specs.after_any reached.now }
 {
     let mut next = Vec::with_capacity(reached.len());
@@ -292,7 +292,7 @@ fn after_any(reached: &[bool]) -> Vec<bool>
     next
 }
 
-fn after_char(reached: &[bool], text: &[u8]) -> Vec<bool>
+pub(crate) fn after_char(reached: &[bool], text: &[u8]) -> Vec<bool>
     ensures { result ≡ specs.after_char reached.now text.now }
 {
     let mut next = Vec::with_capacity(reached.len());
@@ -319,7 +319,7 @@ fn ends_char(text: &[u8], place: usize) -> bool
     }
 }
 
-fn flag(flags: &[bool], place: usize) -> bool
+pub(crate) fn flag(flags: &[bool], place: usize) -> bool
     ensures { result ≡ specs.flag flags.now place }
 {
     match pick(flags, place) { Some(it) => *it, None => false }

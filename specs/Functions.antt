@@ -6,8 +6,8 @@ from Rattle.core.specs.Numbers.Int use least
 from Rattle.core.specs.Traits.Cmp use Ordering, list_eq
 from Rattle.query.types use Cell, Error, Kind, Problem
 from Rattle.query.types use cells-Item, syntax-Function
-from Rattle.query.specs.Cells use Answer, Outcome, char_size, compare, concat, give, is_null, known, maybe, real, rounded, starts
-from Rattle.query.specs.Lexing use Text, between, go, raised, spelling, strip, then_ok
+from Rattle.query.specs.Cells use Answer, Outcome, after_any, after_byte, after_char, first_reached, flag, char_size, compare, concat, give, is_null, known, maybe, real, rounded, starts
+from Rattle.query.specs.Lexing use Text, between, go, raise, raised, spelling, strip, then_ok
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIeee.Compare use lt
 from RattleIeee.Float use Float, binary64, neg
@@ -27,6 +27,8 @@ accepts syntax-Function.Coalesce n = leb 1 n
 accepts syntax-Function.Concat n = leb 1 n
 accepts syntax-Function.Greatest n = leb 1 n
 accepts syntax-Function.Least n = leb 1 n
+accepts syntax-Function.EscapedLike n = eqb n 3
+accepts syntax-Function.EscapedILike n = eqb n 3
 accepts syntax-Function.Instr n = eqb n 2
 accepts syntax-Function.NullIf n = eqb n 2
 accepts syntax-Function.Replace n = eqb n 3
@@ -170,6 +172,44 @@ replace cells = elim (get_elem? cells 0) [
         None ↦ Err Problem.WrongKind
       | Some new ↦ replace_cells text.now old.now new.now ] ] ]
 
+-- Only an unquoted wildcard moves by an arbitrary span or character.
+abbrev pub pattern_byte : Text → List Bool → ℕ → Bool → Bool → List Bool
+pattern_byte text reached b quoted fold =
+  cond (not quoted && eqb b 37) (after_any reached)
+    (cond (not quoted && eqb b 95) (after_char reached text)
+      (after_byte reached text (cond fold (raise b) b)))
+
+-- Match the marker before case folding. Skip its continuation bytes, then
+-- read the next character literally. A pending quote at the end is invalid.
+abbrev pub escaped_steps : Text → Text → Text → Bool → List Bool → ℕ → ℕ → Bool → Text → Outcome
+escaped_steps text _ _ _ reached _ _ quoted [] =
+  cond quoted (Err Problem.InvalidEscape) (Ok (Cell.Bool (flag reached (length text))))
+escaped_steps text pattern marker fold reached at skip quoted (b ∷ rest) =
+  cond (ltb 0 skip) (escaped_steps text pattern marker fold reached (at + 1) (skip - 1) quoted rest)
+    (cond (not quoted && begins (between pattern at (length pattern)) marker)
+      (escaped_steps text pattern marker fold reached (at + 1) (length marker - 1) true rest)
+      (escaped_steps text pattern marker fold (pattern_byte text reached b quoted fold) (at + 1) skip false rest))
+
+abbrev pub escaped_match : Text → Text → Text → Bool → Outcome
+escaped_match text pattern marker fold =
+  escaped_steps text pattern marker fold (first_reached (length text)) 0 0 false pattern
+
+abbrev pub escaped_cells : Cell → Cell → Cell → Bool → Outcome
+escaped_cells (Cell.Text text) (Cell.Text pattern) (Cell.Text marker) fold =
+  cond (eqb (characters marker) 1)
+    (escaped_match (cond fold (raised text) text) pattern marker fold)
+    (Err Problem.InvalidEscape)
+escaped_cells _ _ _ _ = Err Problem.WrongKind
+
+abbrev pub escaped : Cells → Bool → Outcome
+escaped cells fold = elim (get_elem? cells 0) [
+    None ↦ Err Problem.WrongKind
+  | Some text ↦ elim (get_elem? cells 1) [
+      None ↦ Err Problem.WrongKind
+    | Some pattern ↦ elim (get_elem? cells 2) [
+        None ↦ Err Problem.WrongKind
+      | Some marker ↦ escaped_cells text.now pattern.now marker.now fold ] ] ]
+
 -- Every argument, or the first error among them.
 abbrev pub all_known : List cells-Item → Result Cells Error
 all_known [] = Ok []
@@ -257,6 +297,8 @@ on_arguments syntax-Function.Concat cells = Ok (concatenated cells)
 on_arguments syntax-Function.Greatest cells = Ok (extreme cells Ordering.Greater)
 on_arguments syntax-Function.Least cells = Ok (extreme cells Ordering.Less)
 on_arguments syntax-Function.NullIf cells = Ok (null_if cells)
+on_arguments syntax-Function.EscapedLike cells = cond (any_null cells) (Ok Cell.Null) (escaped cells false)
+on_arguments syntax-Function.EscapedILike cells = cond (any_null cells) (Ok Cell.Null) (escaped cells true)
 on_arguments syntax-Function.Instr cells = cond (any_null cells) (Ok Cell.Null) (instr cells)
 on_arguments syntax-Function.Substr cells = cond (any_null cells) (Ok Cell.Null) (substr cells)
 on_arguments syntax-Function.Replace cells = cond (any_null cells) (Ok Cell.Null) (replace cells)
@@ -331,6 +373,8 @@ answer syntax-Function.NullIf kinds = then_ok (shared kinds) (λ _. Ok (kind_at 
 answer syntax-Function.Substr kinds =
   then_ok (is_or_null (kind_at kinds 0) Kind.Text) (λ _. then_ok (all_are (drop 1 kinds) Kind.Int) (λ _. Ok (Some Kind.Text)))
 answer syntax-Function.Replace kinds = texts kinds Kind.Text
+answer syntax-Function.EscapedLike kinds = texts kinds Kind.Bool
+answer syntax-Function.EscapedILike kinds = texts kinds Kind.Bool
 answer syntax-Function.Instr kinds = texts kinds Kind.Int
 answer syntax-Function.Length kinds = texts kinds Kind.Int
 answer syntax-Function.Lower kinds = texts kinds Kind.Text

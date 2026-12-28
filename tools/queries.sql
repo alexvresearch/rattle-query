@@ -43,3 +43,8 @@ SELECT COUNT(*) FROM b JOIN a ON a.x = b.id AND b.id = a.k;
 SELECT COUNT(*) FROM a JOIN b ON a.x = b.id OR b.id = a.k;
 SELECT INSTR('🥝日本日本', '日本'), INSTR('aaab', 'aab'), INSTR('', ''), INSTR('', 'x'), INSTR('A', 'a');
 SELECT INSTR(s, '本'), INSTR(s, 'a'), INSTR(s, ''), INSTR(s, NULL) FROM a;
+SELECT 'a_b' LIKE 'a!_b' ESCAPE '!', 'axb' NOT LIKE 'a!_b' ESCAPE '!', 'a!b' LIKE 'a!!b' ESCAPE '!';
+SELECT '日%本' LIKE '_🥝%_' ESCAPE '🥝', '🥝' LIKE '🥝🥝' ESCAPE '🥝', 'é' LIKE '!é' ESCAPE '!';
+SELECT 'a%' LIKE 'a%%' ESCAPE '%', 'a_' LIKE 'a__' ESCAPE '_', '日本x' LIKE '%_x' ESCAPE '!';
+SELECT NULL LIKE 'a' ESCAPE '!', 'a' NOT LIKE NULL ESCAPE '!', 'b' LIKE 'b' ESCAPE NULL;
+SELECT s, s LIKE '%!%%' ESCAPE '!', s NOT LIKE '%!_%' ESCAPE '!' FROM a;

@@ -375,6 +375,18 @@ parse_limits tokens read at draft = then_ok (read.0 4 draft) (λ low.
   then_ok (want_key tokens low.at lexer-Key.And Wanted.And) (λ middle.
   then_ok (read.0 4 (moved low middle)) (λ high. Ok (pushed high syntax-Op.Between at))))
 
+-- ESCAPE is contextual so a column can still be called escape.
+abbrev pub escaped_op : syntax-Binary → syntax-Function
+escaped_op syntax-Binary.ILike = syntax-Function.EscapedILike
+escaped_op _ = syntax-Function.EscapedLike
+
+abbrev pub parse_like : Tokens → Readers → syntax-Binary → Bool → ℕ → Draft → Parsed Draft
+parse_like tokens read op denied at draft = then_ok (read.0 4 draft) (λ pattern.
+  cond (same (word_at tokens pattern.at) [ 69, 83, 67, 65, 80, 69 ])
+    (then_ok (read.0 4 (moved pattern (next_at tokens pattern.at))) (λ marker.
+      Ok (negated (pushed marker (syntax-Op.Call (escaped_op op) 3) (offset_at tokens pattern.at)) denied at)))
+    (Ok (negated (pushed pattern (syntax-Op.Binary op) at) denied at)))
+
 -- The rest of an operator whose left side is done.
 abbrev pub parse_follow : Tokens → Readers → parser-Infix → Draft → Parsed Draft
 parse_follow tokens read found draft =
@@ -386,7 +398,7 @@ parse_follow tokens read found draft =
     | parser-Infix.Is ↦ parse_is tokens read at (moved draft one)
     | parser-Infix.In denied ↦ then_ok (parse_among tokens read at (moved draft (past_not tokens one denied))) (λ inside. Ok (negated inside denied at))
     | parser-Infix.Between denied ↦ then_ok (parse_limits tokens read at (moved draft (past_not tokens one denied))) (λ inside. Ok (negated inside denied at))
-    | parser-Infix.Like op denied ↦ parse_compared read op 4 denied at (moved draft (past_not tokens one denied)) ]
+    | parser-Infix.Like op denied ↦ parse_like tokens read op denied at (moved draft (past_not tokens one denied)) ]
 
 abbrev pub parse_otherwise : Tokens → Readers → ℕ → Draft → Parsed Draft
 parse_otherwise tokens read at draft = cond (is_key tokens draft.at lexer-Key.Else)
