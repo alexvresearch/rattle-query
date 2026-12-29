@@ -19,7 +19,7 @@ programs. Give it tables and a `SELECT`, and it returns a table.
 - [**Inline rows**](docs/README.md#inline-rows) with `VALUES (2, 'Ben'), (1, 'Ada')`
 - **Joins**: `INNER`, `LEFT`, `RIGHT`, `FULL` and `CROSS`, with `ON` or `USING`
 - **Groups**: `GROUP BY`, `ROLLUP`, `GROUPING SETS`, `HAVING`, `DISTINCT` and `FILTER` inside aggregates
-- [**Running and rolling totals**](docs/README.md#running-and-rolling-totals) with explicit `ROWS` frames, including [centered and forward sums](examples/forecast.rt)
+- [**Running and rolling totals**](docs/README.md#running-and-rolling-totals) with or without `ROWS` frames, including [centered and forward sums](examples/forecast.rt)
 - [**Previous and next values**](docs/README.md#previous-and-next-values) with `LAG` and `LEAD`
 - [**Window rankings**](docs/README.md#window-rankings) with `ROW_NUMBER`, `RANK` and `DENSE_RANK`
 - **Subqueries**: `WITH`, [`WITH RECURSIVE`](docs/README.md#recursive-queries), `IN`, `EXISTS`, in `FROM` and as one value, also [with the outer row](docs/README.md#subqueries)

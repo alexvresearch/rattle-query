@@ -11,7 +11,7 @@ from Rattle.query.crate.proofs.Orders use same-order
 from Rattle.query.contracts {𝓁} use keys-Rank-impl-Ord-members
 from Rattle.core.specs.Lemmas.Traits.Cmp use list_total
 from Rattle.query.specs use
-  Groups, Index, Key, against, all, buckets, buckets_from, cells_of, chosen_cells, count_from, filed, grouped, groups_of, joined_rows, key_cmp,
+  Groups, Index, Key, against, all, buckets, buckets_from, cells_of, count_from, filed, grouped, groups_of, joined_rows, key_cmp, keys_at, needs_ties, peer_ends,
   rank_cmp, rank_groups, rank_parts, row_key, row_keys, then_ok, rows_at, rows_of, sorted, window_cell, window_from, window_parts
 from Rattle.query.types use Cell, Column-Type, keys-Direction, runner-WindowValue, syntax-Ranking
 from RattleOwnership.References use RefValue
@@ -247,10 +247,10 @@ places-join [] _ = refl
 places-join (mark ∷ rest) b = ap (λ xs. mark.0 ∷ xs) (places-join rest b)
 
 -- A partition's rows in window order, for one partition after another.
-abbrev pub visited : List Cell → keys-Direction → List ℕ → List ℕ
-visited order direction part = rows_at part (sorted key_cmp (row_keys [ chosen_cells order part ] [ direction ] (length part)))
+abbrev pub visited : List (List Cell) → List keys-Direction → List ℕ → List ℕ
+visited order direction part = rows_at part (sorted key_cmp (keys_at order direction part))
 
-abbrev pub targets : List Cell → keys-Direction → Groups → List ℕ
+abbrev pub targets : List (List Cell) → List keys-Direction → Groups → List ℕ
 targets _ _ [] = []
 targets order direction (part ∷ rest) = visited order direction part ++ targets order direction rest
 
@@ -289,33 +289,34 @@ through : {A B E : Type 0} (it : Result A E) (next : A → Result B E) (out : B)
 through (Err _) _ _ bad = absurd (grind only bad)
 through (Ok mid) _ _ done = (mid, refl, done)
 
-pub ranks-write : (which : syntax-Ranking) (at : ℕ) (order : List Cell) (direction : keys-Direction) (parts : Groups) (cells out : List Cell) →
+pub ranks-write : (which : syntax-Ranking) (at : ℕ) (order : List (List Cell)) (direction : List keys-Direction) (parts : Groups) (cells out : List Cell) →
   rank_parts which at order direction parts cells ≡ Ok out → Writes (targets order direction parts) cells out
 ranks-write _ _ _ _ [] cells out done = ([], refl, grind only done)
 ranks-write which at order direction (part ∷ rest) cells out done =
-  let groups = grouped key_cmp (row_keys [ chosen_cells order part ] [ direction ] (length part)) in
+  let groups = grouped key_cmp (keys_at order direction part) in
   let (mid, is, more) = through (rank_groups which at part groups cells) (rank_parts which at order direction rest) out done in
   let one = subst (Writes (visited order direction part) cells) (sym (partition-ranks {𝓁} which at part groups cells mid is))
               (group-writes which part groups 0 0 cells) in
   then-writes (visited order direction part) (targets order direction rest) cells mid out one
     (ranks-write which at order direction rest mid out more)
 
-answers-write : (calc : runner-WindowValue) (rows : List ℕ) (position : ℕ) (todo-rows : List ℕ) (cells out : List Cell) →
-  window_from calc rows position todo-rows cells ≡ Ok out → Writes todo-rows cells out
-answers-write _ _ _ [] cells out done = ([], refl, grind only done)
-answers-write calc rows position (row ∷ rest) cells out done =
-  let (answer, _, more) = through (window_cell calc rows position row)
-        (λ answer. window_from calc rows (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells)) out done in
-  let next = answers-write calc rows (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells) out more in
+answers-write : (calc : runner-WindowValue) (rows ends : List ℕ) (position : ℕ) (todo-rows : List ℕ) (cells out : List Cell) →
+  window_from calc rows ends position todo-rows cells ≡ Ok out → Writes todo-rows cells out
+answers-write _ _ _ _ [] cells out done = ([], refl, grind only done)
+answers-write calc rows ends position (row ∷ rest) cells out done =
+  let (answer, _, more) = through (window_cell calc rows ends position row)
+        (λ answer. window_from calc rows ends (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells)) out done in
+  let next = answers-write calc rows ends (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells) out more in
   ((row, answer) ∷ next.0, ap (λ xs. row ∷ xs) next.1, next.2)
 
-pub windows-write : (calc : runner-WindowValue) (order : List Cell) (direction : keys-Direction) (parts : Groups) (cells out : List Cell) →
+pub windows-write : (calc : runner-WindowValue) (order : List (List Cell)) (direction : List keys-Direction) (parts : Groups) (cells out : List Cell) →
   window_parts calc order direction parts cells ≡ Ok out → Writes (targets order direction parts) cells out
 windows-write _ _ _ [] cells out done = ([], refl, grind only done)
 windows-write calc order direction (part ∷ rest) cells out done =
   let rows = visited order direction part in
-  let (mid, is, more) = through (window_from calc rows 0 rows cells) (window_parts calc order direction rest) out done in
-  then-writes rows (targets order direction rest) cells mid out (answers-write calc rows 0 rows cells mid is)
+  let ends = cond (needs_ties calc) (peer_ends (length part) (grouped key_cmp (keys_at order direction part))) [] in
+  let (mid, is, more) = through (window_from calc rows ends 0 rows cells) (window_parts calc order direction rest) out done in
+  then-writes rows (targets order direction rest) cells mid out (answers-write calc rows ends 0 rows cells mid is)
     (windows-write calc order direction rest mid out more)
 
 -- ---- Every row once
@@ -349,16 +350,16 @@ map-size f (x ∷ xs) = let rest = map-size f xs in grind (auto, rest)
 keys-size : (columns : List (List Cell)) (orders : List keys-Direction) (size : ℕ) → length (row_keys columns orders size) ≡ size
 keys-size columns orders size = map-size (row_key columns orders) (count_from 0 size) ∙ counted 0 size
 
-visited-once : (f : ℕ → ℕ) (order : List Cell) (direction : keys-Direction) (part : List ℕ) →
+visited-once : (f : ℕ → ℕ) (order : List (List Cell)) (direction : List keys-Direction) (part : List ℕ) →
   weigh f (visited order direction part) ≡ weigh f part
 visited-once f order direction part =
-  let keys = row_keys [ chosen_cells order part ] [ direction ] (length part) in
+  let keys = keys_at order direction part in
   weigh-rows f part (sorted key_cmp keys)
     ∙ each-once key_cmp (weight-at f part) keys
-    ∙ ap (λ n. weigh (weight-at f part) (count_from 0 n)) (keys-size [ chosen_cells order part ] [ direction ] (length part))
+    ∙ ap (λ n. weigh (weight-at f part) (count_from 0 n)) (map-size (row_key order direction) part)
     ∙ weigh-in-order f part
 
-targets-once : (f : ℕ → ℕ) (order : List Cell) (direction : keys-Direction) (parts : Groups) →
+targets-once : (f : ℕ → ℕ) (order : List (List Cell)) (direction : List keys-Direction) (parts : Groups) →
   weigh f (targets order direction parts) ≡ weigh f (joined_rows key_cmp parts)
 targets-once _ _ _ [] = refl
 targets-once f order direction (part ∷ rest) =
@@ -370,7 +371,7 @@ targets-once f order direction (part ∷ rest) =
 
 -- Under PARTITION BY, whatever its columns, a window's writes go to each of
 -- the table's rows exactly once.
-pub covers-every-row : (f : ℕ → ℕ) (columns : List Column-Type) (size : ℕ) (order : List Cell) (direction : keys-Direction) →
+pub covers-every-row : (f : ℕ → ℕ) (columns : List Column-Type) (size : ℕ) (order : List (List Cell)) (direction : List keys-Direction) →
   weigh f (targets order direction (groups_of columns size)) ≡ weigh f (count_from 0 size)
 covers-every-row f [] size order direction = targets-once f order direction (groups_of [] size) ∙ ap (weigh f) (append-nil (count_from 0 size))
 covers-every-row f (column ∷ more) size order direction =

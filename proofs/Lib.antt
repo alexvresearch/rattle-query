@@ -18,6 +18,7 @@ pub mod Sorting
 pub mod Shortcuts
 pub mod Frames
 pub mod Recursion
+pub mod Running
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out

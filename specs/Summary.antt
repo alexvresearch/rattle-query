@@ -4,18 +4,18 @@ from Rattle.core.specs.Numbers.Int use greatest, least
 from Rattle.core.specs.Numbers.F64 use zero as float_zero
 from Rattle.core.specs.Traits.Cmp use Ordering
 from Rattle.query.types use Cell, Error, Problem
-from Rattle.query.types use cells-Item, keys-Rank, rows-Env, syntax-Summary, syntax-Total
-from Rattle.query.specs.Cells use Answer, Outcome, exact, known, maybe, real, rounded, units_or
+from Rattle.query.types use cells-Item, keys-Rank, rows-Env, summary-Tally, syntax-Summary, syntax-Total
+from Rattle.query.specs.Cells use Answer, Outcome, exact, is_null, known, maybe, real, rounded, units_or
 from Rattle.query.specs.Decimals use fitted
 from Rattle.query.specs.Functions use is_beyond
 from Rattle.query.specs.Keys use firsts, order_at, rank, rank_cmp
-from Rattle.query.specs.Lexing use then_ok
+from Rattle.query.specs.Lexing use go, then_ok
 from Rattle.query.specs.Rows use not_null, nothing_there, passing_from, value_of
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
 from RattleIeee.Arithmetic use add, div
 from RattleIeee.Float use Float, binary64
 from RattleIntegers.Integer use leb_ℤ, pos, ℤ, ◌+ℤ◌
-from native.Bool use eqb
+from native.Bool use eqb, leb
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
@@ -112,6 +112,86 @@ extreme_item items wanted = extreme_item_from wanted nothing_there items
 abbrev pub placed : Outcome → ℕ → Answer
 placed (Ok cell) _ = Ok cell
 placed (Err problem) at = Err (record { at = at; problem = problem })
+
+-- What the values so far add up to, for a frame that only grows.
+abbrev pub blank_tally : summary-Tally
+blank_tally = record { count = 0; whole = Ok (pos 0); real = maybe float_zero; ints = true; scale = None; best = Cell.Null }
+
+abbrev pub side : syntax-Total → Option Ordering
+side syntax-Total.Min = Some Ordering.Less
+side syntax-Total.BoolAnd = Some Ordering.Less
+side syntax-Total.Max = Some Ordering.Greater
+side syntax-Total.BoolOr = Some Ordering.Greater
+side _ = None
+
+abbrev pub units_in : Cell → Option ℤ
+units_in cell = elim cell [ Cell.Int it ↦ Some it | Cell.Decimal it _ ↦ Some it | _ ↦ None ]
+
+abbrev pub plus_units : Result ℤ Problem → Cell → Result ℤ Problem
+plus_units sum cell = then_ok sum (λ sum. elim (units_in cell) [
+    Some it ↦ cond (leb_ℤ (least 128) (sum +ℤ it) && leb_ℤ (sum +ℤ it) (greatest 128)) (Ok (sum +ℤ it)) (Err Problem.Overflow)
+  | None ↦ Ok sum ])
+
+abbrev pub plus_real : Float → Cell → Float
+plus_real sum cell = elim cell [
+    Cell.Float it ↦ add binary64 sum (maybe it) | Cell.Int it ↦ add binary64 sum (maybe (rounded it)) | _ ↦ sum ]
+
+abbrev pub better : Cell → Cell → Ordering → Cell
+better best cell wanted = cond (is_null best || is_beyond cell best wanted) cell best
+
+abbrev pub is_int : Cell → Bool
+is_int (Cell.Int _) = true
+is_int _ = false
+
+abbrev pub scale_in : Cell → Option ℕ
+scale_in (Cell.Decimal _ scale) = Some scale
+scale_in _ = None
+
+abbrev pub tallied : Option Ordering → ℕ → summary-Tally → Cell → summary-Tally
+tallied wanted most tally cell =
+  let count = go most tally.count 1 in
+  elim wanted [
+      Some way ↦ record { count = count; whole = tally.whole; real = tally.real; ints = tally.ints; scale = tally.scale; best = better tally.best cell way }
+    | None ↦ record { count = count; whole = plus_units tally.whole cell; real = plus_real tally.real cell; ints = tally.ints && is_int cell;
+        scale = cond (eqb tally.count 0) (scale_in cell) tally.scale; best = tally.best } ]
+
+abbrev pub grown : syntax-Summary → rows-Env → ℕ → summary-Tally → List ℕ → Result summary-Tally Error
+grown _ _ _ tally [] = Ok tally
+grown summary env most tally (row ∷ rest) = then_ok (known (value_of summary.input env row)) (λ cell.
+  grown summary env most (cond (is_null cell) tally (tallied (side summary.total) most tally cell)) rest)
+
+abbrev pub tally_sum : summary-Tally → Outcome
+tally_sum tally = cond (eqb tally.count 0) (Ok Cell.Null)
+  (elim tally.scale [
+      Some scale ↦ then_ok tally.whole (λ sum. units_or (fitted sum) scale)
+    | None ↦ cond tally.ints (then_ok tally.whole exact) (Ok (real tally.real)) ])
+
+abbrev pub tally_average : summary-Tally → Outcome
+tally_average tally =
+  let count = rounded (pos tally.count) in
+  cond (eqb tally.count 0) (Ok Cell.Null)
+    (cond tally.ints
+      (then_ok tally.whole (λ sum. Ok (real (div binary64 (rounded sum) count))))
+      (Ok (real (div binary64 tally.real count))))
+
+-- The aggregate of the rows in a tally.
+abbrev pub finished : syntax-Summary → summary-Tally → Answer
+finished summary tally = elim summary.total [
+    syntax-Total.Sum ↦ placed (tally_sum tally) summary.at
+  | syntax-Total.Avg ↦ placed (tally_average tally) summary.at
+  | syntax-Total.Min ↦ Ok tally.best
+  | syntax-Total.Max ↦ Ok tally.best
+  | syntax-Total.BoolAnd ↦ Ok tally.best
+  | syntax-Total.BoolOr ↦ Ok tally.best
+  | _ ↦ cond (leb tally.count 9223372036854775807) (Ok (Cell.Int (pos tally.count))) (Err (record { at = summary.at; problem = Problem.Overflow })) ]
+
+abbrev pub is_rows : syntax-Total → Bool
+is_rows syntax-Total.Rows = true
+is_rows _ = false
+
+-- Whether a tally gives this aggregate.
+abbrev pub tallies : syntax-Summary → Bool
+tallies summary = not (is_rows summary.total) && not summary.distinct && eqb (length summary.filter) 0
 
 abbrev pub distinct : Items → Result Items Error
 distinct items = then_ok (ranks items) (λ keys. Ok (items_at items (firsts rank_cmp keys)))

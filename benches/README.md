@@ -22,8 +22,10 @@ One million rows, times in milliseconds on one core. Lower is faster.
 | Sort all rows | 1,000,000 | 372 | 596 | 0.62 |
 | `IN` with a subquery of 143 values | 1 | 52 | 107 | 0.49 |
 | Distinct pairs | 1,000 | 152 | 165 | 0.92 |
+| Running total | 1,000,000 | 309 | 963 | 0.32 |
+| Total of each group on every row | 1,000,000 | 498 | 1,103 | 0.45 |
 
-Measured on `main` on 28 December 2026. Each time is the best of five runs.
+Measured on `main` on 28 December 2026, the last two rows a day later. Each time is the best of five runs.
 Both programs make the same tables and read
 the whole answer into memory. SQLite's times include turning rows into Python
 objects, which matters most for the two queries with many rows. They ran in

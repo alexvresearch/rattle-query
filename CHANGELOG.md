@@ -6,6 +6,11 @@
   series, with at most 1000 rounds unless you set `max_rounds`. `Limits` has that
   new field, and `Problem` has the new variants `TooManyRounds` and `Recursion`.
 
+- [Window functions](docs/README.md#window-rankings) take several `PARTITION BY`
+  and `ORDER BY` keys. An aggregate with `OVER` no longer needs a
+  [`ROWS` frame](docs/README.md#running-and-rolling-totals), and running totals
+  take linear time.
+
 - [Exact decimals](docs/README.md#decimals) with `DECIMAL` literals, columns and
   casts, `ROUND(value, digits)` and exact sums. `Kind` and `Cell` each have the
   new variant `Decimal`.

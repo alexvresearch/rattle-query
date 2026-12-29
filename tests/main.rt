@@ -218,7 +218,7 @@ fn queries() {
 }
 
 fn errors() {
-    fails("SELECT SUM(id) OVER (ORDER BY id) FROM people", 32, Problem::WindowSyntax);
+    fails("SELECT SUM(id) OVER (ORDER BY id RANGE CURRENT ROW) FROM people", 33, Problem::WindowSyntax);
     fails("SELECT COUNT(*) OVER (ROWS 1 FOLLOWING)", 27, Problem::WindowSyntax);
     fails("SELECT COUNT(*) OVER (ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED FOLLOWING)", 35, Problem::WindowSyntax);
     fails("SELECT COUNT(*) OVER (ROWS BETWEEN 2 FOLLOWING AND CURRENT ROW)", 51, Problem::WindowSyntax);
@@ -261,7 +261,7 @@ fn errors() {
     fails("SELECT ROW_NUMBER() OVER () AS rn FROM people GROUP BY 1", 55, Problem::MisplacedWindow);
     fails("SELECT RANK(id) OVER () FROM people", 7, Problem::Arguments);
     fails("SELECT DENSE_RANK() FROM people", 20, Problem::WindowSyntax);
-    fails("SELECT ROW_NUMBER() OVER (ORDER BY id, name) FROM people", 37, Problem::WindowSyntax);
+    fails("SELECT ROW_NUMBER() OVER (ORDER BY id, name name) FROM people", 44, Problem::WindowSyntax);
     fails("SELECT ROW_NUMBER() OVER (ORDER BY id ROWS UNBOUNDED PRECEDING) FROM people", 38, Problem::WindowSyntax);
     fails("SELECT ROW_NUMBER() OVER (PARTITION BY bad ORDER BY id) FROM people", 39, Problem::UnknownColumn);
     fails("SELECT RANK() OVER (ORDER BY id) FROM people GROUP BY team", 29, Problem::NotGrouped);

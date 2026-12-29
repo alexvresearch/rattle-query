@@ -12,12 +12,13 @@ from Rattle.query.specs.Decimals use read_decimal
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
 from Rattle.query.specs.Keys use count_from
 from Rattle.query.specs.Rows use Steps
+from Rattle.query.specs.Runner use directions
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIntegers.Integer use pos, positive_part, leb_ℤ
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, take
 from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌, ◌++◌
+from std.List use List, [], ◌∷◌, ◌++◌, map
 
 abbrev pub Tokens : Type 0
 Tokens = List lexer-Lexeme
@@ -753,15 +754,32 @@ parse_order tokens read draft = then_ok (parse_aside read draft) (λ done.
       (expected tokens side Wanted.Null))
     (Ok (moved done.0 place, record { steps = done.1; descending = descending; nulls_first = not descending })))
 
-abbrev pub parse_partition : Tokens → Readers → Draft → Parsed (Draft × Steps)
-parse_partition tokens read draft = cond (same (word_at tokens draft.at) [ 80, 65, 82, 84, 73, 84, 73, 79, 78 ])
-  (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start. parse_aside read (moved draft start)))
-  (Ok (draft, only (syntax-Op.Literal Cell.Null) (offset_at tokens draft.at)))
+abbrev pub constant_key : ℕ → Steps
+constant_key at = only (syntax-Op.Literal Cell.Null) at
 
-abbrev pub parse_window_order : Tokens → Readers → Draft → Parsed (Draft × syntax-Order)
-parse_window_order tokens read draft = cond (is_key tokens draft.at lexer-Key.Order)
-  (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start. parse_order tokens read (moved draft start)))
-  (Ok (draft, record { steps = only (syntax-Op.Literal Cell.Null) (offset_at tokens draft.at); descending = false; nulls_first = true }))
+abbrev pub parse_partition : Tokens → Readers → Draft → Parsed (Draft × List Steps)
+parse_partition tokens read draft = cond (same (word_at tokens draft.at) [ 80, 65, 82, 84, 73, 84, 73, 79, 78 ])
+  (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start. some_items tokens (parse_aside read) (moved draft start)))
+  (Ok (draft, [ constant_key (offset_at tokens draft.at) ]))
+
+abbrev pub parse_ordering : Tokens → Readers → Draft → Parsed (Draft × List syntax-Order)
+parse_ordering tokens read draft = cond (is_key tokens draft.at lexer-Key.Order)
+  (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start.
+    some_items tokens (parse_order tokens read) (moved draft start)))
+  (Ok (draft, []))
+
+-- The order keys of a window. Without any, all rows tie.
+abbrev pub parse_window_order : Tokens → Readers → Draft → Parsed (Draft × List syntax-Order)
+parse_window_order tokens read draft = cond (is_key tokens draft.at lexer-Key.Order) (parse_ordering tokens read draft)
+  (Ok (draft, [ record { steps = constant_key (offset_at tokens draft.at); descending = false; nulls_first = true } ]))
+
+-- A Divider before each key, and all of them joined.
+abbrev pub fenced : ℕ → List Steps → Steps
+fenced _ [] = []
+fenced at (key ∷ rest) = only syntax-Op.Divider at ++ key ++ fenced at rest
+
+abbrev pub order_steps : List syntax-Order → List Steps
+order_steps orders = map (λ (it : syntax-Order). it.steps) orders
 
 abbrev pub next_arg : Tokens → Readers → ℕ → Cell → Draft → Parsed (Draft × Steps)
 next_arg tokens read at missing draft = cond (is_mark tokens draft.at lexer-Mark.Comma)
@@ -818,8 +836,10 @@ frame_bound tokens place =
 abbrev pub bound_level : syntax-Bound → ℕ
 bound_level (syntax-Bound.Preceding n) = elim n [ None ↦ 0 | Some _ ↦ 1 ]
 bound_level syntax-Bound.Current = 2
+bound_level syntax-Bound.Peers = 2
 bound_level (syntax-Bound.Following n) = elim n [ None ↦ 4 | Some _ ↦ 3 ]
 
+-- Without a frame, an aggregate covers the rows up to the last tie of the current one.
 abbrev pub parse_frame : Tokens → syntax-WindowFn → ℕ → Parsed (ℕ × syntax-WindowFn)
 parse_frame tokens which place = elim which [
     syntax-WindowFn.Aggregate total _ _ ↦
@@ -839,7 +859,7 @@ parse_frame tokens which place = elim which [
                    (Ok (right.0, syntax-WindowFn.Aggregate total left.1 right.1)))))
               (cond (ltb 2 level) (Err bad)
                 (Ok (left.0, syntax-WindowFn.Aggregate total left.1 syntax-Bound.Current))))))
-        (Err (mistake tokens place Problem.WindowSyntax))
+        (Ok (place, syntax-WindowFn.Aggregate total (syntax-Bound.Preceding None) syntax-Bound.Peers))
   | other ↦ Ok (place, other) ]
 
 abbrev pub parse_over : Tokens → Readers → ℕ → Draft → syntax-WindowFn → Steps → Parsed (Draft × Steps)
@@ -849,8 +869,8 @@ parse_over tokens read at draft which args =
      then_ok (parse_partition tokens read (moved draft start)) (λ parts.
      then_ok (parse_window_order tokens read parts.0) (λ order.
      then_ok (parse_frame tokens which order.0.at) (λ framed.
-       let header = syntax-Op.Window framed.1 order.1.descending order.1.nulls_first in
-       let steps = only header at ++ parts.1 ++ only syntax-Op.Divider at ++ order.1.steps ++ args in
+       let header = syntax-Op.Window framed.1 (length parts.1) (directions order.1) in
+       let steps = only header at ++ fenced at parts.1 ++ fenced at (order_steps order.1) ++ args in
        cond (is_mark tokens framed.0 lexer-Mark.Close)
          (Ok (moved order.0 (next_at tokens framed.0), steps))
          (Err (mistake tokens framed.0 Problem.WindowSyntax)))))))
@@ -1008,12 +1028,6 @@ parse_grouping tokens read draft = cond (is_key tokens draft.at lexer-Key.Group)
        then_ok (want_close tokens sets.0.at) (λ end. Ok (moved sets.0 end, flattened sets.1)))))
       (then_ok (some_items tokens (parse_plain tokens read) (moved draft start)) (λ keys. Ok (keys.0, (keys.1, [])))))))
   (Ok (draft, ([], [])))
-
-abbrev pub parse_ordering : Tokens → Readers → Draft → Parsed (Draft × List syntax-Order)
-parse_ordering tokens read draft = cond (is_key tokens draft.at lexer-Key.Order)
-  (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start.
-    some_items tokens (parse_order tokens read) (moved draft start)))
-  (Ok (draft, []))
 
 abbrev pub Bodied : Type 0
 Bodied = Draft × syntax-Body

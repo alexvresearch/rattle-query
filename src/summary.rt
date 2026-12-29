@@ -4,7 +4,7 @@ use crate::cells::{Item, compare, known, maybe, owned, real, rounded};
 use crate::functions::is_beyond;
 use crate::keys::{Direction, Rank, firsts, rank};
 use crate::rows::{Env, holds, not_null, value};
-use crate::lexer::pick;
+use crate::lexer::{go, pick};
 use crate::syntax::{Summary, Total};
 use crate::{Cell, Error, Problem};
 use std::cmp::Ordering;
@@ -148,6 +148,127 @@ fn extreme(items: Vec<Item<'_>>, wanted: Ordering) -> Result<Cell, Error>
         if first || is_beyond(known(&item)?, known(&best)?, wanted) { best = item; }
     }
     owned(best)
+}
+
+/// What the rows so far add up to, for a frame that only grows.
+#[derive(Drop)]
+pub(crate) struct Tally {
+    /// The values that aren't null.
+    count: usize,
+    whole: Result<i128, Problem>,
+    real: MaybeNan<f64>,
+    ints: bool,
+    scale: Option<u8>,
+    /// The least or greatest value, if the aggregate asks for one.
+    best: Cell,
+}
+
+pub(crate) fn blank_tally() -> Tally
+    ensures { result ≡ specs.blank_tally }
+{
+    Tally { count: 0, whole: Ok(0), real: maybe(0.0), ints: true, scale: None, best: Cell::Null }
+}
+
+/// Which side an aggregate's answer lies on, if it is one of the values.
+fn side(total: Total) -> Option<Ordering>
+    ensures { result ≡ specs.side total }
+{
+    match total {
+        Total::Min | Total::BoolAnd => Some(Ordering::Less),
+        Total::Max | Total::BoolOr => Some(Ordering::Greater),
+        _ => None,
+    }
+}
+
+fn plus(sum: Result<i128, Problem>, cell: &Cell) -> Result<i128, Problem>
+    ensures { result ≡ specs.plus_units sum cell.now }
+{
+    let sum = sum?;
+    let more = match cell { Cell::Int(it) => *it, Cell::Decimal(it, _) => *it, _ => return Ok(sum) };
+    match sum.checked_add(more as i128) { Some(next) => Ok(next), None => Err(Problem::Overflow) }
+}
+
+fn plus_real(sum: MaybeNan<f64>, cell: &Cell) -> MaybeNan<f64>
+    ensures { result ≡ specs.plus_real sum cell.now }
+{
+    match cell { Cell::Float(it) => sum + maybe(*it), Cell::Int(it) => sum + maybe(rounded(*it)), _ => sum }
+}
+
+fn better(best: Cell, cell: &Cell, wanted: Ordering) -> Cell
+    ensures { result ≡ specs.better best cell.now wanted }
+{
+    if crate::cells::is_null(&best) || is_beyond(cell, &best, wanted) { cell.clone() } else { best }
+}
+
+/// One more value. The count stops at the most that there can be.
+fn tallied(tally: Tally, cell: &Cell, wanted: Option<Ordering>, most: usize) -> Tally
+    ensures { result ≡ specs.tallied wanted most tally cell.now }
+{
+    let Tally { count, whole, real, ints, scale, best } = tally;
+    let next = go(most, count, 1);
+    match wanted {
+        Some(way) => Tally { count: next, whole, real, ints, scale, best: better(best, cell, way) },
+        None => Tally {
+            count: next, whole: plus(whole, cell), real: plus_real(real, cell),
+            ints: ints && match cell { Cell::Int(_) => true, _ => false },
+            scale: if count == 0 { match cell { Cell::Decimal(_, it) => Some(*it), _ => None } } else { scale },
+            best,
+        },
+    }
+}
+
+/// The tally with these rows in it too.
+pub(crate) fn grown<'a>(summary: &'a Summary, env: Env<'a>, from: Tally, rows: &[usize], most: usize) -> Result<Tally, Error>
+    ensures { result ≡ specs.grown summary.now env most from rows.now }
+{
+    let wanted = side(summary.total);
+    let mut tally = from;
+    for row in rows {
+        let item = value(&summary.input, env, *row);
+        let cell = known(&item)?;
+        if !crate::cells::is_null(cell) { tally = tallied(tally, cell, wanted, most); }
+    }
+    Ok(tally)
+}
+
+fn tally_sum(tally: &Tally) -> Result<Cell, Problem>
+    ensures { result ≡ specs.tally_sum tally.now }
+{
+    if tally.count == 0 { return Ok(Cell::Null); }
+    if tally.scale.is_none() && !tally.ints { return Ok(real(tally.real)); }
+    let exact = tally.whole?;
+    if exact < -9223372036854775808 || exact > 9223372036854775807 { return Err(Problem::Overflow); }
+    Ok(match tally.scale { Some(it) => Cell::Decimal(exact as i64, it), None => Cell::Int(exact as i64) })
+}
+
+fn tally_average(tally: &Tally) -> Result<Cell, Problem>
+    ensures { result ≡ specs.tally_average tally.now }
+{
+    if tally.count == 0 { return Ok(Cell::Null); }
+    let count: MaybeNan<f64> = FloatCast::cast(tally.count);
+    if !tally.ints { return Ok(real(tally.real / count)); }
+    let exact: MaybeNan<f64> = FloatCast::cast(tally.whole?);
+    Ok(real(exact / count))
+}
+
+/// The aggregate of the rows in a tally.
+pub(crate) fn finished(summary: &Summary, tally: &Tally) -> Result<Cell, Error>
+    ensures { result ≡ specs.finished summary.now tally.now }
+{
+    match summary.total {
+        Total::Sum => placed(tally_sum(tally), summary.at),
+        Total::Avg => placed(tally_average(tally), summary.at),
+        Total::Min | Total::Max | Total::BoolAnd | Total::BoolOr => Ok(tally.best.clone()),
+        _ => if tally.count <= 9223372036854775807 { Ok(Cell::Int(tally.count as i64)) } else { Err(Error { at: summary.at, problem: Problem::Overflow }) },
+    }
+}
+
+/// Whether a tally gives this aggregate.
+pub(crate) fn tallies(summary: &Summary) -> bool
+    ensures { result ≡ specs.tallies summary.now }
+{
+    let counts = match summary.total { Total::Rows => false, _ => true };
+    counts && !summary.distinct && summary.filter.is_empty()
 }
 
 fn placed(answer: Result<Cell, Problem>, at: usize) -> Result<Cell, Error>

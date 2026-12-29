@@ -1360,15 +1360,61 @@ fn items(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Ite
 }
 
 /// OVER and PARTITION are contextual words. An absent clause has one constant key.
-fn partition(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Step>), Error>
+fn partition(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Vec<Step>>), Error>
     ensures { result ≡ specs.parse_partition tokens.now (specs.readers tokens.now depth) from }
 {
     let place = from.at;
     if !same(word(tokens, place).as_str(), "PARTITION") {
-        return Ok((from, vec![Step { op: Op::Literal(Cell::Null), at: offset(tokens, place) }]));
+        return Ok((from, vec![constant(offset(tokens, place))]));
     }
     let start = want_key(tokens, next(tokens, place), Key::By, Wanted::By)?;
-    aside(tokens, depth, moved(from, start))
+    let (mut draft, first) = aside(tokens, depth, moved(from, start))?;
+    let mut keys = vec![first];
+    for _token in tokens {
+        if !is_mark(tokens, draft.at, Mark::Comma) { return Ok((draft, keys)); }
+        let start = next(tokens, draft.at);
+        let (after, more) = aside(tokens, depth, moved(draft, start))?;
+        keys.push(more);
+        draft = after;
+    }
+    Ok((draft, keys))
+}
+
+/// A key that all rows share.
+fn constant(at: usize) -> Vec<Step>
+    ensures { result ≡ specs.constant_key at }
+{
+    vec![Step { op: Op::Literal(Cell::Null), at }]
+}
+
+/// The order keys of a window. Without any, all rows tie.
+fn window_order(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Order>), Error>
+    ensures { result ≡ specs.parse_window_order tokens.now (specs.readers tokens.now depth) from }
+{
+    if is_key(tokens, from.at, Key::Order) { return ordering(tokens, depth, from); }
+    let steps = constant(offset(tokens, from.at));
+    Ok((from, vec![Order { steps, descending: false, nulls_first: true }]))
+}
+
+/// Put a Divider before each key and join them.
+fn fenced(keys: &[Vec<Step>], at: usize) -> Vec<Step>
+    ensures { result ≡ specs.fenced at keys.now }
+{
+    let mut output = Vec::new();
+    for key in keys {
+        output.push(Step { op: Op::Divider, at });
+        let mut steps = crate::binder::copied(key);
+        output.append(&mut steps);
+    }
+    output
+}
+
+fn order_steps(orders: &[Order]) -> Vec<Vec<Step>>
+    ensures { result ≡ specs.order_steps orders.now }
+{
+    let mut output = Vec::with_capacity(orders.len());
+    for order in orders { output.push(crate::binder::copied(&order.steps)); }
+    output
 }
 
 /// LAG and LEAD take a value and optionally an offset and a default.
@@ -1449,17 +1495,20 @@ fn bound_level(bound: Bound) -> usize
     match bound {
         Bound::Preceding(None) => 0,
         Bound::Preceding(Some(_)) => 1,
-        Bound::Current => 2,
+        Bound::Current | Bound::Peers => 2,
         Bound::Following(Some(_)) => 3,
         Bound::Following(None) => 4,
     }
 }
 
+/// Without a frame, an aggregate covers the rows up to the last tie of the current one.
 fn frame(tokens: &[Lexeme], which: WindowFn, place: usize) -> Result<(usize, WindowFn), Error>
     ensures { result ≡ specs.parse_frame tokens.now which place }
 {
     let WindowFn::Aggregate(total, _, _) = which else { return Ok((place, which)); };
-    if !same(word(tokens, place).as_str(), "ROWS") { return Err(fail(tokens, place, Problem::WindowSyntax)); }
+    if !same(word(tokens, place).as_str(), "ROWS") {
+        return Ok((place, WindowFn::Aggregate(total, Bound::Preceding(None), Bound::Peers)));
+    }
     let start = next(tokens, place);
     let first = skip_key(tokens, start, Key::Between);
     let (after, left) = frame_bound(tokens, first)?;
@@ -1502,22 +1551,14 @@ fn window(tokens: &[Lexeme], depth: usize, which: Option<WindowFn>, from: Draft)
     let over = from.at;
     if !same(word(tokens, over).as_str(), "OVER") { return Err(fail(tokens, over, Problem::WindowSyntax)); }
     let start = want_mark(tokens, next(tokens, over), Mark::Open, Wanted::Open)?;
-    let (draft, mut parts) = partition(tokens, depth, moved(from, start))?;
-    let place = draft.at;
-    let (draft, mut order) = if is_key(tokens, place, Key::Order) {
-        let start = want_key(tokens, next(tokens, place), Key::By, Wanted::By)?;
-        order(tokens, depth, moved(draft, start))?
-    } else {
-        let steps = vec![Step { op: Op::Literal(Cell::Null), at: offset(tokens, place) }];
-        (draft, Order { steps, descending: false, nulls_first: true })
-    };
+    let (draft, parts) = partition(tokens, depth, moved(from, start))?;
+    let (draft, orders) = window_order(tokens, depth, draft)?;
     let (close, which) = frame(tokens, which, draft.at)?;
     if !is_mark(tokens, close, Mark::Close) { return Err(fail(tokens, close, Problem::WindowSyntax)); }
     let end = next(tokens, close);
-    let mut steps = vec![Step { op: Op::Window(which, order.descending, order.nulls_first), at }];
-    steps.append(&mut parts);
-    steps.push(Step { op: Op::Divider, at });
-    steps.append(&mut order.steps);
+    let mut steps = vec![Step { op: Op::Window(which, parts.len(), crate::runner::directions(&orders)), at }];
+    steps.append(&mut fenced(&parts, at));
+    steps.append(&mut fenced(&order_steps(&orders), at));
     steps.append(&mut args);
     Ok((moved(draft, end), steps))
 }

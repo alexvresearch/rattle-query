@@ -1,5 +1,6 @@
 //! A parsed query. Expressions are postfix steps, so they run on a stack without recursion.
 
+use crate::keys::Direction;
 use crate::{Cell, Kind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
@@ -27,6 +28,8 @@ pub(crate) enum Ranking { Number, Rank, Dense }
 pub(crate) enum Bound {
     /// None means unbounded in the specified direction.
     Preceding(Option<usize>), Current, Following(Option<usize>),
+    /// The last row that ties with the current one, where a frame ends if the query names none.
+    Peers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
@@ -55,8 +58,9 @@ pub(crate) enum Op {
     Match(usize),
     Cast(Kind),
     Call(Function, usize),
-    /// A header followed by partition, order and argument expressions separated by Divider.
-    Window(WindowFn, bool, bool),
+    /// A header for the number of partition keys and the direction of each order key.
+    /// Those keys and then the arguments follow, each after a Divider.
+    Window(WindowFn, usize, Vec<Direction>),
     Divider,
     /// One of the query's aggregates.
     Summary(usize),

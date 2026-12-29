@@ -366,9 +366,9 @@ integer results.
 | `RANK()` | 1, 1, 3 | Share the first position |
 | `DENSE_RANK()` | 1, 1, 2 | Count distinct scores |
 
-Each `OVER (...)` accepts one optional `PARTITION BY` expression and one
-optional `ORDER BY` expression with the usual direction and null placement.
-Null partition keys belong together. Tied nulls share a rank. Without a
+Each `OVER (...)` accepts an optional `PARTITION BY` and an optional
+`ORDER BY`, each with one or more expressions. Every order key has the usual
+direction and null placement. Null partition keys belong together. Tied nulls share a rank. Without a
 partition key all rows belong together. Without an order key all rows tie,
 and `ROW_NUMBER()` counts them in input order. Use `OVER ()` to omit both.
 
@@ -383,8 +383,8 @@ output in its original order. To sort the result by a ranking, use its
 alias or column position in the final `ORDER BY`.
 
 A ranking must be a complete `SELECT` item. To filter or calculate with a
-rank, put the ranking in a subquery as above. Nested windows, multiple
-keys within either clause, named windows and explicit frames on rankings are unsupported.
+rank, put the ranking in a subquery as above. Nested windows, named
+windows and explicit frames on rankings are unsupported.
 Window expressions refer to input columns, so `ORDER BY 1` inside `OVER`
 is a constant.
 
@@ -425,8 +425,18 @@ was 10, giving a change of 4.
 
 ## Running and rolling totals
 
-On `main`, add an explicit `ROWS` frame to an aggregate to keep one result
-per input row. This report totals the current and previous reading for
+On `main`, add `OVER (...)` to an aggregate to keep one result per input row.
+Without a frame, it covers the rows of the partition up to the current one and
+every row that ties with it in the window order. Without an `ORDER BY` all
+rows tie, so it covers the whole partition.
+
+```sql
+SELECT day, SUM(cents) OVER (ORDER BY day) AS so_far,
+       SUM(cents) OVER () AS whole
+FROM sales
+```
+
+An explicit `ROWS` frame counts single rows instead. This report totals the current and previous reading for
 each sensor. It also counts the non-null readings among the two preceding
 rows, excluding the current one.
 
@@ -471,11 +481,17 @@ rows, `COUNT(value)` counts non-null values and `SUM(value)` returns null
 when there are no non-null values. Integer overflow is an error.
 
 The same syntax works with `AVG`, `MIN`, `MAX`, `BOOL_AND` and `BOOL_OR`.
-Use one complete `SELECT` item, with at most one partition and order
-expression as for [rankings](#window-rankings). Omit `ORDER BY` to use
-input order. Query rejects `DISTINCT` or `FILTER` on a window aggregate
-and implicit frames. It evaluates each frame separately,
-so an unbounded running total can take quadratic time in the partition size.
+Use one complete `SELECT` item, with the same keys as for
+[rankings](#window-rankings). A `ROWS` frame without an `ORDER BY` uses input
+order. Query rejects `DISTINCT` or `FILTER` on a window aggregate, and `RANGE`
+and `GROUPS` frames.
+
+A frame that starts at the first row of its partition, as it does without
+`ROWS`, takes time in proportion to the rows. One tally grows from row to row,
+and [Running.antt](../proofs/Running.antt) proves that it gives the same values
+and errors as adding up each frame. `COUNT(*)` only counts. Any other frame is
+added up on its own, so a frame that ends with `UNBOUNDED FOLLOWING` can take
+quadratic time in the partition size.
 
 ## Joins
 

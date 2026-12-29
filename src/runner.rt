@@ -5,9 +5,9 @@ use crate::binder::{
     key_place, opened, or_text, outputs, place_of, placed, regroup, sole, total_kind, typed, using_condition, wait, waiting,
 };
 use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, keys_at, rank, row_keys, sorted, leading, paired};
-use crate::lexer::{after, before, pick, same_name};
+use crate::lexer::{after, before, go, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
-use crate::summary::total;
+use crate::summary::{blank_tally, finished, grown, tallies, total};
 use crate::syntax::{Body, Bound, JoinKind, Op, Order, Origin, Query, Ranking, Recursion, Select, SetOp, Source, Step, Summary, Total, WindowFn};
 use crate::{Cell, Column, Error, Kind, Limits, Problem, Table};
 use std::collections::BTreeMap;
@@ -702,7 +702,7 @@ fn sorting(orders: &[Order], found: &[Output], scope: Scope<'_>) -> Result<Sorti
     Ok(Sorting { steps, directions: directions(orders) })
 }
 
-fn directions(orders: &[Order]) -> Vec<Direction>
+pub(crate) fn directions(orders: &[Order]) -> Vec<Direction>
     ensures { result ≡ specs.directions orders.now }
 {
     let mut output = Vec::with_capacity(orders.len());
@@ -886,14 +886,12 @@ fn rank_groups(which: Ranking, at: usize, rows: &[usize], groups: &[Vec<usize>],
     Ok(cells)
 }
 
-fn rank_parts(which: Ranking, at: usize, order: &[Cell], direction: Direction,
+fn rank_parts(which: Ranking, at: usize, orders: &[&[Cell]], directions: &[Direction],
     parts: &[Vec<usize>], mut cells: Vec<Cell>) -> Result<Vec<Cell>, Error>
-    ensures { result ≡ specs.rank_parts which at order.now direction parts.now cells }
+    ensures { result ≡ specs.rank_parts which at (specs.seen_cells orders.now) directions.now parts.now cells }
 {
     for part in parts {
-        let picked_cells = chosen_cells(order, part);
-        let keys: [&[Cell]; 1] = [&picked_cells];
-        let groups = grouped(row_keys(&keys, &[direction], part.len()));
+        let groups = grouped(keys_at(orders, directions, part));
         cells = rank_groups(which, at, part, &groups, cells)?;
     }
     Ok(cells)
@@ -968,54 +966,122 @@ fn boundary(size: usize, base: usize, bound: Bound) -> usize
     match bound {
         Bound::Preceding(None) => 0,
         Bound::Preceding(Some(n)) => if n < edge { edge - n } else { 0 },
-        Bound::Current => edge,
+        Bound::Current | Bound::Peers => edge,
         Bound::Following(Some(n)) => if n < size - edge { edge + n } else { size },
         Bound::Following(None) => size,
     }
 }
 
-fn frame_rows(rows: &[usize], position: usize, first: Bound, last: Bound) -> &[usize]
-    ensures { result.now ≡ specs.frame_rows rows.now position first last }
+/// The place after the last tie of each row, for groups of ties in window order.
+fn peer_ends(groups: &[Vec<usize>], size: usize) -> Vec<usize>
+    ensures { result ≡ specs.peer_ends size groups.now }
+{
+    let mut ends = Vec::with_capacity(size);
+    let mut end = 0usize;
+    for group in groups {
+        end = go(size, end, group.len());
+        let mut more = same_ends(end, group);
+        ends.append(&mut more);
+    }
+    ends
+}
+
+fn same_ends(end: usize, group: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.same_ends end group.now }
+{
+    let mut ends = Vec::with_capacity(group.len());
+    for _row in group { ends.push(end); }
+    ends
+}
+
+/// Where the frame of a position ends.
+fn frame_end(ends: &[usize], size: usize, position: usize, last: Bound) -> usize
+    ensures { result ≡ specs.frame_end ends.now size position last }
+{
+    if let Bound::Peers = last { return match pick(ends, position) { Some(end) => *end, None => size }; }
+    if position >= size { return size; }
+    boundary(size, position + 1, last)
+}
+
+fn frame_rows<'a>(rows: &'a [usize], ends: &[usize], position: usize, first: Bound, last: Bound) -> &'a [usize]
+    ensures { result.now ≡ specs.frame_rows rows.now ends.now position first last }
 {
     if position >= rows.len() { return before(rows, 0); }
     let start = boundary(rows.len(), position, first);
-    let end = boundary(rows.len(), position + 1, last);
+    let end = frame_end(ends, rows.len(), position, last);
     after(before(rows, end), start)
 }
 
-fn window_cell(calc: WindowValue<'_>, rows: &[usize], position: usize, row: usize) -> Result<Cell, Error>
-    ensures { result ≡ specs.window_cell calc rows.now position row }
+fn window_cell(calc: WindowValue<'_>, rows: &[usize], ends: &[usize], position: usize, row: usize) -> Result<Cell, Error>
+    ensures { result ≡ specs.window_cell calc rows.now ends.now position row }
 {
     match calc {
         WindowValue::Shift(shift) => shifted(shift, rows, position, row),
         WindowValue::Frame(summary, env, kind, first, last) => {
-            let frame = frame_rows(rows, position, first, last);
+            let frame = frame_rows(rows, ends, position, first, last);
             Ok(crate::cells::settle(total(summary, env, frame)?, kind))
         }
     }
 }
 
-fn window_rows(calc: WindowValue<'_>, rows: &[usize], mut cells: Vec<Cell>) -> Result<Vec<Cell>, Error>
-    ensures { result ≡ specs.window_from calc rows.now 0 rows.now cells }
+/// A frame that starts at the partition's first row only grows, so each row adds to one tally.
+fn running(summary: &Summary, env: Env<'_>, kind: Kind, last: Bound, rows: &[usize], ends: &[usize], mut cells: Vec<Cell>)
+    -> Result<Vec<Cell>, Error>
+    ensures { result ≡ specs.running_from summary.now env kind last rows.now ends.now 0 0 specs.blank_tally rows.now cells }
 {
+    let mut tally = blank_tally();
+    let mut seen = 0usize;
     let mut position = 0usize;
     for row in rows {
-        let answer = window_cell(calc, rows, position, *row)?;
+        let end = frame_end(ends, rows.len(), position, last);
+        if end < seen {
+            tally = blank_tally();
+            seen = 0;
+        }
+        tally = grown(summary, env, tally, after(before(rows, end), seen), rows.len())?;
+        seen = end;
+        let answer = crate::cells::settle(finished(summary, &tally)?, kind);
         if *row < cells.len() { cells[*row] = answer; }
         position += 1;
     }
     Ok(cells)
 }
 
-fn window_parts(calc: WindowValue<'_>, order: &[Cell], direction: Direction, parts: &[Vec<usize>], mut cells: Vec<Cell>)
+fn window_rows(calc: WindowValue<'_>, rows: &[usize], ends: &[usize], cells: Vec<Cell>) -> Result<Vec<Cell>, Error>
+    ensures { result ≡ specs.window_from calc rows.now ends.now 0 rows.now cells }
+{
+    if let WindowValue::Frame(summary, env, kind, Bound::Preceding(None), last) = calc {
+        if rows.len() <= 9223372036854775807 && tallies(summary) { return running(summary, env, kind, last, rows, ends, cells); }
+    }
+    window_each(calc, rows, ends, cells)
+}
+
+fn window_each(calc: WindowValue<'_>, rows: &[usize], ends: &[usize], mut cells: Vec<Cell>) -> Result<Vec<Cell>, Error>
+    ensures { result ≡ specs.window_from calc rows.now ends.now 0 rows.now cells }
+{
+    let mut position = 0usize;
+    for row in rows {
+        let answer = window_cell(calc, rows, ends, position, *row)?;
+        if *row < cells.len() { cells[*row] = answer; }
+        position += 1;
+    }
+    Ok(cells)
+}
+
+fn needs_ties(calc: WindowValue<'_>) -> bool
+    ensures { result ≡ specs.needs_ties calc }
+{
+    match calc { WindowValue::Frame(_, _, _, _, Bound::Peers) => true, _ => false }
+}
+
+fn window_parts(calc: WindowValue<'_>, orders: &[&[Cell]], directions: &[Direction], parts: &[Vec<usize>], mut cells: Vec<Cell>)
     -> Result<Vec<Cell>, Error>
-    ensures { result ≡ specs.window_parts calc order.now direction parts.now cells }
+    ensures { result ≡ specs.window_parts calc (specs.seen_cells orders.now) directions.now parts.now cells }
 {
     for part in parts {
-        let picked_cells = chosen_cells(order, part);
-        let keys: [&[Cell]; 1] = [&picked_cells];
-        let positions = sorted(row_keys(&keys, &[direction], part.len()));
-        cells = window_rows(calc, &rows_at(part, &positions), cells)?;
+        let positions = sorted(keys_at(orders, directions, part));
+        let ends = if needs_ties(calc) { peer_ends(&grouped(keys_at(orders, directions, part)), part.len()) } else { Vec::new() };
+        cells = window_rows(calc, &rows_at(part, &positions), &ends, cells)?;
     }
     Ok(cells)
 }
@@ -1044,39 +1110,50 @@ fn shift_for<'a>(args: &'a [Step], ahead: bool, scope: Scope<'a>, rows: &'a Rows
     Ok(Shift { ahead, input, distance, fallback, kind, env })
 }
 
+/// The columns of so many keys, and the steps after them. A Divider precedes each key.
+fn window_keys<'a>(steps: &'a [Step], count: usize, scope: Scope<'a>, rows: &'a Rows) -> Result<(Vec<Column>, &'a [Step]), Error>
+    ensures { specs.seen_keys result ≡ specs.window_keys scope rows.now count [] steps.now }
+{
+    let mut rest = steps;
+    let mut columns = Vec::new();
+    for _key in 0..count {
+        let body = after(rest, 1);
+        let split = divider(body);
+        columns.push(column_for(before(body, split), scope, rows)?);
+        rest = after(body, split);
+    }
+    Ok((columns, rest))
+}
+
 fn projected<'a>(steps: &'a [Step], scope: Scope<'a>, rows: &'a Rows) -> Result<Column, Error>
     ensures { result ≡ specs.projected scope rows.now steps.now }
 {
     if let Some(header) = pick(steps, 0) {
-        if let Op::Window(which, descending, nulls_first) = &header.op {
-            let body = after(steps, 1);
-            let split = divider(body);
-            let partition = column_for(before(body, split), scope, rows)?;
-            let rest = after(after(body, split), 1);
-            let split = divider(rest);
-            let order = column_for(before(rest, split), scope, rows)?;
-            let parts = groups_of(&[partition], rows.size);
-            let direction = Direction { descending: *descending, nulls_first: *nulls_first };
+        if let Op::Window(which, count, directions) = &header.op {
+            let (partitions, rest) = window_keys(after(steps, 1), *count, scope, rows)?;
+            let (orders, rest) = window_keys(rest, directions.len(), scope, rows)?;
+            let args = after(rest, 1);
+            let parts = groups_of(&partitions, rows.size);
+            let order = cells_of(&orders);
             let blank = chosen_cells(&[], &numbers(rows.size));
             let ahead = match *which {
                 WindowFn::Ranking(ranking) => {
-                    let cells = rank_parts(ranking, header.at, &order.cells, direction, &parts, blank)?;
+                    let cells = rank_parts(ranking, header.at, &order, directions, &parts, blank)?;
                     return Ok(unnamed(Kind::Int, cells));
                 }
                 WindowFn::Aggregate(op, first, last) => {
-                    let args = after(after(rest, split), 1);
                     let summary = Summary { total: op, distinct: false, input: copied(args), filter: Vec::new(), at: header.at };
                     let kind = total_kind(&summary, input_kind(args, scope)?)?;
                     let env = Env { places: scope.places, picks: &rows.picks, right: None, done: scope.done };
                     let calc = WindowValue::Frame(&summary, env, kind, first, last);
-                    let cells = window_parts(calc, &order.cells, direction, &parts, blank)?;
+                    let cells = window_parts(calc, &order, directions, &parts, blank)?;
                     return Ok(unnamed(kind, cells));
                 }
                 WindowFn::Lag => false,
                 WindowFn::Lead => true,
             };
-            let shift = shift_for(after(after(rest, split), 1), ahead, scope, rows)?;
-            let cells = window_parts(WindowValue::Shift(shift), &order.cells, direction, &parts, blank)?;
+            let shift = shift_for(args, ahead, scope, rows)?;
+            let cells = window_parts(WindowValue::Shift(shift), &order, directions, &parts, blank)?;
             return Ok(unnamed(shift.kind, cells));
         }
     }

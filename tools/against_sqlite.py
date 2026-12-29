@@ -108,7 +108,24 @@ def recursive_query():
         step = f"SELECT {rng.choice(['b.v % 10', 'b.id', '(r.n * 3 + b.id) % 7'])}, r.d FROM r {link} WHERE 1 = 1{more}"
     after = rng.choice(["SELECT n, d FROM r", "SELECT d, COUNT(*), SUM(n) FROM r GROUP BY d", "SELECT n FROM r ORDER BY n LIMIT 5", "SELECT a.s, r.n FROM a JOIN r ON a.id = r.n"])
     return f"WITH RECURSIVE r(n, d) AS ({seed} UNION{every} {step}) {after}"
-queries = fixed + [random_query() if rng.random() < .8 else recursive_query() for _ in range(count)]
+def window_query():
+    """One window with several keys. The last order key is the row's own place, or ties decide."""
+    keys = ["id", "k", "s", "k % 2", "id > 4"]
+    part = rng.sample(keys, rng.randint(0, 3))
+    order = [f"{key}{rng.choice(['', ' DESC'])}" for key in rng.sample(keys, rng.randint(0, 3))]
+    total = rng.choice(["SUM(k)", "COUNT(*)", "COUNT(k)", "AVG(id)", "MIN(s)", "MAX(id)", "MIN(k * id)", "SUM(id + k)", "RANK()", "DENSE_RANK()"])
+    if total.endswith("K()") and not order: order = ["id"]
+    frame = ""
+    if not total.endswith("K()") and rng.random() < .4:
+        order.append("n")
+        frame = " ROWS " + rng.choice(["UNBOUNDED PRECEDING", "BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING", "BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING",
+            "BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", "BETWEEN 2 PRECEDING AND 1 FOLLOWING", "BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING"])
+    over = " ".join((["PARTITION BY " + ", ".join(part)] if part else []) + (["ORDER BY " + ", ".join(order)] if order else [])) + frame
+    return f"WITH w AS (SELECT id, k, s, id * 100 + COALESCE(k, 9) AS n FROM a WHERE id IS NOT NULL GROUP BY id, k, s) SELECT id, k, s, {total} OVER ({over}) AS o FROM w ORDER BY 1, 2, 3, 4"
+def any_query():
+    pick = rng.random()
+    return random_query() if pick < .7 else recursive_query() if pick < .85 else window_query()
+queries = fixed + [any_query() for _ in range(count)]
 
 base = sqlite3.connect(":memory:")
 base.execute("PRAGMA case_sensitive_like = ON")

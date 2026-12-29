@@ -1,0 +1,59 @@
+//! Several keys in PARTITION BY and ORDER BY, and aggregates over whole partitions.
+use query::{query, Column, Problem, Table};
+
+fn sales() -> Table {
+    let shops = ["west", "west", "east", "west", "east", "west", "east", "west"];
+    let years = [1, 1, 1, 2, 2, 2, 2, 1];
+    let cents = [5, 7, 3, 9, 9, 9, 4, 7];
+    let mut names = Vec::new();
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    let mut ids = Vec::new();
+    for i in 0..8usize {
+        ids.push(Some(i as i64 + 1));
+        names.push(Some(shops[i].to_string()));
+        a.push(if i == 6 { None } else { Some(years[i]) });
+        b.push(Some(cents[i]));
+    }
+    Table::new("s", vec![Column::ints("id", ids), Column::texts("shop", names), Column::ints("year", a), Column::ints("cents", b)])
+}
+
+fn gives(sql: &str, wanted: &str) {
+    match query(sql, &[sales()], &[]) {
+        Ok(table) => {
+            let mut lines = Vec::new();
+            for row in 0..table.len() { lines.push(table.line(row)); }
+            if lines.join("; ") != wanted { println!("{sql}\n{}", lines.join("; ")); panic!("other rows"); }
+        }
+        Err(error) => { println!("{sql}\n{:?}", error); panic!("failed"); }
+    }
+}
+
+fn main() {
+    // Two partition keys. Nulls belong together.
+    gives("SELECT id, ROW_NUMBER() OVER (PARTITION BY shop, year ORDER BY id) FROM s", "1  1; 2  2; 3  1; 4  1; 5  1; 6  2; 7  1; 8  3");
+    // Two order keys, each with its own direction. Ties need both to agree.
+    gives("SELECT id, RANK() OVER (ORDER BY cents DESC, shop) FROM s", "1  6; 2  4; 3  8; 4  2; 5  1; 6  2; 7  7; 8  4");
+    gives("SELECT id, DENSE_RANK() OVER (PARTITION BY shop ORDER BY year DESC NULLS FIRST, cents, id DESC) FROM s", "1  3; 2  5; 3  3; 4  2; 5  2; 6  1; 7  1; 8  4");
+    gives("SELECT id, LAG(id) OVER (PARTITION BY shop, cents, year ORDER BY year, id) FROM s", "1  NULL; 2  NULL; 3  NULL; 4  NULL; 5  NULL; 6  4; 7  NULL; 8  2");
+    gives("SELECT id, SUM(cents) OVER (PARTITION BY shop, year ORDER BY cents, id ROWS UNBOUNDED PRECEDING) FROM s", "1  5; 2  12; 3  3; 4  9; 5  9; 6  18; 7  4; 8  19");
+    // An expression for a key, and a group's own keys.
+    gives("SELECT shop, year, RANK() OVER (PARTITION BY year % 2, year > 1 ORDER BY SUM(cents) DESC, shop) FROM s WHERE year IS NOT NULL GROUP BY shop, year",
+        "east  1  2; east  2  2; west  1  1; west  2  1");
+    // Without a frame and an order, an aggregate covers the partition.
+    gives("SELECT id, SUM(cents) OVER (PARTITION BY shop) FROM s", "1  37; 2  37; 3  16; 4  37; 5  16; 6  37; 7  16; 8  37");
+    gives("SELECT id, COUNT(*) OVER () FROM s WHERE id < 4", "1  3; 2  3; 3  3");
+    gives("SELECT id, MAX(cents) OVER (PARTITION BY shop, year) FROM s WHERE id < 5", "1  7; 2  7; 3  3; 4  9");
+    // With an order, it covers the rows so far and every tie of the current one.
+    gives("SELECT id, SUM(cents) OVER (ORDER BY cents) FROM s", "1  12; 2  26; 3  3; 4  53; 5  53; 6  53; 7  7; 8  26");
+    gives("SELECT id, COUNT(year) OVER (PARTITION BY shop ORDER BY cents DESC, year) FROM s", "1  5; 2  4; 3  2; 4  2; 5  1; 6  2; 7  1; 8  4");
+    gives("SELECT id, AVG(cents) OVER (ORDER BY shop DESC) FROM s WHERE id < 5", "1  7; 2  7; 3  6; 4  7");
+    gives("SELECT id, MIN(shop) OVER (ORDER BY id DESC) FROM s WHERE id < 5", "1  east; 2  east; 3  east; 4  west");
+    gives("SELECT id, SUM(cents) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) FROM s WHERE id < 5", "1  NULL; 2  NULL; 3  5; 4  12");
+    // An overflow in the middle is an error, as in a sum of those rows.
+    match query("WITH w(i, v) AS (VALUES (1, 9223372036854775807), (2, 1), (3, -5)) SELECT SUM(v) OVER (ORDER BY i) FROM w", &[], &[]) {
+        Err(error) => assert!(error.problem == Problem::Overflow),
+        Ok(_) => panic!("no error"),
+    }
+    println!("the keys hold");
+}

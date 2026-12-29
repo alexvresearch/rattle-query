@@ -3,7 +3,7 @@ from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌
 from Rattle.query.types use Cell, Column-Type, Error, Kind, Limits, Problem, Table, Wanted
 from Rattle.query.types use
     binder-Output, binder-Pair, binder-Place, binder-Scope, cells-Item, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
-    runner-Job, runner-Progress, runner-Shift, runner-Sorting, runner-WindowValue, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Recursion, syntax-Select,
+    runner-Job, runner-Progress, runner-Shift, runner-Sorting, runner-WindowValue, summary-Tally, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Recursion, syntax-Select,
     syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Bound, syntax-WindowFn
 from Rattle.query.specs.Binder use
     Pairs, Waits, asks, bind, bind_groups, bind_input, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, is_unknown,
@@ -16,9 +16,9 @@ from Rattle.query.specs.Keys use
     Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, keys_at, order_at, rank, row_keys, sorted, leading, paired
 from Rattle.query.specs.Dates use is_day, is_tick
 from Rattle.query.specs.Decimals use is_scale, split
-from Rattle.query.specs.Lexing use Parsed, Text, fault, same_name, then_ok
+from Rattle.query.specs.Lexing use Parsed, Text, fault, go, same_name, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, held, holds, passing, value_of, values_of
-from Rattle.query.specs.Summary use total
+from Rattle.query.specs.Summary use blank_tally, finished, grown, total
 from Rattle.std.specs.Collections.BTree use lookup
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, pos, positive_part, ℤ
@@ -552,11 +552,10 @@ rank_from which at rows (group ∷ rest) number dense cells =
 abbrev pub rank_groups : syntax-Ranking → ℕ → List ℕ → Groups → List Cell → Parsed (List Cell)
 rank_groups which at rows groups cells = rank_from which at rows groups 0 0 cells
 
-abbrev pub rank_parts : syntax-Ranking → ℕ → List Cell → keys-Direction → Groups → List Cell → Parsed (List Cell)
+abbrev pub rank_parts : syntax-Ranking → ℕ → List (List Cell) → List keys-Direction → Groups → List Cell → Parsed (List Cell)
 rank_parts _ _ _ _ [] cells = Ok cells
-rank_parts which at order direction (part ∷ rest) cells =
-  let keys = row_keys [ chosen_cells order part ] [ direction ] (length part) in
-  then_ok (rank_groups which at part (grouped key_cmp keys) cells) (rank_parts which at order direction rest)
+rank_parts which at orders ways (part ∷ rest) cells =
+  then_ok (rank_groups which at part (grouped key_cmp (keys_at orders ways part)) cells) (rank_parts which at orders ways rest)
 
 abbrev pub divider_from : Steps → ℕ → ℕ
 divider_from [] index = index
@@ -588,34 +587,70 @@ boundary size base bound =
   elim bound [
       syntax-Bound.Preceding count ↦ elim count [ None ↦ 0 | Some n ↦ edge - n ]
     | syntax-Bound.Current ↦ edge
+    | syntax-Bound.Peers ↦ edge
     | syntax-Bound.Following count ↦ elim count [
           None ↦ size
         | Some n ↦ cond (ltb (edge + n) size) (edge + n) size ] ]
 
-abbrev pub frame_rows : List ℕ → ℕ → syntax-Bound → syntax-Bound → List ℕ
-frame_rows rows position first last =
+abbrev pub same_ends : ℕ → List ℕ → List ℕ
+same_ends end group = map (λ _. end) group
+
+-- The place after the last tie of each row, for groups of ties in window order.
+abbrev pub ends_from : ℕ → ℕ → Groups → List ℕ
+ends_from _ _ [] = []
+ends_from size end (group ∷ rest) = let next = go size end (length group) in same_ends next group ++ ends_from size next rest
+
+abbrev pub peer_ends : ℕ → Groups → List ℕ
+peer_ends size groups = ends_from size 0 groups
+
+abbrev pub is_peers : syntax-Bound → Bool
+is_peers syntax-Bound.Peers = true
+is_peers _ = false
+
+-- Where the frame of a position ends.
+abbrev pub frame_end : List ℕ → ℕ → ℕ → syntax-Bound → ℕ
+frame_end ends size position last = cond (is_peers last)
+  (elim (get_elem? ends position) [ Some end ↦ end | None ↦ size ])
+  (cond (ltb position size) (boundary size (position + 1) last) size)
+
+abbrev pub frame_rows : List ℕ → List ℕ → ℕ → syntax-Bound → syntax-Bound → List ℕ
+frame_rows rows ends position first last =
   let size = length rows in
   cond (ltb position size)
-    (drop (boundary size position first) (take (boundary size (position + 1) last) rows)) []
+    (drop (boundary size position first) (take (frame_end ends size position last) rows)) []
 
-abbrev pub window_cell : runner-WindowValue → List ℕ → ℕ → ℕ → Parsed Cell
-window_cell calc rows position row = elim calc [
+abbrev pub window_cell : runner-WindowValue → List ℕ → List ℕ → ℕ → ℕ → Parsed Cell
+window_cell calc rows ends position row = elim calc [
     runner-WindowValue.Shift shift ↦ shifted shift rows position row
   | runner-WindowValue.Frame summary env kind first last ↦
-      then_ok (total summary.now env (frame_rows rows position first last)) (λ cell. Ok (settle cell kind)) ]
+      then_ok (total summary.now env (frame_rows rows ends position first last)) (λ cell. Ok (settle cell kind)) ]
 
-abbrev pub window_from : runner-WindowValue → List ℕ → ℕ → List ℕ → List Cell → Parsed (List Cell)
-window_from _ _ _ [] cells = Ok cells
-window_from calc rows position (row ∷ rest) cells =
-  then_ok (window_cell calc rows position row) (λ answer.
-    window_from calc rows (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells))
+-- One tally for frames that start at the partition's first row.
+abbrev pub running_from : syntax-Summary → rows-Env → Kind → syntax-Bound → List ℕ → List ℕ → ℕ → ℕ → summary-Tally → List ℕ → List Cell → Parsed (List Cell)
+running_from _ _ _ _ _ _ _ _ _ [] cells = Ok cells
+running_from summary env kind last rows ends position seen tally (row ∷ rest) cells =
+  let end = frame_end ends (length rows) position last in
+  let anew = ltb end seen in
+  then_ok (grown summary env (length rows) (cond anew blank_tally tally) (drop (cond anew 0 seen) (take end rows))) (λ next.
+  then_ok (finished summary next) (λ answer.
+    running_from summary env kind last rows ends (position + 1) end next rest
+      (cond (ltb row (length cells)) (set cells row (settle answer kind)) cells)))
 
-abbrev pub window_parts : runner-WindowValue → List Cell → keys-Direction → Groups → List Cell → Parsed (List Cell)
+abbrev pub window_from : runner-WindowValue → List ℕ → List ℕ → ℕ → List ℕ → List Cell → Parsed (List Cell)
+window_from _ _ _ _ [] cells = Ok cells
+window_from calc rows ends position (row ∷ rest) cells =
+  then_ok (window_cell calc rows ends position row) (λ answer.
+    window_from calc rows ends (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells))
+
+abbrev pub needs_ties : runner-WindowValue → Bool
+needs_ties calc = elim calc [ runner-WindowValue.Shift _ ↦ false | runner-WindowValue.Frame _ _ _ _ last ↦ is_peers last ]
+
+abbrev pub window_parts : runner-WindowValue → List (List Cell) → List keys-Direction → Groups → List Cell → Parsed (List Cell)
 window_parts _ _ _ [] cells = Ok cells
-window_parts calc order direction (part ∷ rest) cells =
-  let keys = row_keys [ chosen_cells order part ] [ direction ] (length part) in
-  let positions = rows_at part (sorted key_cmp keys) in
-  then_ok (window_from calc positions 0 positions cells) (window_parts calc order direction rest)
+window_parts calc orders ways (part ∷ rest) cells =
+  let positions = rows_at part (sorted key_cmp (keys_at orders ways part)) in
+  let ends = cond (needs_ties calc) (peer_ends (length part) (grouped key_cmp (keys_at orders ways part))) [] in
+  then_ok (window_from calc positions ends 0 positions cells) (window_parts calc orders ways rest)
 
 abbrev pub offset_kind : Option Kind → Bool
 offset_kind None = true
@@ -640,13 +675,13 @@ shift_for args ahead scope rows =
                 fallback = record { now = fallback }; kind = or_text wide; env = env_of scope.places.now scope.done.now rows }) ]))
       (fault (place_of distance) Problem.Limit)))
 
-abbrev pub shifted_column : Steps → Bool → binder-Scope → runner-Rows → List Cell → keys-Direction → Groups → List Cell → Parsed Column-Type
+abbrev pub shifted_column : Steps → Bool → binder-Scope → runner-Rows → List (List Cell) → List keys-Direction → Groups → List Cell → Parsed Column-Type
 shifted_column args ahead scope rows order direction parts blank =
   then_ok (shift_for args ahead scope rows) (λ shift.
   then_ok (window_parts (runner-WindowValue.Shift shift) order direction parts blank) (λ cells. Ok (unnamed shift.kind cells)))
 
 abbrev pub frame_column : syntax-Total → ℕ → syntax-Bound → syntax-Bound → Steps → binder-Scope → runner-Rows →
-  List Cell → keys-Direction → Groups → List Cell → Parsed Column-Type
+  List (List Cell) → List keys-Direction → Groups → List Cell → Parsed Column-Type
 frame_column op at first last args scope rows order direction parts blank =
   let summary : syntax-Summary = record { total = op; distinct = false; input = args; filter = []; at = at } in
   let env = env_of scope.places.now scope.done.now rows in
@@ -655,30 +690,38 @@ frame_column op at first last args scope rows order direction parts blank =
     let calc = runner-WindowValue.Frame (record { now = summary }) env kind first last in
     then_ok (window_parts calc order direction parts blank) (λ cells. Ok (unnamed kind cells))))
 
+-- The columns of so many keys, and the steps after them. A Divider precedes each key.
+abbrev pub window_keys : binder-Scope → runner-Rows → ℕ → Columns → Steps → Parsed (Columns × Steps)
+window_keys _ _ zero columns rest = Ok (columns, rest)
+window_keys scope rows (suc count) columns rest =
+  let body = drop 1 rest in
+  let split = divider_from body 0 in
+  then_ok (column_for scope rows (take split body)) (λ column. window_keys scope rows count (columns ++ [ column ]) (drop split body))
+
+abbrev pub seen_keys : Parsed (Columns × RefValue Steps) → Parsed (Columns × Steps)
+seen_keys (Ok it) = Ok (it.0, it.1.now)
+seen_keys (Err error) = Err error
+
 abbrev pub projected : binder-Scope → runner-Rows → Steps → Parsed Column-Type
 projected scope rows steps =
   let ordinary = column_for scope rows steps in
   elim (get_elem? steps 0) [
       None ↦ ordinary
     | Some header ↦ elim header.op [
-        syntax-Op.Window which descending nulls_first ↦
-          let body = drop 1 steps in
-          let split = divider_from body 0 in
-          then_ok (column_for scope rows (take split body)) (λ partition.
-          let rest = drop 1 (drop split body) in
-          let divider = divider_from rest 0 in
-          let args = drop 1 (drop divider rest) in
-          then_ok (column_for scope rows (take divider rest)) (λ order.
-            let parts = groups_of [ partition ] rows.size in
-            let direction : keys-Direction = record { descending = descending; nulls_first = nulls_first } in
+        syntax-Op.Window which count ways ↦
+          then_ok (window_keys scope rows count [] (drop 1 steps)) (λ partitions.
+          then_ok (window_keys scope rows (length ways) [] partitions.1) (λ orders.
+            let args = drop 1 orders.1 in
+            let order = cells_of orders.0 in
+            let parts = groups_of partitions.0 rows.size in
             let blank = chosen_cells [] (numbers rows.size) in
             elim which [
                 syntax-WindowFn.Ranking ranking ↦
-                  then_ok (rank_parts ranking header.at order.cells direction parts blank) (λ cells. Ok (unnamed Kind.Int cells))
+                  then_ok (rank_parts ranking header.at order ways parts blank) (λ cells. Ok (unnamed Kind.Int cells))
               | syntax-WindowFn.Aggregate op first last ↦
-                  frame_column op header.at first last args scope rows order.cells direction parts blank
-              | syntax-WindowFn.Lag ↦ shifted_column args false scope rows order.cells direction parts blank
-              | syntax-WindowFn.Lead ↦ shifted_column args true scope rows order.cells direction parts blank ]))
+                  frame_column op header.at first last args scope rows order ways parts blank
+              | syntax-WindowFn.Lag ↦ shifted_column args false scope rows order ways parts blank
+              | syntax-WindowFn.Lead ↦ shifted_column args true scope rows order ways parts blank ]))
       | _ ↦ ordinary ] ]
 
 abbrev pub projections : List Steps → binder-Scope → runner-Rows → Parsed Columns

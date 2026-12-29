@@ -1,0 +1,259 @@
+-- One tally over a growing frame gives what adding up each frame gives.
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, Result, Some, None, Option
+mod Running {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.query.crate.needs use runner-window_rows-returns-then-tallies-goal
+from Rattle.query.specs.Cells use is_null, known, settle
+from Rattle.query.specs.Functions use is_beyond
+from Rattle.query.specs.Lexing use then_ok
+from Rattle.query.specs.Rows use Steps, nothing_there, passing_from, value_of
+from Rattle.query.specs.Runner use frame_end, frame_rows, running_from, window_cell, window_from
+from Rattle.query.specs.Summary use
+  Items, all_ints, blank_tally, counted, extreme_item_from, finished, first_scale, float_from, grown, inputs, side, tallied, tallies, total, whole_from
+from Rattle.query.types use Cell, Error, Kind, cells-Item, rows-Env, runner-WindowValue, summary-Tally, syntax-Bound, syntax-Summary, syntax-Total
+from native.Bool use eqb, ltb
+from native.List use drop, length, set, take
+from std.Bool use Bool, cond, false, true, not, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The tally of some values
+
+-- The second tally is the first with these values in it too.
+Follows : Option Ordering → ℕ → summary-Tally → Items → summary-Tally → Type 0
+Follows _ _ from [] to = from ≡ to
+Follows way most from (item ∷ rest) to =
+  (cell : Cell) × (known item ≡ Ok cell) × (is_null cell ≡ false) × Follows way most (tallied way most from cell) rest to
+
+abbrev Reached : syntax-Summary → rows-Env → ℕ → summary-Tally → List ℕ → Result Items Error → Type 0
+Reached summary env most from rows (Err error) = grown summary env most from rows ≡ Err error
+Reached summary env most from rows (Ok items) =
+  (to : summary-Tally) × (grown summary env most from rows ≡ Ok to) × Follows (side summary.total) most from items to
+
+reaches : (summary : syntax-Summary) (env : rows-Env) (most : ℕ) (from : summary-Tally) (rows : List ℕ) →
+  Reached summary env most from rows (inputs summary env rows)
+unfolding Follows
+reaches summary env most from [] = (from, refl, refl)
+reaches summary env most from (row ∷ rest) =
+  got (known (value_of summary.input env row)) refl (λ next. reaches summary env most next rest)
+  where
+    item : cells-Item
+    item = value_of summary.input env row
+    kept : (cell : Cell) → known item ≡ Ok cell → (none : Bool) → is_null cell ≡ none →
+      (more : Result Items Error) → inputs summary env rest ≡ more →
+      ((next : summary-Tally) → Reached summary env most next rest more) →
+      Reached summary env most from (row ∷ rest) (inputs summary env (row ∷ rest))
+    kept cell one true two (Err error) three below =
+      let last = below from in
+      subst (Reached summary env most from (row ∷ rest)) {x = Err error} (grind (auto, one, two, three)) (grind (auto, one, two, last))
+    kept cell one true two (Ok items) three below =
+      let (to, is, follows) = below from in
+      subst (Reached summary env most from (row ∷ rest)) {x = Ok items} (grind (auto, one, two, three)) (to, grind (auto, one, two, is), follows)
+    kept cell one false two (Err error) three below =
+      let last = below (tallied (side summary.total) most from cell) in
+      subst (Reached summary env most from (row ∷ rest)) {x = Err error} (grind (auto, one, two, three)) (grind (auto, one, two, last))
+    kept cell one false two (Ok items) three below =
+      let (to, is, follows) = below (tallied (side summary.total) most from cell) in
+      subst (Reached summary env most from (row ∷ rest)) {x = Ok (item ∷ items)} (grind (auto, one, two, three))
+        (to, grind (auto, one, two, is), (cell, one, two, follows))
+    got : (it : Result Cell Error) → known item ≡ it → ((next : summary-Tally) → Reached summary env most next rest (inputs summary env rest)) →
+      Reached summary env most from (row ∷ rest) (inputs summary env (row ∷ rest))
+    got (Err error) one _ = subst (Reached summary env most from (row ∷ rest)) {x = Err error} (grind (auto, one)) (grind (auto, one))
+    got (Ok cell) one below = kept cell one (is_null cell) refl (inputs summary env rest) refl below
+
+counts : (way : Option Ordering) (most : ℕ) (from to : summary-Tally) (items : Items) → from.count + length items ≤ most →
+  Follows way most from items to → to.count ≡ from.count + length items
+unfolding Follows
+counts way most from to [] _ is = grind (auto, is)
+counts way most from to (item ∷ rest) low (cell, _, _, more) =
+  let one : (tallied way most from cell).count ≡ from.count + 1 = add way in
+  counts way most (tallied way most from cell) to rest (omega only (low, one)) more ∙ (omega only one)
+  where
+    add : (way : Option Ordering) → (tallied way most from cell).count ≡ from.count + 1
+    add None = grind (auto, low)
+    add (Some _) = grind (auto, low)
+
+abbrev first_or : Option ℕ → Items → Option ℕ
+first_or scale [] = scale
+first_or _ (item ∷ rest) = first_scale (item ∷ rest)
+
+record Sums (from : summary-Tally) (items : Items) (to : summary-Tally) : Type 0 where
+  pub whole : to.whole ≡ then_ok from.whole (λ sum. whole_from sum items)
+  pub real : to.real ≡ float_from from.real items
+  pub ints : to.ints ≡ (from.ints && all_ints items)
+  pub scale : to.scale ≡ cond (eqb from.count 0) (first_or from.scale items) from.scale
+
+sums : (most : ℕ) (from to : summary-Tally) (items : Items) → from.count + length items ≤ most → Follows None most from items to → Sums from items to
+unfolding Follows
+sums most from to [] _ is = record { whole = grind (auto, is); real = grind (auto, is); ints = grind (auto, is); scale = grind (auto, is) }
+sums most from to (item ∷ rest) low (cell, one, _, more) =
+  let next = tallied None most from cell in
+  let up : next.count ≡ from.count + 1 = grind (auto, low) in
+  let it = sums most next to rest (omega only (low, up)) more in
+  let whole = it.whole in let real = it.real in let ints = it.ints in let scale = it.scale in
+  record { whole = grind (auto, one, whole); real = grind (auto, one, real); ints = grind (auto, one, ints); scale = grind (auto, one, scale, up) }
+
+bests : (way : Ordering) (most : ℕ) (from to : summary-Tally) (best : cells-Item) (items : Items) → known best ≡ Ok from.best →
+  Follows (Some way) most from items to → extreme_item_from way best items ≡ Ok to.best
+unfolding Follows
+bests way most from to best [] start is = start ∙ ap (λ (it : summary-Tally). Ok it.best) is
+bests way most from to best (item ∷ rest) start (cell, one, _, more) =
+  go (is_null from.best) refl (λ next is. bests way most (tallied (Some way) most from cell) to next rest is more)
+  where
+    go : (none : Bool) → is_null from.best ≡ none →
+      ((next : cells-Item) → known next ≡ Ok (tallied (Some way) most from cell).best → extreme_item_from way next rest ≡ Ok to.best) →
+      extreme_item_from way best (item ∷ rest) ≡ Ok to.best
+    go true none below = let last = below item (grind (auto, one, none)) in grind (auto, start, one, none, last)
+    go false none below =
+      let last = below (cond (is_beyond cell from.best way) item best) (grind (auto, one, start, none)) in grind (auto, start, one, none, last)
+
+-- ---- A tally's answer
+
+all-pass : (env : rows-Env) (rows : List ℕ) → passing_from [] env rows ≡ Ok rows
+all-pass _ [] = refl
+all-pass env (row ∷ rest) = let more = all-pass env rest in grind (auto, more)
+
+fewer : (summary : syntax-Summary) (env : rows-Env) (rows : List ℕ) (items : Items) → inputs summary env rows ≡ Ok items → length items ≤ length rows
+fewer _ _ [] items is = grind (auto, is)
+fewer summary env (row ∷ rest) items is = go (inputs summary env rest) refl (fewer summary env rest)
+  where
+    go : (more : Result Items Error) → inputs summary env rest ≡ more → ((below : Items) → inputs summary env rest ≡ Ok below → length below ≤ length rest) →
+      length items ≤ length (row ∷ rest)
+    go (Err _) one _ = grind (auto, is, one)
+    go (Ok below) one low = let short = low below one in grind (auto, is, one, short)
+
+-- The aggregate of rows from their tally.
+answer : (summary : syntax-Summary) (env : rows-Env) (most : ℕ) (rows : List ℕ) → tallies summary ≡ true → length rows ≤ most → most ≤ 9223372036854775807 →
+  then_ok (grown summary env most blank_tally rows) (finished summary) ≡ total summary env rows
+answer summary env most rows plain low top = go (inputs summary env rows) refl (reaches summary env most blank_tally rows)
+  where
+    pass : counted summary env rows ≡ Ok rows
+    pass = let all = all-pass env rows in filterless summary.filter (grind (auto, plain)) all
+      where
+        filterless : (steps : Steps) → length steps ≡ 0 → passing_from [] env rows ≡ Ok rows → passing_from steps env rows ≡ Ok rows
+        filterless [] _ all = all
+        filterless (_ ∷ _) none _ = absurd (omega only none)
+    kinds : (items : Items) (to : summary-Tally) → inputs summary env rows ≡ Ok items → grown summary env most blank_tally rows ≡ Ok to →
+      to.count ≡ length items → length items ≤ 9223372036854775807 → (which : syntax-Total) → summary.total ≡ which →
+      Follows (side which) most blank_tally items to → length items ≤ most →
+      then_ok (grown summary env most blank_tally rows) (finished summary) ≡ total summary env rows
+    kinds items to one two size small syntax-Total.Rows which _ _ = absurd (grind (auto, plain, which))
+    kinds items to one two size small syntax-Total.Count which _ _ = grind (auto, plain, pass, one, two, size, small, which)
+    kinds items to one two size small syntax-Total.Grouping which _ _ = grind (auto, plain, pass, one, two, size, small, which)
+    kinds items to one two size small syntax-Total.Sum which more fits =
+      let it = sums most blank_tally to items (grind (auto, fits)) more in
+      let whole = it.whole in let real = it.real in let ints = it.ints in let scale = it.scale in
+      grind (auto, plain, pass, one, two, size, which, whole, real, ints, scale)
+    kinds items to one two size small syntax-Total.Avg which more fits =
+      let it = sums most blank_tally to items (grind (auto, fits)) more in
+      let whole = it.whole in let real = it.real in let ints = it.ints in
+      grind (auto, plain, pass, one, two, size, which, whole, real, ints)
+    kinds items to one two size small syntax-Total.Min which more _ =
+      let best = bests Ordering.Less most blank_tally to nothing_there items refl more in grind (auto, plain, pass, one, two, which, best)
+    kinds items to one two size small syntax-Total.BoolAnd which more _ =
+      let best = bests Ordering.Less most blank_tally to nothing_there items refl more in grind (auto, plain, pass, one, two, which, best)
+    kinds items to one two size small syntax-Total.Max which more _ =
+      let best = bests Ordering.Greater most blank_tally to nothing_there items refl more in grind (auto, plain, pass, one, two, which, best)
+    kinds items to one two size small syntax-Total.BoolOr which more _ =
+      let best = bests Ordering.Greater most blank_tally to nothing_there items refl more in grind (auto, plain, pass, one, two, which, best)
+    go : (it : Result Items Error) → inputs summary env rows ≡ it → Reached summary env most blank_tally rows it →
+      then_ok (grown summary env most blank_tally rows) (finished summary) ≡ total summary env rows
+    go (Err error) one two = grind (auto, plain, pass, one, two)
+    go (Ok items) one (to, two, more) =
+      let short = fewer summary env rows items one in
+      let raw = counts (side summary.total) most blank_tally to items (grind (auto, short, low)) more in
+      let size : to.count ≡ length items = grind (auto, raw) in
+      kinds items to one two size (omega only (short, low, top)) summary.total refl more (omega only (short, low))
+
+-- ---- Growing
+
+grown-join : (summary : syntax-Summary) (env : rows-Env) (most : ℕ) (from : summary-Tally) (a b : List ℕ) →
+  grown summary env most from (a ++ b) ≡ then_ok (grown summary env most from a) (λ next. grown summary env most next b)
+grown-join _ _ _ _ [] _ = refl
+grown-join summary env most from (row ∷ rest) b =
+  go (known (value_of summary.input env row)) refl (λ next. grown-join summary env most next rest b)
+  where
+    go : (it : Result Cell Error) → known (value_of summary.input env row) ≡ it →
+      ((next : summary-Tally) → grown summary env most next (rest ++ b) ≡ then_ok (grown summary env most next rest) (λ next. grown summary env most next b)) →
+      grown summary env most from ((row ∷ rest) ++ b) ≡ then_ok (grown summary env most from (row ∷ rest)) (λ next. grown summary env most next b)
+    go (Err _) one _ = grind (auto, one)
+    go (Ok cell) one below =
+      let last = below (cond (is_null cell) from (tallied (side summary.total) most from cell)) in grind (auto, one, last)
+
+splits : (rows : List ℕ) (seen end : ℕ) → seen ≤ end → take end rows ≡ take seen rows ++ drop seen (take end rows)
+splits [] zero zero _ = refl
+splits [] zero (suc _) _ = refl
+splits [] (suc _) zero low = absurd (omega only low)
+splits [] (suc _) (suc _) _ = refl
+splits (_ ∷ _) zero _ _ = refl
+splits (_ ∷ _) (suc _) zero low = absurd (omega only low)
+splits (row ∷ rest) (suc seen) (suc end) low = ap (λ rows. row ∷ rows) (splits rest seen end (omega only low))
+
+shorter : (rows : List ℕ) (end : ℕ) → length (take end rows) ≤ length rows
+shorter [] zero = omega only
+shorter [] (suc _) = omega only
+shorter (_ ∷ _) zero = omega only
+shorter (_ ∷ rest) (suc end) = let low = shorter rest end in grind (auto, low)
+
+-- The tally after a step holds the rows of the step's frame.
+steps-on : (summary : syntax-Summary) (env : rows-Env) (most : ℕ) (rows : List ℕ) (seen end : ℕ) (tally : summary-Tally) →
+  grown summary env most blank_tally (take seen rows) ≡ Ok tally →
+  let anew = ltb end seen in
+  grown summary env most (cond anew blank_tally tally) (drop (cond anew 0 seen) (take end rows)) ≡ grown summary env most blank_tally (take end rows)
+steps-on summary env most rows seen end tally held = go (ltb end seen) refl
+  where
+    go : (anew : Bool) → ltb end seen ≡ anew →
+      grown summary env most (cond anew blank_tally tally) (drop (cond anew 0 seen) (take end rows)) ≡ grown summary env most blank_tally (take end rows)
+    go true _ = refl
+    go false far =
+      let join = grown-join summary env most blank_tally (take seen rows) (drop seen (take end rows)) in
+      let whole = splits rows seen end (grind (auto, far)) in
+      sym (ap (grown summary env most blank_tally) whole ∙ join ∙ ap (λ it. then_ok it (λ next. grown summary env most next (drop seen (take end rows)))) held)
+
+pub runs-alike : (summary : syntax-Summary) (env : rows-Env) (kind : Kind) (last : syntax-Bound) (rows ends : List ℕ) →
+  tallies summary ≡ true → length rows ≤ 9223372036854775807 →
+  (position seen : ℕ) (tally : summary-Tally) (rest : List ℕ) (cells : List Cell) → position + length rest ≡ length rows →
+  grown summary env (length rows) blank_tally (take seen rows) ≡ Ok tally →
+  running_from summary env kind last rows ends position seen tally rest cells
+    ≡ window_from (runner-WindowValue.Frame (record { now = summary }) env kind (syntax-Bound.Preceding None) last) rows ends position rest cells
+runs-alike _ _ _ _ _ _ _ _ _ _ _ [] _ _ _ = refl
+runs-alike summary env kind last rows ends plain top position seen tally (row ∷ rest) cells size held =
+  go (grown summary env (length rows) blank_tally (take end rows)) refl
+    (λ next more held. runs-alike summary env kind last rows ends plain top (position + 1) end next rest more (omega only size) held)
+  where
+    end : ℕ
+    end = frame_end ends (length rows) position last
+    calc : runner-WindowValue
+    calc = runner-WindowValue.Frame (record { now = summary }) env kind (syntax-Bound.Preceding None) last
+    grew : grown summary env (length rows) (cond (ltb end seen) blank_tally tally) (drop (cond (ltb end seen) 0 seen) (take end rows))
+      ≡ grown summary env (length rows) blank_tally (take end rows)
+    grew = steps-on summary env (length rows) rows seen end tally held
+    frame : frame_rows rows ends position (syntax-Bound.Preceding None) last ≡ take end rows
+    frame = grind (auto, size)
+    whole : then_ok (grown summary env (length rows) blank_tally (take end rows)) (finished summary) ≡ total summary env (take end rows)
+    whole = answer summary env (length rows) (take end rows) plain (shorter rows end) top
+    Below : Type 0
+    Below = (next : summary-Tally) (more : List Cell) → grown summary env (length rows) blank_tally (take end rows) ≡ Ok next →
+      running_from summary env kind last rows ends (position + 1) end next rest more ≡ window_from calc rows ends (position + 1) rest more
+    done : (next : summary-Tally) → grown summary env (length rows) blank_tally (take end rows) ≡ Ok next →
+      (it : Result Cell Error) → finished summary next ≡ it → Below →
+      running_from summary env kind last rows ends position seen tally (row ∷ rest) cells ≡ window_from calc rows ends position (row ∷ rest) cells
+    done next one (Err error) two _ = grind (auto, grew, frame, whole, one, two)
+    done next one (Ok cell) two below =
+      let last-step = below next (cond (ltb row (length cells)) (set cells row (settle cell kind)) cells) one in
+      grind (auto, grew, frame, whole, one, two, last-step)
+    go : (it : Result summary-Tally Error) → grown summary env (length rows) blank_tally (take end rows) ≡ it → Below →
+      running_from summary env kind last rows ends position seen tally (row ∷ rest) cells ≡ window_from calc rows ends position (row ∷ rest) cells
+    go (Err error) one _ = grind (auto, grew, frame, whole, one)
+    go (Ok next) one below = done next one (finished summary next) refl below
+
+pub runner-window_rows-returns-then-tallies : runner-window_rows-returns-then-tallies-goal {𝓁}
+runner-window_rows-returns-then-tallies known =
+  let frame = known.in-Frame in
+  let plain : tallies frame.field-0.now ≡ true = grind (auto, known.tallies.ensures.value, known.if-tallies.is) in
+  let top : length known.args.rows.now ≤ 9223372036854775807 = grind (auto, known.len.ensures.value, known.if-len-le9223372036854775807.is) in
+  let same = runs-alike frame.field-0.now frame.field-1 frame.field-2 frame.field-4 known.args.rows.now known.args.ends.now plain top
+        0 0 blank_tally known.args.rows.now known.args.cells (omega only) (grind (auto)) in
+  grind (auto, known.running.ensures.value, frame.is, known.in-Preceding.is, known.in-None.is, same)

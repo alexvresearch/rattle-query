@@ -22,6 +22,8 @@ queries = [
     ("sort", "SELECT id FROM sales ORDER BY amount, id"),
     ("in a subquery", "SELECT COUNT(*) FROM sales WHERE key IN (SELECT key FROM labels WHERE label = 'label 3')"),
     ("distinct", "SELECT DISTINCT key, name FROM sales"),
+    ("running total", "SELECT SUM(amount) OVER (ORDER BY id) FROM sales"),
+    ("total per group", "SELECT SUM(amount) OVER (PARTITION BY key, name) FROM sales"),
 ]
 for name, sql in queries:
     best = float("inf")

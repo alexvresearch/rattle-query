@@ -86,6 +86,9 @@ rows one at a time and applying the aggregate to the collected rows.
 The [frame tests](tests/frames.rt) compare counts and sums with a
 direct walk over the observations.
 
+[Running](proofs/Running.antt) proves that one tally over a frame that only
+grows gives the answer or error of every frame added up on its own.
+
 ### What is not proved
 
 A specification can itself be wrong about SQL. That is why the same queries run

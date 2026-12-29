@@ -727,24 +727,54 @@ runner-rank_groups = record {
 
 abbrev pub runner-rank_parts : goal.runner-rank_parts-given {0}
 runner-rank_parts = record {
-  loop-part = λ now. specs.rank_parts now.args.which now.args.at now.order.now now.args.direction
-    now.part-iterator now.cells ≡ specs.rank_parts now.args.which now.args.at now.order.now now.args.direction
+  loop-part = λ now. specs.rank_parts now.args.which now.args.at (specs.seen_cells now.orders.now) now.directions.now
+    now.part-iterator now.cells ≡ specs.rank_parts now.args.which now.args.at (specs.seen_cells now.orders.now) now.directions.now
     now.parts.now now.args.cells;
 }
 
-abbrev pub runner-window_rows : goal.runner-window_rows-given {0}
-runner-window_rows = record {
+abbrev pub runner-window_each : goal.runner-window_each-given {0}
+runner-window_each = record {
   loop-row = λ now. record {
     size : now.position + length now.row-iterator ≡ length now.rows.now;
-    value : specs.window_from now.calc now.rows.now now.position now.row-iterator now.cells
-      ≡ specs.window_from now.calc now.rows.now 0 now.rows.now now.args.cells;
+    value : specs.window_from now.calc now.rows.now now.ends.now now.position now.row-iterator now.cells
+      ≡ specs.window_from now.calc now.rows.now now.ends.now 0 now.rows.now now.args.cells;
   };
+}
+
+abbrev pub runner-running : goal.runner-running-given {0}
+runner-running = record {
+  loop-row = λ now. record {
+    size : now.position + length now.row-iterator ≡ length now.rows.now;
+    value : specs.running_from now.summary.now now.env now.kind now.last now.rows.now now.ends.now now.position now.seen now.tally now.row-iterator now.cells
+      ≡ specs.running_from now.summary.now now.env now.kind now.last now.rows.now now.ends.now 0 0 specs.blank_tally now.rows.now now.args.cells;
+  };
+}
+
+abbrev pub runner-peer_ends : goal.runner-peer_ends-given {0}
+runner-peer_ends = record {
+  loop-group = λ now. now.ends ++ specs.ends_from now.size now.end now.group-iterator ≡ specs.peer_ends now.size now.groups.now;
+}
+
+abbrev pub runner-same_ends : goal.runner-same_ends-given {0}
+runner-same_ends = record {
+  loop-_row = λ now. now.ends ++ specs.same_ends now.end now._row-iterator ≡ specs.same_ends now.end now.group.now;
+}
+
+abbrev pub summary-grown : goal.summary-grown-given {0}
+summary-grown = record {
+  loop-row = λ now. specs.grown now.summary.now now.env now.most now.tally now.row-iterator ≡ specs.grown now.summary.now now.env now.most now.args.from now.rows.now;
 }
 
 abbrev pub runner-window_parts : goal.runner-window_parts-given {0}
 runner-window_parts = record {
-  loop-part = λ now. specs.window_parts now.calc now.order.now now.args.direction now.part-iterator now.cells
-    ≡ specs.window_parts now.calc now.order.now now.args.direction now.parts.now now.args.cells;
+  loop-part = λ now. specs.window_parts now.calc (specs.seen_cells now.orders.now) now.directions.now now.part-iterator now.cells
+    ≡ specs.window_parts now.calc (specs.seen_cells now.orders.now) now.directions.now now.parts.now now.args.cells;
+}
+
+abbrev pub runner-window_keys : goal.runner-window_keys-given {0}
+runner-window_keys = record {
+  loop-_key = λ now. specs.window_keys now.scope now.rows.now (now.args.count - now._key) now.columns now.rest.now
+    ≡ specs.window_keys now.scope now.rows.now now.args.count [] now.steps.now;
 }
 
 abbrev pub runner-divider : goal.runner-divider-given {0}
@@ -1271,6 +1301,22 @@ parser-union = record {
   loop-_token = λ now. specs.unions_from now.tokens.now (specs.readers now.tokens.now now.depth) now.title.now now._token-iterator now.left ≡ specs.parse_union now.tokens.now (specs.readers now.tokens.now now.depth) now.title.now now.args.from;
 }
 
+abbrev pub parser-partition : goal.parser-partition-given {0}
+parser-partition = record {
+  loop-_token = λ now. specs.more_items now.tokens.now (specs.parse_aside (specs.readers now.tokens.now now.depth)) now._token-iterator now.draft now.keys
+    ≡ specs.parse_partition now.tokens.now (specs.readers now.tokens.now now.depth) now.args.from;
+}
+
+abbrev pub parser-fenced : goal.parser-fenced-given {0}
+parser-fenced = record {
+  loop-key = λ now. now.output ++ specs.fenced now.at now.key-iterator ≡ specs.fenced now.at now.keys.now;
+}
+
+abbrev pub parser-order_steps : goal.parser-order_steps-given {0}
+parser-order_steps = record {
+  loop-order = λ now. now.output ++ specs.order_steps now.order-iterator ≡ specs.order_steps now.orders.now;
+}
+
 abbrev pub parser-uses_in : goal.parser-uses_in-given {0}
 parser-uses_in = record {
   loop-source = λ now. now.found ++ specs.uses_in now.place now.source-iterator ≡ specs.uses_in now.place now.sources.now;
@@ -1408,6 +1454,9 @@ parser-arms-size = λ _ depth _. depth * 16 + 2
 abbrev pub parser-plain-size : goal.parser-plain-size-type
 parser-plain-size = λ _ depth _. depth * 16 + 2
 
+abbrev pub parser-window_order-size : goal.parser-window_order-size-type
+parser-window_order-size = λ _ depth _. depth * 16 + 4
+
 abbrev pub parser-common-size : goal.parser-common-size-type
 parser-common-size = λ _ depth _ _. depth * 16 + 2
 
@@ -1424,10 +1473,10 @@ abbrev pub parser-shift_args-size : goal.parser-shift_args-size-type
 parser-shift_args-size = λ _ depth _ _. depth * 16 + 2
 
 abbrev pub parser-window-size : goal.parser-window-size-type
-parser-window-size = λ _ depth _ _. depth * 16 + 3
+parser-window-size = λ _ depth _ _. depth * 16 + 5
 
 abbrev pub parser-item-size : goal.parser-item-size-type
-parser-item-size = λ _ depth _. depth * 16 + 4
+parser-item-size = λ _ depth _. depth * 16 + 6
 
 abbrev pub parser-order-size : goal.parser-order-size-type
 parser-order-size = λ _ depth _. depth * 16 + 2
@@ -1475,7 +1524,7 @@ abbrev pub parser-ordering-size : goal.parser-ordering-size-type
 parser-ordering-size = λ _ depth _. depth * 16 + 3
 
 abbrev pub parser-items-size : goal.parser-items-size-type
-parser-items-size = λ _ depth _. depth * 16 + 5
+parser-items-size = λ _ depth _. depth * 16 + 7
 
 abbrev pub parser-aggregate-size : goal.parser-aggregate-size-type
 parser-aggregate-size = λ _ depth _ _ _. depth * 16 + 4
