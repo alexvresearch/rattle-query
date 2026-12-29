@@ -60,3 +60,30 @@ The sample uses small local files, one zone and UTC timestamps in whole
 seconds. It holds a complete table in memory. The application uses assertions
 for these known fixtures. Handle parse, conversion and query errors explicitly
 when adapting it to other files.
+
+## Count by local day
+
+[days.rt](days.rt) counts rides per New York day. Pass its name last.
+
+```sh
+sh examples/dataframe/readings/run.sh ../rattle-dataframe ../rattle-statistics ../rattle-timezones days.rt
+```
+
+The clock skips an hour on 8 March 2026 and repeats one on 1 November, so
+those days last 23 and 25 hours. Time Zones turns each UTC instant into the
+date on the clock, and SQL groups by that date. A missing time stays missing.
+
+```text
+day  2026-03-08  3
+hours  2026-03-08  2026-03-08 05:00:00  23  3
+hours  2026-11-01  2026-11-01 04:00:00  25  3
+```
+
+SQL holds a clock reading as a plain `TIMESTAMP`. To turn one back into an
+instant, choose what a skipped or repeated reading means.
+
+| `Choice` | 02:30 on 8 March | 01:30 on 1 November |
+| --- | --- | --- |
+| `Only` | Error with the row, `Skipped` | Error with the row, `Repeated` |
+| `Earliest` | 07:30 UTC | 05:30 UTC |
+| `Latest` | 06:30 UTC | 06:30 UTC |

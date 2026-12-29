@@ -1,0 +1,91 @@
+//! Count rides per New York day, including a day of 23 hours and one of 25.
+mod adapter;
+use adapter::{batch, table};
+use dataframe::{Column, RecordBatch, TimeUnit, TimeZone};
+use query::query;
+use timezones::{BatchError, Choice, Instant, LocalError, LocalTime, TickUnit, Zone};
+
+const DAY: i64 = 86_400_000_000;
+
+fn instants(values: &[Option<i64>]) -> Vec<Option<Instant>> {
+    let mut out = Vec::new();
+    for value in values { out.push(match value { Some(it) => Some(Instant::from_ticks(*it, TickUnit::Microseconds)), None => None }); }
+    out
+}
+
+/// The date that a clock in the zone shows at each instant.
+fn local_days(zone: &Zone, values: &[Option<i64>]) -> Vec<Option<i32>> {
+    let mut out = Vec::new();
+    for local in zone.to_local_batch(&instants(values)).unwrap() {
+        out.push(match local {
+            Some(it) => Some(it.to_ticks(TickUnit::Microseconds).unwrap().div_euclid(DAY) as i32),
+            None => None,
+        });
+    }
+    out
+}
+
+/// The instants of clock readings, which SQL holds as timestamps.
+fn resolved(zone: &Zone, values: &[Option<i64>], choice: Choice) -> Result<Vec<Option<i64>>, BatchError> {
+    let mut readings = Vec::new();
+    for value in values { readings.push(match value { Some(it) => Some(LocalTime::from_ticks(*it, TickUnit::Microseconds)), None => None }); }
+    let mut out = Vec::new();
+    for it in zone.to_utc_batch(&readings, choice)? {
+        out.push(match it { Some(at) => Some(at.to_ticks(TickUnit::Microseconds).unwrap()), None => None });
+    }
+    Ok(out)
+}
+
+fn ticks(text: &str) -> Option<i64> {
+    match query("SELECT CAST(? AS TIMESTAMP)", &[], &[query::Cell::Text(text.to_string())]).unwrap().columns[0].cells[0] {
+        query::Cell::Timestamp(it) => Some(it),
+        _ => None,
+    }
+}
+
+fn print(name: &str, rows: &RecordBatch) {
+    let shown = table("shown", rows).unwrap();
+    for row in 0..shown.len() { println!("{name}  {}", shown.line(row)); }
+}
+
+fn main() {
+    let zone = Zone::named("America/New_York").unwrap();
+    let mut at = Vec::new();
+    for text in [
+        "2026-03-08T04:59:59Z", "2026-03-08T05:00:00Z", "2026-03-08T07:00:00Z", "2026-03-09T03:59:59Z", "2026-03-09T04:00:00Z",
+        "2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z", "2026-11-02T04:59:59Z",
+    ] { at.push(ticks(text)); }
+    at.push(None);
+    let day = local_days(&zone, &at);
+    let rides = RecordBatch::new(vec![
+        ("at".to_string(), Column::Timestamp(TimeUnit::Microsecond, TimeZone::Utc, at)),
+        ("day".to_string(), Column::Date32(day)),
+    ]).unwrap();
+    let tables = [table("rides", &rides).unwrap()];
+    assert_eq!(batch(&query("SELECT * FROM rides", &tables, &[]).unwrap()).unwrap(), rides);
+
+    let counts = batch(&query("SELECT day, COUNT(*) AS rides FROM rides GROUP BY day ORDER BY day NULLS LAST", &tables, &[]).unwrap()).unwrap();
+    print("day", &counts);
+
+    // Midnight of each day and of the next one, on the clock. Where the clock shows a time twice,
+    // a day opens at the first.
+    let edges = batch(&query("SELECT DISTINCT day, CAST(day AS TIMESTAMP) AS opens, CAST(day + 1 AS TIMESTAMP) AS closes FROM rides WHERE day IS NOT NULL ORDER BY day", &tables, &[]).unwrap()).unwrap();
+    let mut columns = vec![("day".to_string(), edges.column("day").unwrap().clone())];
+    for name in ["opens", "closes"] {
+        let (unit, utc, values) = edges.timestamp(name).unwrap();
+        columns.push((name.to_string(), Column::Timestamp(unit, utc, resolved(&zone, values, Choice::Earliest).unwrap())));
+    }
+    let both = [table("rides", &rides).unwrap(), table("days", &RecordBatch::new(columns).unwrap()).unwrap()];
+    let hours = batch(&query("SELECT days.day, opens, (EXTRACT(EPOCH FROM closes) - EXTRACT(EPOCH FROM opens)) / 3600 AS hours, COUNT(*) AS rides
+        FROM days JOIN rides ON at >= opens AND at < closes GROUP BY days.day, opens, closes ORDER BY days.day", &both, &[]).unwrap()).unwrap();
+    print("hours", &hours);
+
+    // The clock skips 02:30 in March and shows 01:30 twice in November.
+    let readings = [ticks("2026-03-08 02:30"), None, ticks("2026-11-01 01:30")];
+    assert_eq!(resolved(&zone, &readings, Choice::Only), Err(BatchError { row: 0, error: LocalError::Skipped }));
+    assert_eq!(resolved(&zone, &readings[1..], Choice::Only), Err(BatchError { row: 1, error: LocalError::Repeated }));
+    for (name, choice) in [("earliest", Choice::Earliest), ("latest", Choice::Latest)] {
+        let found = resolved(&zone, &readings, choice).unwrap();
+        print(name, &RecordBatch::new(vec![("at".to_string(), Column::Timestamp(TimeUnit::Microsecond, TimeZone::Utc, found))]).unwrap());
+    }
+}

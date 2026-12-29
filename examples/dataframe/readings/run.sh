@@ -1,8 +1,9 @@
 #!/bin/sh
 # The three peer repositories are optional inputs to this example only.
 set -eu
-if [ "$#" != 3 ]; then
-    echo "Usage: $0 /path/to/rattle-dataframe /path/to/rattle-statistics /path/to/rattle-timezones" >&2
+main=${4-main.rt}
+if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+    echo "Usage: $0 /path/to/rattle-dataframe /path/to/rattle-statistics /path/to/rattle-timezones [days.rt]" >&2
     exit 2
 fi
 frame=$(cd "$1" && pwd -P)
@@ -18,7 +19,7 @@ cp -R src "$stage/"
 cp -R "$statistics/src" "$stage/statistics/"
 cp -R "$timezones/src" "$stage/timezones/"
 cp examples/dataframe/adapter.rt examples/dataframe/readings/first.csv examples/dataframe/readings/second.csv "$stage/"
-cp examples/dataframe/readings/main.rt "$stage/app.rt"
+cp "examples/dataframe/readings/$main" "$stage/app.rt"
 for name in crates.sh src $names; do
     if [ -d "$frame/$name/src" ]; then
         mkdir "$stage/peer/$name"

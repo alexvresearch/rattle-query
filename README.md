@@ -144,7 +144,8 @@ A left join keeps meters whose site is missing or unknown.
 The [run guide](examples/dataframe/readings/README.md) lists the tested
 revisions of DataFrame, Time Zones and Statistics. The optional Python
 check compares the ordered rows, local times and sample covariance
-against SQLite, `zoneinfo` and `statistics`.
+against SQLite, `zoneinfo` and `statistics`. A second program there
+[counts by local day](examples/dataframe/readings/README.md#count-by-local-day).
 
 ### Hourly pickup counts
 
