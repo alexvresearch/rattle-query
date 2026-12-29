@@ -6,7 +6,7 @@ from Rattle.query.types use
     syntax-Item, syntax-Label, syntax-Op, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary
 from Rattle.query.specs.Cells use in_range, nan
 from Rattle.query.specs.Dates use field_number
-from Rattle.query.specs.Functions use Kinds, Wide, accepts, answer, is_or_null, join_kinds, kind_at, numeric, same_kind, shared
+from Rattle.query.specs.Functions use Kinds, Wide, accepts, answer, averages, comparable, compare_kinds, exact_kind, is_or_null, join_kinds, kind_at, numeric, same_kind, shared
 from Rattle.query.specs.Lexing use Parsed, Text, between, fault, same, same_name, spelling, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, first_cells, membership, plus, split_last, takes
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
@@ -226,6 +226,7 @@ kind_of (Cell.Float _) = Some Kind.Float
 kind_of (Cell.Text _) = Some Kind.Text
 kind_of (Cell.Date _) = Some Kind.Date
 kind_of (Cell.Timestamp _) = Some Kind.Timestamp
+kind_of (Cell.Decimal _ scale) = Some (Kind.Decimal scale)
 
 abbrev pub column_kind : List binder-Place → ℕ → ℕ → Option Kind
 column_kind places source column = elim (get_elem? places source) [
@@ -253,14 +254,22 @@ abbrev pub is_date_kind : Option Kind → Bool
 is_date_kind (Some Kind.Date) = true
 is_date_kind _ = false
 
+abbrev pub is_exact : Option Kind → Bool
+is_exact (Some (Kind.Decimal _)) = true
+is_exact _ = false
+
+-- Numbers in the kind that holds both, or decimals in the scale that the operator needs.
+abbrev pub product : syntax-Binary → Option Kind → Option Kind → Wide
+product op a b = cond (is_exact a || is_exact b) (exact_kind op a b) (arithmetic a b)
+
 -- A date moves by whole days, and two dates are a number of days apart.
 abbrev pub added : Option Kind → Option Kind → Wide
 added a b = cond (is_date_kind a) (then_ok (is_or_null b Kind.Int) (λ _. Ok (Some Kind.Date)))
-  (cond (is_date_kind b) (then_ok (is_or_null a Kind.Int) (λ _. Ok (Some Kind.Date))) (arithmetic a b))
+  (cond (is_date_kind b) (then_ok (is_or_null a Kind.Int) (λ _. Ok (Some Kind.Date))) (product syntax-Binary.Add a b))
 
 abbrev pub subtracted : Option Kind → Option Kind → Wide
 subtracted a b = cond (is_date_kind b) (then_ok (is_or_null a Kind.Date) (λ _. Ok (Some Kind.Int)))
-  (cond (is_date_kind a) (then_ok (is_or_null b Kind.Int) (λ _. Ok (Some Kind.Date))) (arithmetic a b))
+  (cond (is_date_kind a) (then_ok (is_or_null b Kind.Int) (λ _. Ok (Some Kind.Date))) (product syntax-Binary.Subtract a b))
 
 abbrev pub binary_kind : syntax-Binary → Option Kind → Option Kind → Wide
 binary_kind syntax-Binary.And a b = logical a b
@@ -270,10 +279,10 @@ binary_kind syntax-Binary.ILike a b = matching a b
 binary_kind syntax-Binary.Concat _ _ = Ok (Some Kind.Text)
 binary_kind syntax-Binary.Add a b = added a b
 binary_kind syntax-Binary.Subtract a b = subtracted a b
-binary_kind syntax-Binary.Multiply a b = arithmetic a b
-binary_kind syntax-Binary.Divide a b = arithmetic a b
+binary_kind syntax-Binary.Multiply a b = product syntax-Binary.Multiply a b
+binary_kind syntax-Binary.Divide a b = product syntax-Binary.Divide a b
 binary_kind syntax-Binary.Remainder a b = both_are Kind.Int Kind.Int a b
-binary_kind _ a b = then_ok (join_kinds a b) (λ _. Ok (Some Kind.Bool))
+binary_kind _ a b = then_ok (compare_kinds a b) (λ _. Ok (Some Kind.Bool))
 
 abbrev pub unary_kind : syntax-Unary → Option Kind → Wide
 unary_kind syntax-Unary.Negate a = numeric a
@@ -284,14 +293,14 @@ abbrev pub arms_from : Option Kind → Bool → Option Kind → Kinds → Wide
 arms_from _ _ found [] = Ok found
 arms_from wanted is_test found (kind ∷ rest) =
   cond (is_test && ltb 0 (length rest))
-    (then_ok (join_kinds wanted kind) (λ _. arms_from wanted (not is_test) found rest))
+    (then_ok (compare_kinds wanted kind) (λ _. arms_from wanted (not is_test) found rest))
     (then_ok (join_kinds found kind) (λ next. arms_from wanted (not is_test) next rest))
 
 abbrev pub arms_kind : Kinds → Option Kind → Wide
 arms_kind kinds wanted = arms_from wanted true None kinds
 
 abbrev pub same_group : Kinds → Wide
-same_group kinds = then_ok (shared kinds) (λ _. Ok (Some Kind.Bool))
+same_group kinds = then_ok (comparable kinds) (λ _. Ok (Some Kind.Bool))
 
 abbrev pub call_kind : syntax-Function → ℕ → Kinds → Wide
 call_kind function count kinds = cond (accepts function count) (answer function kinds) (Err Problem.Arguments)
@@ -309,7 +318,7 @@ step_kind it scope kinds = elim it.op [
   | syntax-Op.Cast kind ↦ Ok (Some kind)
   | syntax-Op.Call function count ↦ located (call_kind function count kinds) it.at
   | syntax-Op.Within index _ ↦ then_ok (within_kind scope.done.now index it.at) (λ other.
-      then_ok (located (join_kinds (kind_at kinds 0) other) it.at) (λ _. Ok (Some Kind.Bool)))
+      then_ok (located (compare_kinds (kind_at kinds 0) other) it.at) (λ _. Ok (Some Kind.Bool)))
   | syntax-Op.Window _ _ _ ↦ fault it.at Problem.MisplacedWindow
   | syntax-Op.Divider ↦ fault it.at Problem.MisplacedWindow
   | syntax-Op.Summary _ ↦ fault it.at Problem.MisplacedAggregate
@@ -344,7 +353,7 @@ total_kind summary input = elim summary.total [
     syntax-Total.Rows ↦ Ok Kind.Int
   | syntax-Total.Count ↦ Ok Kind.Int
   | syntax-Total.Sum ↦ then_ok (located (numeric input) summary.at) (λ kind. Ok (elim kind [ Some it ↦ it | None ↦ Kind.Int ]))
-  | syntax-Total.Avg ↦ then_ok (located (numeric input) summary.at) (λ _. Ok Kind.Float)
+  | syntax-Total.Avg ↦ then_ok (located (averages input) summary.at) (λ _. Ok Kind.Float)
   | syntax-Total.BoolAnd ↦ then_ok (located (is_or_null input Kind.Bool) summary.at) (λ _. Ok Kind.Bool)
   | syntax-Total.BoolOr ↦ then_ok (located (is_or_null input Kind.Bool) summary.at) (λ _. Ok Kind.Bool)
   | _ ↦ Ok (or_text input) ]
@@ -514,6 +523,7 @@ function_number syntax-Function.EscapedLike = 19
 function_number syntax-Function.EscapedILike = 20
 function_number syntax-Function.DateTrunc = 21
 function_number (syntax-Function.Extract field) = 22 + field_number field
+function_number (syntax-Function.Digits count) = 100 + count
 
 abbrev pub same_text : Option Text → Option Text → Bool
 same_text (Some a) (Some b) = same a b
@@ -531,6 +541,7 @@ same_cell (Cell.Float a) (Cell.Float b) = eq a b || (nan a && nan b)
 same_cell (Cell.Text a) (Cell.Text b) = same a b
 same_cell (Cell.Date a) (Cell.Date b) = eqb_ℤ a b
 same_cell (Cell.Timestamp a) (Cell.Timestamp b) = eqb_ℤ a b
+same_cell (Cell.Decimal a s) (Cell.Decimal b t) = eqb_ℤ a b && eqb s t
 same_cell _ _ = false
 
 abbrev pub same_op : syntax-Op → syntax-Op → Bool

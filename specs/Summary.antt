@@ -5,7 +5,8 @@ from Rattle.core.specs.Numbers.F64 use zero as float_zero
 from Rattle.core.specs.Traits.Cmp use Ordering
 from Rattle.query.types use Cell, Error, Problem
 from Rattle.query.types use cells-Item, keys-Rank, rows-Env, syntax-Summary, syntax-Total
-from Rattle.query.specs.Cells use Answer, Outcome, exact, known, maybe, real, rounded
+from Rattle.query.specs.Cells use Answer, Outcome, exact, known, maybe, real, rounded, units_or
+from Rattle.query.specs.Decimals use fitted
 from Rattle.query.specs.Functions use is_beyond
 from Rattle.query.specs.Keys use firsts, order_at, rank, rank_cmp
 from Rattle.query.specs.Lexing use then_ok
@@ -41,14 +42,18 @@ abbrev pub items_at : Items → List ℕ → Items
 items_at _ [] = []
 items_at items (place ∷ rest) = elim (get_elem? items place) [ Some item ↦ item ∷ items_at items rest | None ↦ items_at items rest ]
 
--- The exact sum of the integers, if 128 bits hold it.
+-- An integer, or the units of a decimal.
+abbrev pub amount : cells-Item → Option ℤ
+amount item = elim (known item) [
+    Ok cell ↦ elim cell [ Cell.Int it ↦ Some it | Cell.Decimal it _ ↦ Some it | _ ↦ None ]
+  | Err _ ↦ None ]
+
+-- The exact sum of the integers or units, if 128 bits hold it.
 abbrev pub whole_from : ℤ → Items → Result ℤ Problem
 whole_from sum [] = Ok sum
-whole_from sum (item ∷ rest) = elim (known item) [
-    Ok cell ↦ elim cell [
-        Cell.Int it ↦ cond (leb_ℤ (least 128) (sum +ℤ it) && leb_ℤ (sum +ℤ it) (greatest 128)) (whole_from (sum +ℤ it) rest) (Err Problem.Overflow)
-      | _ ↦ whole_from sum rest ]
-  | Err _ ↦ whole_from sum rest ]
+whole_from sum (item ∷ rest) = elim (amount item) [
+    Some it ↦ cond (leb_ℤ (least 128) (sum +ℤ it) && leb_ℤ (sum +ℤ it) (greatest 128)) (whole_from (sum +ℤ it) rest) (Err Problem.Overflow)
+  | None ↦ whole_from sum rest ]
 
 abbrev pub whole_sum : Items → Result ℤ Problem
 whole_sum = whole_from (pos 0)
@@ -71,9 +76,18 @@ all_ints (item ∷ rest) = elim (known item) [
     Ok cell ↦ elim cell [ Cell.Int _ ↦ all_ints rest | _ ↦ false ]
   | Err _ ↦ false ]
 
+-- The scale of a sum of decimals. All of a column's cells have the same one.
+abbrev pub first_scale : Items → Option ℕ
+first_scale [] = None
+first_scale (item ∷ _) = elim (known item) [
+    Ok cell ↦ elim cell [ Cell.Decimal _ scale ↦ Some scale | _ ↦ None ]
+  | Err _ ↦ None ]
+
 abbrev pub sum_of : Items → Outcome
 sum_of items = cond (eqb (length items) 0) (Ok Cell.Null)
-  (cond (all_ints items) (then_ok (whole_sum items) exact) (Ok (real (float_sum items))))
+  (elim (first_scale items) [
+      Some scale ↦ then_ok (whole_sum items) (λ sum. units_or (fitted sum) scale)
+    | None ↦ cond (all_ints items) (then_ok (whole_sum items) exact) (Ok (real (float_sum items))) ])
 
 abbrev pub average : Items → Outcome
 average items =

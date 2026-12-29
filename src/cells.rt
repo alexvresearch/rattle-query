@@ -1,6 +1,8 @@
 //! What the operators do with single cells.
 
 use crate::dates::{date_text, day_index, day_value, is_day, is_tick, read_date, read_stamp, tick_day, tick_value, time_text};
+use crate::decimals;
+use crate::decimals::{MOST, is_scale, order, read_at, rescaled};
 use crate::lexer::{between, pick, raised, same, spelling, whole};
 use crate::syntax::{Binary, Unary};
 use crate::{Cell, Error, Kind, Problem};
@@ -147,6 +149,35 @@ fn apart(op: Binary, a: i64, b: i64) -> Result<Cell, Problem>
     }
 }
 
+/// Units, if there are any, as a cell.
+fn units(value: Option<i64>, scale: u8) -> Result<Cell, Problem>
+    ensures { result ≡ specs.units_or value scale }
+{
+    match value { Some(it) => Ok(Cell::Decimal(it, scale)), None => Err(Problem::Overflow) }
+}
+
+/// Exact sums at the larger scale and exact products at the sum of both scales.
+fn on_decimals(op: Binary, a: i64, from: u8, b: i64, to: u8) -> Result<Cell, Problem>
+    ensures { result ≡ specs.on_decimals op a from b to }
+{
+    let scale = if from < to { to } else { from };
+    match op {
+        Binary::Add => {
+            let (Some(x), Some(y)) = (rescaled(a, from, scale), rescaled(b, to, scale)) else { return Err(Problem::Overflow); };
+            units(x.checked_add(y), scale)
+        }
+        Binary::Subtract => {
+            let (Some(x), Some(y)) = (rescaled(a, from, scale), rescaled(b, to, scale)) else { return Err(Problem::Overflow); };
+            units(x.checked_sub(y), scale)
+        }
+        Binary::Multiply => {
+            if from > MOST || to > MOST - from { return Err(Problem::Overflow); }
+            units(a.checked_mul(b), from + to)
+        }
+        _ => Err(Problem::WrongKind),
+    }
+}
+
 fn calculate(op: Binary, a: &Cell, b: &Cell) -> Result<Cell, Problem>
     ensures { result ≡ specs.calculate op a.now b.now }
 {
@@ -161,6 +192,9 @@ fn calculate(op: Binary, a: &Cell, b: &Cell) -> Result<Cell, Problem>
             _ => Err(Problem::WrongKind),
         },
         (Cell::Date(x), Cell::Date(y)) => apart(op, *x, *y),
+        (Cell::Decimal(x, s), Cell::Decimal(y, t)) => on_decimals(op, *x, *s, *y, *t),
+        (Cell::Decimal(x, s), Cell::Int(y)) => on_decimals(op, *x, *s, *y, 0),
+        (Cell::Int(x), Cell::Decimal(y, t)) => on_decimals(op, *x, 0, *y, *t),
         _ => Err(Problem::WrongKind),
     }
 }
@@ -187,6 +221,9 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Option<Ordering>
         (Cell::Bool(x), Cell::Bool(y)) => Some(Ord::cmp(x, y)),
         (Cell::Date(x), Cell::Date(y)) => Some(Ord::cmp(x, y)),
         (Cell::Timestamp(x), Cell::Timestamp(y)) => Some(Ord::cmp(x, y)),
+        (Cell::Decimal(x, s), Cell::Decimal(y, t)) => Some(order(*x, *s, *y, *t)),
+        (Cell::Decimal(x, s), Cell::Int(y)) => Some(order(*x, *s, *y, 0)),
+        (Cell::Int(x), Cell::Decimal(y, t)) => Some(order(*x, 0, *y, *t)),
         _ => None,
     }
 }
@@ -248,6 +285,7 @@ pub(crate) fn show(cell: &Cell) -> String
         Cell::Text(it) => it.clone(),
         Cell::Date(it) => date_text(*it),
         Cell::Timestamp(it) => time_text(*it),
+        Cell::Decimal(it, scale) => decimals::text(*it, *scale),
     }
 }
 
@@ -466,6 +504,7 @@ fn negate(cell: &Cell) -> Result<Cell, Problem>
         Cell::Null => Ok(Cell::Null),
         Cell::Int(it) => integer(it.checked_neg()),
         Cell::Float(it) => Ok(Cell::Float(-*it)),
+        Cell::Decimal(it, scale) => units(it.checked_neg(), *scale),
         _ => Err(Problem::WrongKind),
     }
 }
@@ -557,6 +596,7 @@ fn to_int(cell: &Cell) -> Option<i64>
         Cell::Int(it) => Some(*it),
         Cell::Float(it) => truncated(*it),
         Cell::Text(it) => read_int(it.as_bytes()),
+        Cell::Decimal(it, scale) => rescaled(*it, *scale, 0),
         _ => None,
     }
 }
@@ -570,6 +610,7 @@ fn to_float(cell: &Cell) -> Option<f64>
         Cell::Int(it) => Some(rounded(*it)),
         Cell::Float(it) => Some(*it),
         Cell::Text(it) => read_float(it.as_bytes()),
+        Cell::Decimal(it, scale) => read_float(decimals::text(*it, *scale).as_bytes()),
         _ => None,
     }
 }
@@ -610,13 +651,28 @@ fn to_stamp(cell: &Cell) -> Option<i64>
     }
 }
 
-/// Whether a date or time lies in the years 1 through 9999. Other cells always pass.
+/// Exactly the same number in units of a scale. A float counts as its shortest text.
+fn to_units(cell: &Cell, scale: u8) -> Option<i64>
+    ensures { result ≡ specs.to_units cell.now scale }
+{
+    match cell {
+        Cell::Int(it) => rescaled(*it, 0, scale),
+        Cell::Decimal(it, from) => rescaled(*it, *from, scale),
+        Cell::Float(_) => read_at(show(cell).as_bytes(), scale),
+        Cell::Text(it) => read_at(it.as_bytes(), scale),
+        _ => None,
+    }
+}
+
+/// Whether a date or time lies in the years 1 through 9999, and a scale within its limit.
+/// Other cells always pass.
 pub(crate) fn in_range(cell: &Cell) -> bool
     ensures { result ≡ specs.in_range cell.now }
 {
     match cell {
         Cell::Date(it) => is_day(*it),
         Cell::Timestamp(it) => is_tick(*it),
+        Cell::Decimal(_, scale) => is_scale(*scale),
         _ => true,
     }
 }
@@ -632,6 +688,7 @@ pub(crate) fn cast(cell: &Cell, kind: Kind) -> Result<Cell, Problem>
         Kind::Text => Ok(Cell::Text(show(cell))),
         Kind::Date => match to_date(cell) { Some(it) => Ok(Cell::Date(it)), None => Err(Problem::Cast) },
         Kind::Timestamp => match to_stamp(cell) { Some(it) => Ok(Cell::Timestamp(it)), None => Err(Problem::Cast) },
+        Kind::Decimal(scale) => match to_units(cell, scale) { Some(it) => Ok(Cell::Decimal(it, scale)), None => Err(Problem::Cast) },
     }
 }
 

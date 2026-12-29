@@ -2,8 +2,10 @@
 
 use crate::cells::{Item, after_any, after_byte, after_char, first_reached, flag, char_size, compare, concat, give, is_null, known, maybe, real};
 use crate::dates;
+use crate::decimals;
+use crate::decimals::MOST;
 use crate::lexer::{between, go, pick, raise, raised, spelling, strip};
-use crate::syntax::Function;
+use crate::syntax::{Binary, Function};
 use crate::{Cell, Error, Kind, Problem};
 use std::cmp::Ordering;
 
@@ -26,7 +28,7 @@ pub(crate) fn accepts(function: Function, count: usize) -> bool
         Function::DateTrunc => count == 2,
         Function::NullIf => count == 2,
         Function::Replace => count == 3,
-        Function::Round => count == 1,
+        Function::Round => count == 1 || count == 2,
         Function::Substr => count == 2 || count == 3,
         Function::Trim => count == 1 || count == 2,
         Function::LTrim => count == 1 || count == 2,
@@ -202,6 +204,29 @@ fn date_trunc(cells: &[&Cell]) -> Result<Cell, Problem>
     }
 }
 
+/// The scale never changes, so ROUND leaves zeros behind.
+fn on_units(function: Function, units: i64, scale: u8) -> Result<Cell, Problem>
+    ensures { result ≡ specs.on_units function units scale }
+{
+    let found = match function {
+        Function::Abs => units.checked_abs(),
+        Function::Round => decimals::round(units, scale, 0),
+        Function::Floor => decimals::floor(units, scale),
+        Function::Ceil => decimals::ceil(units, scale),
+        Function::Digits(digits) => return if decimals::has_digits(units, digits) { Ok(Cell::Decimal(units, scale)) } else { Err(Problem::Cast) },
+        _ => return Err(Problem::WrongKind),
+    };
+    match found { Some(it) => Ok(Cell::Decimal(it, scale)), None => Err(Problem::Overflow) }
+}
+
+/// ROUND with a number of digits to keep after the point.
+fn round_to(cells: &[&Cell]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.round_to cells.now }
+{
+    let (Some(Cell::Decimal(units, scale)), Some(Cell::Int(keep))) = (cell_of(cells, 0), cell_of(cells, 1)) else { return Err(Problem::WrongKind); };
+    match decimals::round(*units, *scale, *keep) { Some(it) => Ok(Cell::Decimal(it, *scale)), None => Err(Problem::Overflow) }
+}
+
 /// A function of one value, which gives null for null.
 fn single(function: Function, cell: &Cell) -> Result<Cell, Problem>
     ensures { result ≡ specs.single function cell.now }
@@ -213,6 +238,7 @@ fn single(function: Function, cell: &Cell) -> Result<Cell, Problem>
         Cell::Text(it) => on_text(function, it.as_bytes()),
         Cell::Date(it) => on_moment(function, dates::day_index(*it), 0),
         Cell::Timestamp(it) => on_moment(function, dates::tick_day(*it), dates::tick_time(*it)),
+        Cell::Decimal(it, scale) => on_units(function, *it, *scale),
         Cell::Bool(_) => Err(Problem::WrongKind),
     }
 }
@@ -441,6 +467,7 @@ fn on_arguments(function: Function, cells: &[&Cell]) -> Result<Cell, Problem>
         Function::EscapedLike => escaped(cells, false),
         Function::EscapedILike => escaped(cells, true),
         Function::Instr => instr(cells),
+        Function::Round if cells.len() > 1 => round_to(cells),
         Function::DateTrunc => date_trunc(cells),
         Function::Substr => substr(cells),
         Function::Replace => replace(cells),
@@ -503,7 +530,13 @@ pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Optio
             is_moment(kind_at(kinds, 0))?;
             Ok(Some(Kind::Int))
         }
+        Function::Round => {
+            if kinds.len() > 1 { is_decimal(kind_at(kinds, 0))?; }
+            all_are(tail(kinds), Kind::Int)?;
+            numeric(kind_at(kinds, 0))
+        }
         Function::Sqrt => {
+            is_plain(kind_at(kinds, 0))?;
             let _ = numeric(kind_at(kinds, 0))?;
             Ok(Some(Kind::Float))
         }
@@ -562,6 +595,66 @@ pub(crate) fn numeric(kind: Option<Kind>) -> Result<Option<Kind>, Problem>
         Some(Kind::Timestamp) => Err(Problem::WrongKind),
         other => Ok(other),
     }
+}
+
+fn is_decimal(kind: Option<Kind>) -> Result<(), Problem>
+    ensures { result ≡ specs.is_decimal kind }
+{
+    match kind { Some(Kind::Decimal(_)) => Ok(()), None => Ok(()), _ => Err(Problem::WrongKind) }
+}
+
+/// Not a decimal, which has no exact root or quotient.
+fn is_plain(kind: Option<Kind>) -> Result<(), Problem>
+    ensures { result ≡ specs.is_plain kind }
+{
+    match kind { Some(Kind::Decimal(_)) => Err(Problem::WrongKind), _ => Ok(()) }
+}
+
+/// Whether an average can take this kind.
+pub(crate) fn averages(kind: Option<Kind>) -> Result<(), Problem>
+    ensures { result ≡ specs.averages kind }
+{
+    let _ = numeric(kind)?;
+    is_plain(kind)
+}
+
+/// The kind of an exact sum or product, if either side is a decimal.
+pub(crate) fn exact_kind(op: Binary, a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.exact_kind op a b }
+{
+    let (from, to) = (scale_of(a)?, scale_of(b)?);
+    match op {
+        Binary::Multiply => if from > MOST || to > MOST - from { Err(Problem::Overflow) } else { Ok(Some(Kind::Decimal(from + to))) },
+        Binary::Divide => Err(Problem::WrongKind),
+        _ => Ok(Some(Kind::Decimal(if from < to { to } else { from }))),
+    }
+}
+
+/// An integer or an open null counts as a decimal without digits after the point.
+fn scale_of(kind: Option<Kind>) -> Result<u8, Problem>
+    ensures { result ≡ specs.scale_of kind }
+{
+    match kind { Some(Kind::Decimal(scale)) => Ok(scale), Some(Kind::Int) => Ok(0), None => Ok(0), _ => Err(Problem::WrongKind) }
+}
+
+/// The kind that a comparison needs. Decimals of any scale and integers compare as numbers.
+pub(crate) fn compare_kinds(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.compare_kinds a b }
+{
+    match (a, b) {
+        (Some(Kind::Decimal(_)), Some(Kind::Decimal(_))) => Ok(a),
+        (Some(Kind::Decimal(_)), Some(Kind::Int)) => Ok(a),
+        (Some(Kind::Int), Some(Kind::Decimal(_))) => Ok(b),
+        _ => join_kinds(a, b),
+    }
+}
+
+pub(crate) fn comparable(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.comparable kinds.now }
+{
+    let mut found = None;
+    for kind in kinds { found = compare_kinds(found, *kind)?; }
+    Ok(found)
 }
 
 fn is_moment(kind: Option<Kind>) -> Result<(), Problem>

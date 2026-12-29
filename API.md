@@ -43,21 +43,24 @@ Every table's rows and columns are checked before a query uses the table.
 | `Column::bools(name, values)` | From a `Vec<Option<bool>>`. |
 | `Column::dates(name, values)` | From a `Vec<Option<i64>>` of days since 1970-01-01. On `main`. |
 | `Column::timestamps(name, values)` | From a `Vec<Option<i64>>` of microseconds since 1970-01-01 in UTC. On `main`. |
-| `name`, `kind`, `cells` | Public fields. `kind` is `Kind::Int`, `Float`, `Text`, `Bool`, `Date` or `Timestamp`. |
+| `Column::decimals(name, scale, values)` | From a `Vec<Option<i64>>` of units, so 1999 at scale 2 is 19.99. On `main`. |
+| `name`, `kind`, `cells` | Public fields. `kind` is `Kind::Int`, `Float`, `Text`, `Bool`, `Date`, `Timestamp` or `Decimal(scale)`. |
 
 ## Cell
 
 `Cell` is `Null`, `Bool(bool)`, `Int(i64)`, `Float(f64)`, `Text(String)`,
-`Date(i64)` or `Timestamp(i64)`.
+`Date(i64)`, `Timestamp(i64)` or `Decimal(units, scale)`.
 `to_text()` gives the value as text, with `NULL` for null.
 
 | Call | Result |
 | --- | --- |
 | `Cell::date(year, month, day)` | A date in the years 1 through 9999, or `None` if the calendar lacks it. |
 | `Cell::timestamp(year, month, day, microseconds)` | A UTC time this long after the day begins, or `None`. |
+| `Cell::decimal(text)` | An exact number from text such as `"19.99"`, or `None`. |
 
 A date or time outside those years is `BadTable` in a table and `Overflow` in a
-parameter.
+parameter. So is a scale above 18. In a table, each decimal needs its column's
+scale.
 
 On `main`, queries read a NaN in a float column or a `Cell::Float` parameter
 as a null of kind `Float`. The input cells keep their original values.
@@ -88,8 +91,8 @@ Positive and negative infinity remain numbers.
 | `RowCount` | A subquery used as one value that returned several rows. |
 | `MissingParameter` | A `?` without a value. |
 | `Limit` | A negative or noninteger limit or offset, including offsets in [`LAG` and `LEAD`](docs/README.md#previous-and-next-values). |
-| `Overflow` | An integer result that doesn't fit in 64 bits, or a date outside the years 1 through 9999. |
-| `Cast` | Text or a number that doesn't fit the kind it is cast to, such as `DATE '2023-02-29'`. |
+| `Overflow` | An integer or decimal result that doesn't fit in 64 bits, a scale above 18, or a date outside the years 1 through 9999. |
+| `Cast` | Text or a number that doesn't fit the kind it is cast to, such as `DATE '2023-02-29'`, or a decimal that would lose digits. |
 | `TooManyRows` | More pairs in a join, or rows in an intermediate result, than the [limits](docs/README.md#limits) allow. |
 | `TooManyRuns` | An expression whose subqueries would run more often than the [limits](docs/README.md#limits) allow. |
 | `BadTable` | A table whose columns differ in length, or hold a cell of another kind or a date outside the years 1 through 9999. |

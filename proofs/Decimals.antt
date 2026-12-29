@@ -1,0 +1,155 @@
+-- Decimals keep their number from one scale to another, and equal ones split alike.
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, Result, Some, None, Option
+mod Decimals {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Int use quotient, remainder
+from Rattle.query.crate.needs use decimals-split-overflow_mul-result-goal, decimals-split-returns-goal, runner-summary_column-returns-goal
+from Rattle.query.specs.Lexing use then_ok
+from Rattle.query.specs use env_of, input_kind, total_kind, totals_column, finest, power, rescaled, scaled, split, tens
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ltb_ℤ, neg_ℤ, leb_ℤ
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev one : ℤ
+one = pos 1000000000000000000
+
+-- What splitting needs of a scale. A scale is one of 0 to 17, or 18 and beyond, and each has its own literals.
+abbrev Splits : ℤ → ℕ → Type 0
+Splits units scale =
+  (quotient units (pos (power scale)) ≡ quotient (scaled units scale) one)
+    × (remainder units (pos (power scale)) *ℤ pos (finest scale) ≡ remainder (scaled units scale) one)
+    × (ltb_ℤ (neg_ℤ one) (remainder (scaled units scale) one) ≡ true)
+    × (ltb_ℤ (remainder (scaled units scale) one) one ≡ true)
+
+splits : (units : ℤ) (scale : ℕ) → Splits units scale
+splits units zero = grind auto
+splits units (suc zero) = grind auto
+splits units (suc (suc zero)) = grind auto
+splits units (suc (suc (suc zero))) = grind auto
+splits units (suc (suc (suc (suc zero)))) = grind auto
+splits units (suc (suc (suc (suc (suc zero))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc zero)))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc zero))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) = grind auto
+splits units (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))))) = grind auto
+
+pub decimals-split-overflow_mul-result : decimals-split-overflow_mul-result-goal {𝓁}
+decimals-split-overflow_mul-result known = grind (auto, splits known.args.units known.args.scale)
+
+pub decimals-split-returns : decimals-split-returns-goal {𝓁}
+decimals-split-returns known = grind (auto, splits known.args.units known.args.scale)
+
+-- Three steps that succeed leave the last one.
+three : {A B C D E : Type 0} (a : Result A E) (b : A → Result B E) (c : A → B → Result C E) (d : A → B → C → Result D E) (x : A) (y : B) (z : C) →
+  a ≡ Ok x → b x ≡ Ok y → c x y ≡ Ok z → then_ok a (λ x. then_ok (b x) (λ y. then_ok (c x y) (λ z. d x y z))) ≡ d x y z
+three a b c d x y z is-a is-b is-c =
+  ap (λ it. then_ok it (λ x. then_ok (b x) (λ y. then_ok (c x y) (λ z. d x y z)))) is-a
+    ∙ ap (λ it. then_ok it (λ y. then_ok (c x y) (λ z. d x y z))) is-b
+    ∙ ap (λ it. then_ok it (λ z. d x y z)) is-c
+
+pub runner-summary_column-returns : runner-summary_column-returns-goal {𝓁}
+runner-summary_column-returns known =
+  known.totals_column.ensures.value
+    ∙ ap (λ it. totals_column known.in_ok-summary.field-0
+        (record { places = known.args.scope.places; picks = record { now = it }; right = None; done = known.args.scope.done })
+        known.args.groups.now known.in_ok-kind.field-0) known.deref-2.ensures.value
+    ∙ sym (three _
+    (λ summary. input_kind summary.input known.args.scope)
+    total_kind
+    (λ summary _ kind. totals_column summary (env_of known.args.scope.places.now known.args.scope.done.now known.args.rows.now) known.args.groups.now kind)
+    _ _ _
+    (sym known.bound_summary-summary.ensures.value ∙ known.in_ok-summary.is)
+    (ap (λ it. input_kind it known.args.scope) (sym known.deref.ensures.value) ∙ sym known.input_kind-input.ensures.value ∙ known.in_ok-input.is)
+    (sym known.total_kind-kind.ensures.value ∙ known.in_ok-kind.is))
+
+-- ---- Scales
+
+more-tens : (a b : ℕ) → tens (a + b) ≡ tens a * tens b
+more-tens zero b = grind auto
+more-tens (suc a) b = let next = more-tens a b in grind (auto, next)
+
+-- With both scales in range, ten to each is what it says.
+powers : (scale : ℕ) → scale ≤ 18 → power scale ≡ tens scale
+powers scale near = go (ltb scale 18) refl
+  where
+    go : (low : Bool) → ltb scale 18 ≡ low → power scale ≡ tens scale
+    go true is = grind (auto, is)
+    go false is = let same : scale ≡ 18 = grind (near, is) in grind (auto, same)
+
+finests : (scale : ℕ) → scale ≤ 18 → finest scale ≡ tens (18 - scale)
+finests scale near = go (ltb scale 18) refl
+  where
+    go : (low : Bool) → ltb scale 18 ≡ low → finest scale ≡ tens (18 - scale)
+    go true is = grind (auto, is)
+    go false is = let same : scale ≡ 18 = grind (near, is) in grind (auto, same)
+
+spread : (low high : ℕ) → low ≤ high → high ≤ 18 → power (high - low) * finest high ≡ finest low
+spread low high up near =
+  let one = powers (high - low) (omega (up, near)) in
+  let two = finests high near in
+  let three = finests low (omega (up, near)) in
+  let sum : (high - low) + (18 - high) ≡ 18 - low = omega (up, near) in
+  let all = more-tens (high - low) (18 - high) in
+  grind (one, two, three, sum, all)
+
+through : (units : ℤ) (a b c : ℕ) → a * b ≡ c → (units *ℤ pos a) *ℤ pos b ≡ units *ℤ pos c
+through units a b c same = grind (auto, same)
+
+exactly : (units part : ℤ) (by : ℕ) → remainder units (pos by) ≡ pos 0 → quotient units (pos by) ≡ part → units ≡ part *ℤ pos by
+exactly units part by none is = grind (auto, none, is)
+
+-- A decimal in units of another scale is the same number.
+pub same-number : (units moved : ℤ) (from_scale to_scale : ℕ) → from_scale ≤ 18 → to_scale ≤ 18 →
+  rescaled units from_scale to_scale ≡ Some moved → scaled moved to_scale ≡ scaled units from_scale
+same-number units moved from_scale to_scale near-from near-to is = go (leb from_scale to_scale) refl
+  where
+    go : (up : Bool) → leb from_scale to_scale ≡ up → scaled moved to_scale ≡ scaled units from_scale
+    go true up =
+      let all = spread from_scale to_scale (grind only up) near-to in
+      let it : moved ≡ units *ℤ pos (power (to_scale - from_scale)) = grind (auto, is, up) in
+      ap (λ it. it *ℤ pos (finest to_scale)) it
+        ∙ through units (power (to_scale - from_scale)) (finest to_scale) (finest from_scale) all
+    go false up =
+      let all = spread to_scale from_scale (grind only up) near-from in
+      let some = powers (from_scale - to_scale) (grind only (up, near-from)) in
+      let it : units ≡ moved *ℤ pos (power (from_scale - to_scale)) = exactly units moved (power (from_scale - to_scale)) (grind (auto, is, up)) (grind (auto, is, up)) in
+      sym (ap (λ it. it *ℤ pos (finest from_scale)) it
+        ∙ through moved (power (from_scale - to_scale)) (finest from_scale) (finest to_scale) all)
+
+-- ---- Rounding
+
+abbrev nearest : ℕ → ℕ → ℕ
+nearest size by = (size + by / 2) / by * by
+
+-- ROUND gives a multiple of the last digit it keeps, no more than half of that digit away.
+pub within-half : (size drop : ℕ) → (nearest size (power drop) ≤ size + power drop / 2) × (size ≤ nearest size (power drop) + power drop / 2)
+within-half size zero = (grind auto, grind auto)
+within-half size (suc zero) = (grind auto, grind auto)
+within-half size (suc (suc zero)) = (grind auto, grind auto)
+within-half size (suc (suc (suc zero))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc zero)))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc zero))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc zero)))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc zero))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) = (grind auto, grind auto)
+within-half size (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))))) = (grind auto, grind auto)

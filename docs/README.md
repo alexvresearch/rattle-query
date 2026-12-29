@@ -29,11 +29,12 @@ LIMIT count OFFSET count
 | Boolean | `TRUE`, `FALSE` |
 | Date | `DATE '2028-02-29'` |
 | UTC time | `TIMESTAMP '2028-02-29 13:45:00.5'` |
+| Decimal | `DECIMAL '19.99'`, exactly |
 | Null | `NULL` belongs to every kind |
 
 Integers turn into floats where the two meet. Other kinds don't mix, so
 `1 + 'a'` is an error before any row is read. Use `CAST(value AS kind)` with
-`INTEGER`, `REAL`, `TEXT`, `BOOLEAN`, `DATE` or `TIMESTAMP`.
+`INTEGER`, `REAL`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP` or `DECIMAL(digits, scale)`.
 
 On `main`, NaN from a column, a parameter or a cast gives SQL `NULL`, just
 as it does in arithmetic. For example, `CAST('nan' AS REAL) = 1` gives
@@ -177,6 +178,42 @@ text, and a null in either gives null.
 SELECT TRIM(' /reports/2026/ ', ' /'), LTRIM('00042', '0'), RTRIM('café…', '…')
 -- reports/2026, 42, café
 ```
+
+## Decimals
+
+On `main`, a decimal is an exact number such as a price. Its kind includes its
+scale, the number of digits after the point, from 0 to 18. A decimal is stored
+as a 64-bit count of its smallest unit, so 19.99 is 1999 at scale 2.
+
+```sql
+SELECT SUM(price * quantity) AS total,
+       CAST(ROUND(SUM(price * quantity) * DECIMAL '0.0825', 2) AS DECIMAL(18, 2)) AS tax
+FROM lines
+```
+
+| Expression | Result |
+| --- | --- |
+| `DECIMAL '19.99'` | Scale 2, from the digits written after the point. `19.99` alone is a float |
+| `CAST(value AS DECIMAL(9, 2))` | At most 9 digits, 2 of them after the point. Up to 18. Also `NUMERIC`, and `DECIMAL(9)` for scale 0 |
+| `a + b`, `a - b` | The larger scale of the two |
+| `a * b` | Both scales added together. More than 18 is `Overflow` |
+| `ROUND(value, 2)` | The nearest number with 2 digits after the point. Halves go away from zero. The scale stays, so 1.255 becomes 1.260 |
+| `ROUND`, `FLOOR`, `CEIL`, `ABS`, `-value` | The same scale |
+| `SUM`, `MIN`, `MAX` | Exact, at the column's scale |
+
+No digit is lost unless you ask. `CAST(DECIMAL '1.255' AS DECIMAL(9, 2))` is a
+`Cast` error, so use `ROUND` first. A cast to `INTEGER` needs a whole number.
+A float casts by its shortest text, so `CAST(0.1 AS DECIMAL(9, 1))` is 0.1. A
+result that needs more than 64 bits is `Overflow`.
+
+Decimals of any scale compare with each other and with integers as numbers, in
+joins and `IN` too, so 2.5 equals 2.50. Columns that share one kind, such as the
+sides of a `UNION` or the arguments of `COALESCE`, need the same scale, so cast
+one. Decimals don't mix with floats. `/`, `%`, `AVG` and `SQRT` have no exact
+result and are `WrongKind`. Cast to `REAL` for those.
+
+[Decimals.antt](../proofs/Decimals.antt) proves that a change of scale keeps the
+number and that `ROUND` moves it by at most half of the last digit it keeps.
 
 ## Dates and times
 
@@ -488,7 +525,7 @@ SELECT name FROM people JOIN (SELECT DISTINCT id AS team FROM teams) AS known US
 Queries from users can ask for a lot of work. `max_pairs` always limits the
 pairs of rows that each join looks at. On `main`, `run_within` takes two more:
 
-```rattle
+```rust
 let limits = Limits { max_pairs: 1_000_000, max_rows: Some(100_000), max_runs: Some(10_000) };
 let answer = statement.run_within(&tables, &values, limits)?;
 ```

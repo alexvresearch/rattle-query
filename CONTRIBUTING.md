@@ -12,6 +12,7 @@ into it. To use your own build of the compiler instead, set
 | `./run test` | Known answers and errors |
 | `./run prove` | The proofs of the whole library |
 | `./run check` | Tests, examples and proofs |
+| `python3 tools/against_decimal.py 1500 7` | 1,500 random decimal expressions from seed 7 against Python's `decimal` |
 | `python3 tools/against_sqlite.py 1000 7` | 1,000 random queries from seed 7, and the [fixed ones](tools/queries.sql), against SQLite |
 | `./run benches/speed.rt` | [Times of nine queries](benches/README.md) |
 

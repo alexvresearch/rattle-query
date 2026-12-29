@@ -1,0 +1,107 @@
+-- Exact decimals: a whole number of units, and how many of its digits follow the point.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from Rattle.core.specs.Numbers.Decimal use of_integer, of_natural
+from Rattle.core.specs.Numbers.Int use greatest, least, quotient, remainder
+from Rattle.core.specs.Traits.Cmp use Ordering, int_cmp
+from Rattle.query.specs.Dates use or_none
+from Rattle.query.specs.Lexing use Text, between, byte_at, spelling, strip, whole
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ, magnitude, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+abbrev pub is_scale : ℕ → Bool
+is_scale scale = leb scale 18
+
+abbrev pub tens : ℕ → ℕ
+tens zero = 1
+tens (suc count) = 10 * tens count
+
+-- Units of a scale in 1. No scale goes past 18.
+abbrev pub power : ℕ → ℕ
+power scale = cond (ltb scale 18) (tens scale) 1000000000000000000
+
+-- Units of the smallest scale in a unit of this one.
+abbrev pub finest : ℕ → ℕ
+finest scale = cond (ltb scale 18) (tens (18 - scale)) 1
+
+-- The number times 10^18.
+abbrev pub scaled : ℤ → ℕ → ℤ
+scaled units scale = units *ℤ pos (finest scale)
+
+abbrev pub decimal_order : ℤ → ℕ → ℤ → ℕ → Ordering
+decimal_order a from_scale b to_scale = int_cmp (scaled a from_scale) (scaled b to_scale)
+
+-- The whole part, and the rest times 10^18.
+abbrev pub split : ℤ → ℕ → ℤ × ℤ
+split units scale =
+  (quotient (scaled units scale) (pos 1000000000000000000), remainder (scaled units scale) (pos 1000000000000000000))
+
+abbrev pub fitted : ℤ → Option ℤ
+fitted value = cond (leb_ℤ (least 64) value && leb_ℤ value (greatest 64)) (Some value) None
+
+-- Fewer digits after the point only if the ones that go are zeros.
+abbrev pub rescaled : ℤ → ℕ → ℕ → Option ℤ
+rescaled units from_scale to_scale =
+  cond (leb from_scale to_scale) (fitted (units *ℤ pos (power (to_scale - from_scale))))
+    (let by = pos (power (from_scale - to_scale)) in
+      cond (eqb_ℤ (remainder units by) (pos 0)) (Some (quotient units by)) None)
+
+abbrev pub at_least_0 : ℤ → ℤ
+at_least_0 value = cond (ltb_ℤ value (pos 0)) (pos 0) value
+
+-- Halves go away from zero.
+abbrev pub round_units : ℤ → ℕ → ℤ → Option ℤ
+round_units units scale digits =
+  let keep = at_least_0 digits in
+  let by = power (scale - positive_part keep) in
+  let near = pos ((magnitude units + by / 2) / by * by) in
+  cond (leb_ℤ (pos scale) keep) (Some units) (fitted (cond (ltb_ℤ units (pos 0)) (neg_ℤ near) near))
+
+abbrev pub toward_zero : ℤ → ℕ → ℤ
+toward_zero units scale = quotient units (pos (power scale)) *ℤ pos (power scale)
+
+abbrev pub floor_units : ℤ → ℕ → Option ℤ
+floor_units units scale =
+  let low = toward_zero units scale in
+  fitted (cond (ltb_ℤ units low) (low -ℤ pos (power scale)) low)
+
+abbrev pub ceil_units : ℤ → ℕ → Option ℤ
+ceil_units units scale =
+  let high = toward_zero units scale in
+  fitted (cond (ltb_ℤ high units) (high +ℤ pos (power scale)) high)
+
+abbrev pub has_digits : ℤ → ℕ → Bool
+has_digits units digits = ltb (magnitude units) (power digits)
+
+-- The last digits of a number, from first to last.
+abbrev pub fixed : ℕ → ℕ → Text
+fixed _ zero = []
+fixed value (suc left) = (48 + value / power left % 10) ∷ fixed value left
+
+abbrev pub decimal_text : ℤ → ℕ → Text
+decimal_text units scale =
+  let size = magnitude units in
+  cond (eqb scale 0) (of_integer units)
+    (spelling (cond (ltb_ℤ units (pos 0)) [ 45 ] [] ++ of_natural (size / power scale) ++ [ 46 ] ++ fixed (size % power scale) scale))
+
+abbrev pub point : Text → ℕ
+point [] = 0
+point (byte ∷ rest) = cond (eqb byte 46) 0 (1 + point rest)
+
+-- A sign, digits and maybe a point with 1 to 18 digits after it.
+abbrev pub read_decimal : Text → Option (ℤ × ℕ)
+read_decimal text =
+  let bytes = strip true true text in
+  let first = byte_at bytes 0 in
+  let body = cond (eqb first 45 || eqb first 43) (between bytes 1 (length bytes)) bytes in
+  let dot = point body in
+  let tail = cond (ltb dot (length body)) (between body (dot + 1) (length body)) [] in
+  cond (ltb 18 (length tail) || eqb (length tail) 0 && ltb dot (length body)) None
+    (or_none (whole (take dot body ++ tail) (cond (eqb first 45) 9223372036854775808 9223372036854775807)) (λ size.
+      Some (cond (eqb first 45) (neg_ℤ (pos size)) (pos size), length tail)))
+
+abbrev pub read_units : Text → ℕ → Option ℤ
+read_units text scale = or_none (read_decimal text) (λ found. rescaled found.0 found.1 scale)

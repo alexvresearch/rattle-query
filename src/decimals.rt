@@ -1,0 +1,188 @@
+//! Exact decimals: a whole number of units and how many digits follow the point.
+
+use crate::lexer::{before, between, byte_at, pick, spelling, strip, whole};
+use std::cmp::Ordering;
+
+ghost { from Prim.Native.Nat use ◌≤◌, ◌<◌ };
+ghost { from std.Path use ◌≡◌ };
+ghost { from RattleGenerated.Prelude use Some, None };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from native.List use length };
+
+/// The most digits after the point.
+pub(crate) const MOST: u8 = 18;
+
+pub(crate) fn is_scale(scale: u8) -> bool
+    ensures { result ≡ specs.is_scale scale }
+{
+    scale <= MOST
+}
+
+/// Ten to the power of a scale. Larger scales never pass the checks of a query.
+pub(crate) fn power(scale: u8) -> i64
+    ensures value { result ≡ pos (specs.power scale) }
+    ensures some { 0 < specs.power scale }
+    ensures most { specs.power scale ≤ 1000000000000000000 }
+{
+    match scale {
+        0 => 1, 1 => 10, 2 => 100, 3 => 1_000, 4 => 10_000, 5 => 100_000, 6 => 1_000_000,
+        7 => 10_000_000, 8 => 100_000_000, 9 => 1_000_000_000, 10 => 10_000_000_000,
+        11 => 100_000_000_000, 12 => 1_000_000_000_000, 13 => 10_000_000_000_000,
+        14 => 100_000_000_000_000, 15 => 1_000_000_000_000_000, 16 => 10_000_000_000_000_000,
+        17 => 100_000_000_000_000_000, _ => 1_000_000_000_000_000_000,
+    }
+}
+
+/// The same number in units of another scale, if that is exact and fits.
+pub(crate) fn rescaled(units: i64, from: u8, to: u8) -> Option<i64>
+    ensures { result ≡ specs.rescaled units from to }
+{
+    if from <= to { return units.checked_mul(power(to - from)); }
+    let by = power(from - to);
+    if units % by == 0 { Some(units / by) } else { None }
+}
+
+/// How many units of the smallest scale make one unit of this one.
+fn finest(scale: u8) -> i64
+    ensures value { result ≡ pos (specs.finest scale) }
+    ensures some { 0 < specs.finest scale }
+    ensures most { specs.finest scale ≤ 1000000000000000000 }
+{
+    if scale < MOST { power(MOST - scale) } else { 1 }
+}
+
+/// The number in units of the smallest scale, which 128 bits always hold.
+fn scaled(units: i64, scale: u8) -> i128
+    ensures { result ≡ specs.scaled units scale }
+{
+    units as i128 * finest(scale) as i128
+}
+
+/// Compare the numbers and not their units, at any two scales.
+pub(crate) fn order(a: i64, from: u8, b: i64, to: u8) -> Ordering
+    ensures { result ≡ specs.decimal_order a from b to }
+{
+    Ord::cmp(&scaled(a, from), &scaled(b, to))
+}
+
+/// The whole part and the rest in units of the smallest scale. Equal numbers give equal parts at any scale.
+pub(crate) fn split(units: i64, scale: u8) -> (i64, i64)
+    ensures { result ≡ specs.split units scale }
+{
+    let one = power(scale);
+    (units / one, units % one * finest(scale))
+}
+
+/// A number of units, if 64 bits hold it.
+fn fitted(value: i128) -> Option<i64>
+    ensures { result ≡ specs.fitted value }
+{
+    if value < -9223372036854775808 || value > 9223372036854775807 { None } else { Some(value as i64) }
+}
+
+/// The nearest number with this many digits after the point. Halves go away from zero.
+pub(crate) fn round(units: i64, scale: u8, keep: i64) -> Option<i64>
+    ensures { result ≡ specs.round_units units scale keep }
+{
+    let keep = if keep < 0 { 0 } else { keep };
+    if keep >= scale as i64 { return Some(units); }
+    let by = power(scale - keep as u8) as i128;
+    let near = (units.unsigned_abs() as i128 + by / 2) / by * by;
+    fitted(if units < 0 { -near } else { near })
+}
+
+/// The greatest whole number that isn't above.
+pub(crate) fn floor(units: i64, scale: u8) -> Option<i64>
+    ensures { result ≡ specs.floor_units units scale }
+{
+    let one = power(scale) as i128;
+    let value = units as i128;
+    let low = value / one * one;
+    fitted(if low > value { low - one } else { low })
+}
+
+/// The least whole number that isn't below.
+pub(crate) fn ceil(units: i64, scale: u8) -> Option<i64>
+    ensures { result ≡ specs.ceil_units units scale }
+{
+    let one = power(scale) as i128;
+    let value = units as i128;
+    let high = value / one * one;
+    fitted(if high < value { high + one } else { high })
+}
+
+/// Whether a number has at most this many digits in all.
+pub(crate) fn has_digits(units: i64, digits: u8) -> bool
+    ensures { result ≡ specs.has_digits units digits }
+{
+    units.unsigned_abs() < power(digits) as u64
+}
+
+// ---- Text
+
+/// The last digits of a number, from first to last.
+fn fixed(value: u64, width: u8) -> Vec<u8>
+    ensures { result ≡ specs.fixed value width }
+{
+    let mut out = Vec::with_capacity(width as usize);
+    let mut left = width;
+    while left > 0 {
+        left -= 1;
+        out.push(b'0' + (value / power(left) as u64 % 10) as u8);
+    }
+    out
+}
+
+/// Always with every digit of the scale, such as 2.50.
+pub(crate) fn text(units: i64, scale: u8) -> String
+    ensures { result ≡ specs.decimal_text units scale }
+{
+    if scale == 0 { return units.to_string(); }
+    let one = power(scale) as u64;
+    let size = units.unsigned_abs();
+    let mut out = Vec::new();
+    if units < 0 { out.push(b'-'); }
+    out.extend_from_slice((size / one).to_string().as_bytes());
+    out.push(b'.');
+    out.extend_from_slice(&fixed(size % one, scale));
+    spelling(&out)
+}
+
+/// Where the first point is, or the size without one.
+fn point(bytes: &[u8]) -> usize
+    ensures value { result ≡ specs.point bytes.now }
+    ensures near { result ≤ length bytes.now }
+{
+    let mut at = 0usize;
+    for byte in bytes {
+        if *byte == b'.' { return at; }
+        at += 1;
+    }
+    at
+}
+
+/// The units and the scale of a number as it is written, with white space around it.
+pub(crate) fn read(text: &[u8]) -> Option<(i64, u8)>
+    ensures value { result ≡ specs.read_decimal text.now }
+{
+    let bytes = strip(text, true, true);
+    let first = byte_at(bytes, 0);
+    let body = if first == b'-' || first == b'+' { between(bytes, 1, bytes.len()) } else { bytes };
+    let dot = point(body);
+    let tail = if dot < body.len() { between(body, dot + 1, body.len()) } else { &[] };
+    if tail.len() > 18 || (tail.is_empty() && dot < body.len()) { return None; }
+    let mut digits = Vec::new();
+    digits.extend_from_slice(before(body, dot));
+    digits.extend_from_slice(tail);
+    let most = if first == b'-' { 9223372036854775808 } else { 9223372036854775807 };
+    let size = whole(&digits, most)?;
+    Some((if first == b'-' { (-(size as i128)) as i64 } else { size as i64 }, tail.len() as u8))
+}
+
+/// Text in units of a scale, if that is exact and fits.
+pub(crate) fn read_at(text: &[u8], scale: u8) -> Option<i64>
+    ensures { result ≡ specs.read_units text.now scale }
+{
+    let (units, from) = read(text)?;
+    rescaled(units, from, scale)
+}

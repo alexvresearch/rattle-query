@@ -112,7 +112,8 @@ The second run binds `Cell::Int(1)` and checks that only Ada and Ben remain.
 The last argument to `run` limits the number of row pairs examined.
 
 The [adapter](examples/dataframe/adapter.rt) shared by the two examples
-copies six nullable column types in both directions.
+copies six nullable column types in both directions. DataFrame has no decimal
+column, so `batch` gives `NoColumn` for one. Cast it to `TEXT` or `REAL` in SQL.
 
 | DataFrame | Query |
 | --- | --- |

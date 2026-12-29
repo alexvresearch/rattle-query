@@ -19,7 +19,8 @@ what a complete `SELECT` covers.
 | Common table expressions | [`WITH name(columns) AS (query)`](docs/README.md#name-the-columns-of-a-common-table-expression) | One distinct name per output column |
 | Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value, and [with the outer row](docs/README.md#subqueries) | Not with the outer row in `FROM`, `ON` or a set operation. No `WITH RECURSIVE` |
 | Sets | [`UNION`, `INTERSECT` and `EXCEPT`](docs/README.md#set-operations), each with or without `ALL` | Both sides need the same number of columns |
-| Types | 64-bit integers and floats, text, booleans, [dates and UTC times](docs/README.md#dates-and-times) | No decimals or intervals |
+| Types | 64-bit integers and floats, text, booleans, [dates and UTC times](docs/README.md#dates-and-times) | No intervals |
+| Types | [Exact decimals](docs/README.md#decimals) with up to 18 digits after the point | 64-bit units. No division or average |
 | Text | [Find text with `INSTR`](docs/README.md#functions) and trim character sets with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
 | Patterns | [`LIKE` and `ILIKE` with `ESCAPE`](docs/README.md#literal-wildcards) | One Unicode code point as the escape |
 | Speed | [Ordering only the rows of a page](docs/README.md#order) | Still builds all sort keys |
@@ -32,7 +33,6 @@ what a complete `SELECT` covers.
 
 1. Multiple window keys and incremental running aggregates.
 2. More functions and aggregates.
-3. Fixed-scale decimals.
 
 ## Not planned
 

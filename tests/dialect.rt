@@ -65,6 +65,11 @@ fn main() {
     case(t, "main", "Dates", "SELECT EXTRACT(WEEK FROM DATE '2027-01-01'), DATE_TRUNC('quarter', DATE '2026-12-28')", "53, 2026-10-01");
     case(t, "main", "Dates", "SELECT DATE '2023-02-29'", "Cast at 12");
     case(t, "main", "Dates", "SELECT DATE '2026-12-28' = '2026-12-28'", "WrongKind at 25");
+    case(t, "main", "Decimals", "SELECT DECIMAL '19.99' * 3, DECIMAL '1.5' + DECIMAL '0.25'", "59.97, 1.75");
+    case(t, "main", "Decimals", "SELECT DECIMAL '2.5' = DECIMAL '2.50', DECIMAL '3.00' = 3", "true, true");
+    case(t, "main", "Decimals", "SELECT ROUND(DECIMAL '1.255', 2), CAST(ROUND(DECIMAL '1.255', 2) AS DECIMAL(9, 2))", "1.260, 1.26");
+    case(t, "main", "Decimals", "SELECT CAST(DECIMAL '1.255' AS DECIMAL(9, 2))", "Cast at 7");
+    case(t, "main", "Decimals", "SELECT DECIMAL '19.99' / 3", "WrongKind at 23");
     case(t, "0.1.0", "Aggregates", "SELECT COUNT(*), COUNT(n), SUM(n), AVG(n) FROM t", "4, 3, 17, 5.666666666666667");
     case(t, "0.1.0", "Aggregates", "SELECT COUNT(DISTINCT n) FROM t", "2");
     case(t, "0.1.0", "Aggregates", "SELECT SUM(n) FROM t WHERE id > 9", "NULL");

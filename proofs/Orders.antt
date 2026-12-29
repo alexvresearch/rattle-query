@@ -32,6 +32,15 @@ value-order (keys-Value.Text x) (keys-Value.Bool y) = refl
 value-order (keys-Value.Text x) (keys-Value.Int y) = refl
 value-order (keys-Value.Text x) (keys-Value.Float y) = refl
 value-order (keys-Value.Text x) (keys-Value.Text y) = ends-there (value_cmp (keys-Value.Text x) (keys-Value.Text y))
+value-order (keys-Value.Exact x _) (keys-Value.Bool y) = refl
+value-order (keys-Value.Bool x) (keys-Value.Exact y _) = refl
+value-order (keys-Value.Exact x _) (keys-Value.Int y) = refl
+value-order (keys-Value.Int x) (keys-Value.Exact y _) = refl
+value-order (keys-Value.Exact x _) (keys-Value.Float y) = refl
+value-order (keys-Value.Float x) (keys-Value.Exact y _) = refl
+value-order (keys-Value.Exact x _) (keys-Value.Text y) = refl
+value-order (keys-Value.Text x) (keys-Value.Exact y _) = refl
+value-order (keys-Value.Exact a x) (keys-Value.Exact b y) = grind auto
 
 rank-order : (a b : keys-Rank) → keys-Rank-impl-Ord-members.cmp a b ≡ rank_cmp a b
 rank-order keys-Rank.NullFirst keys-Rank.NullFirst = refl

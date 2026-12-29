@@ -7,6 +7,7 @@ ghost { from std.Path use ◌≡◌ };
 mod binder;
 mod cells;
 mod dates;
+mod decimals;
 mod functions;
 mod keys;
 mod lexer;
@@ -18,7 +19,16 @@ mod syntax;
 
 /// The type of a column. Null belongs to every type.
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum Kind { Bool, Int, Float, Text, Date, Timestamp }
+pub enum Kind {
+    Bool,
+    Int,
+    Float,
+    Text,
+    Date,
+    Timestamp,
+    /// Exact numbers with this many digits after the point, at most 18.
+    Decimal(u8),
+}
 
 /// One value of a row.
 #[derive(Clone, Debug, PartialEq, Drop)]
@@ -32,6 +42,8 @@ pub enum Cell {
     Date(i64),
     /// Microseconds since 1970-01-01 in UTC, in the same years.
     Timestamp(i64),
+    /// Units, and how many of their digits follow the point. 2.50 is `Decimal(250, 2)`.
+    Decimal(i64, u8),
 }
 
 /// A named column. Every cell is null or has the column's kind.
@@ -94,9 +106,11 @@ pub enum Problem {
     MissingParameter,
     /// A limit or offset, including in LAG or LEAD, that is not a nonnegative integer.
     Limit,
-    /// An integer result that doesn't fit in 64 bits, or a date outside the years 1 through 9999.
+    /// An integer or decimal result that doesn't fit in 64 bits, a scale above 18, or a date
+    /// outside the years 1 through 9999.
     Overflow,
     /// Text that isn't a value of the kind it is cast to, or a number that doesn't fit it.
+    /// A decimal never loses a digit in a cast.
     Cast,
     /// More pairs in a join, or more rows in an intermediate result, than the query may use.
     TooManyRows,
@@ -196,6 +210,14 @@ impl Cell {
         Some(Cell::Timestamp(dates::tick_value(found, microseconds)))
     }
 
+    /// An exact number from text such as 2.50, with a digit after the point for each one written.
+    pub fn decimal(text: &str) -> Option<Cell>
+        ensures { result ≡ specs.decimal_cell text.now }
+    {
+        let (units, scale) = decimals::read(text.as_bytes())?;
+        Some(Cell::Decimal(units, scale))
+    }
+
     /// The value as text, with NULL for null.
     pub fn to_text(&self) -> String
         ensures { result ≡ specs.printed self.now }
@@ -266,6 +288,17 @@ impl Column {
             cells.push(match value { Some(it) => Cell::Timestamp(it), None => Cell::Null });
         }
         Column { name: String::from(name), kind: Kind::Timestamp, cells }
+    }
+
+    /// Units of a scale, so that 250 at scale 2 is 2.50.
+    pub fn decimals(name: &str, scale: u8, values: Vec<Option<i64>>) -> Column
+        ensures { result ≡ specs.decimal_column name.now scale values }
+    {
+        let mut cells = Vec::with_capacity(values.len());
+        for value in values {
+            cells.push(match value { Some(it) => Cell::Decimal(it, scale), None => Cell::Null });
+        }
+        Column { name: String::from(name), kind: Kind::Decimal(scale), cells }
     }
 }
 

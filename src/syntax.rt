@@ -16,6 +16,8 @@ pub(crate) enum Function {
     Abs, Ceil, Coalesce, Concat, Floor, Greatest, Least, Length, Lower, LTrim,
     NullIf, Replace, Round, RTrim, Sqrt, Substr, Trim, Upper, Instr, EscapedLike, EscapedILike,
     DateTrunc, Extract(crate::dates::Field),
+    /// Refuse a decimal with more digits than this, which CAST asks for.
+    Digits(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]

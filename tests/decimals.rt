@@ -1,0 +1,108 @@
+//! Exact decimals in tables, joins, groups and sums. `tools/against_decimal.py` checks the arithmetic.
+use query::{query, Cell, Column, Kind, Table};
+
+fn answer(tables: &[Table], sql: &str) -> String {
+    match query(sql, tables, &[]) {
+        Err(error) => format!("{:?} at {}", error.problem, error.at),
+        Ok(table) => {
+            let mut out = String::new();
+            for row in 0..table.len() {
+                if row > 0 { out.push_str("; "); }
+                out.push_str(table.line(row).as_str());
+            }
+            out
+        }
+    }
+}
+
+fn check(tables: &[Table], sql: &str, expected: &str) {
+    let got = answer(tables, sql);
+    if got.as_str() != expected { println!("{sql}\n  gives {got}\n  not   {expected}"); panic!("a wrong answer"); }
+}
+
+fn tables() -> Vec<Table> {
+    vec![
+        Table::new("sales", vec![
+            Column::ints("id", vec![Some(1), Some(2), Some(3), Some(4), Some(5)]),
+            Column::decimals("price", 2, vec![Some(250), Some(-5), None, Some(1999), Some(250)]),
+        ]),
+        Table::new("rates", vec![
+            Column::decimals("rate", 3, vec![Some(2500), Some(-50), Some(19990), Some(2501), None]),
+            Column::texts("name", vec![Some("a".to_string()), Some("b".to_string()), Some("c".to_string()), Some("d".to_string()), Some("e".to_string())]),
+        ]),
+        Table::new("whole", vec![Column::ints("n", vec![Some(2), Some(4), None])]),
+        Table::new("odd", vec![Column::decimals("d", 1, vec![Some(20), Some(25), Some(40), Some(-40)])]),
+        Table::new("huge", vec![Column::decimals("h", 2, vec![Some(9223372036854775807), Some(1)])]),
+    ]
+}
+
+fn rows(t: &[Table]) {
+    check(t, "SELECT price FROM sales ORDER BY price DESC, id", "19.99; 2.50; 2.50; -0.05; NULL");
+    check(t, "SELECT SUM(price), MIN(price), MAX(price), COUNT(price), COUNT(DISTINCT price) FROM sales", "24.94  -0.05  19.99  4  3");
+    check(t, "SELECT SUM(price) FROM sales WHERE id = 3", "NULL");
+    check(t, "SELECT price, COUNT(*), SUM(price) FROM sales GROUP BY price ORDER BY price", "NULL  1  NULL; -0.05  1  -0.05; 2.50  2  5.00; 19.99  1  19.99");
+    check(t, "SELECT DISTINCT price FROM sales WHERE price > 0 ORDER BY 1", "2.50; 19.99");
+    check(t, "SELECT id, SUM(price) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM sales ORDER BY id", "1  2.50; 2  2.45; 3  2.45; 4  22.44; 5  24.94");
+    check(t, "SELECT id, SUM(price) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), MAX(price) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM sales ORDER BY id", "1  2.50  2.50; 2  2.45  2.50; 3  -0.05  -0.05; 4  19.99  19.99; 5  22.49  19.99");
+    check(t, "SELECT id, LAG(price) OVER (ORDER BY id) FROM sales ORDER BY id", "1  NULL; 2  2.50; 3  -0.05; 4  NULL; 5  19.99");
+    check(t, "SELECT price * id, price + id, price - 1, -price FROM sales WHERE id = 4", "79.96  23.99  18.99  -19.99");
+    check(t, "SELECT id FROM sales WHERE price BETWEEN 0 AND 3 ORDER BY id", "1; 5");
+    check(t, "SELECT CASE price WHEN DECIMAL '2.5' THEN 'yes' ELSE 'no' END FROM sales ORDER BY id", "yes; no; no; no; yes");
+    check(t, "SELECT COALESCE(price, DECIMAL '0.00') FROM sales WHERE id = 3", "0.00");
+    check(t, "SELECT price FROM sales WHERE id = 1 UNION ALL SELECT DECIMAL '1.00'", "2.50; 1.00");
+    check(t, "SELECT SUM(h) FROM huge", "Overflow at 7");
+}
+
+/// Equal numbers meet at any scale, whether or not the join uses its index.
+fn joins(t: &[Table]) {
+    check(t, "SELECT id, name FROM sales JOIN rates ON price = rate ORDER BY id", "1  a; 2  b; 4  c; 5  a");
+    check(t, "SELECT id, name FROM sales JOIN rates ON NOT (price <> rate) ORDER BY id", "1  a; 2  b; 4  c; 5  a");
+    check(t, "SELECT n, d FROM whole JOIN odd ON n = d ORDER BY n", "2  2.0; 4  4.0");
+    check(t, "SELECT n, d FROM odd JOIN whole ON d = n ORDER BY n", "2  2.0; 4  4.0");
+    check(t, "SELECT d FROM odd WHERE d IN (SELECT n FROM whole WHERE n > 0) ORDER BY d", "2.0; 4.0");
+    check(t, "SELECT id FROM sales WHERE price IN (SELECT rate FROM rates WHERE rate > 0) ORDER BY id", "1; 4; 5");
+    check(t, "SELECT id FROM sales WHERE price IN (DECIMAL '2.500', DECIMAL '-0.05') ORDER BY id", "1; 2; 5");
+    check(t, "SELECT id FROM sales WHERE EXISTS (SELECT 1 FROM rates WHERE rate = price) ORDER BY id", "1; 2; 4; 5");
+}
+
+fn casts(t: &[Table]) {
+    check(t, "SELECT CAST(1.25 AS DECIMAL(5, 2)), CAST(0.1 AS DECIMAL(5, 1)), CAST(7 AS NUMERIC(9, 3)), CAST(' +3.50 ' AS DECIMAL(4, 2)), CAST('12' AS DECIMAL(2))", "1.25  0.1  7.000  3.50  12");
+    check(t, "SELECT CAST(1.255 AS DECIMAL(5, 2))", "Cast at 7");
+    check(t, "SELECT CAST(ROUND(DECIMAL '1.255', 2) AS DECIMAL(5, 2)), ROUND(DECIMAL '-1.255', 2), ROUND(DECIMAL '2.5'), ROUND(DECIMAL '-2.5')", "1.26  -1.260  3.0  -3.0");
+    check(t, "SELECT CAST(DECIMAL '2.50' AS REAL), CAST(DECIMAL '2.00' AS INTEGER), CAST(DECIMAL '-0.05' AS TEXT), CAST(NULL AS DECIMAL(3, 1))", "2.5  2  -0.05  NULL");
+    check(t, "SELECT CAST(TRUE AS DECIMAL(3, 1))", "Cast at 7");
+    check(t, "SELECT DECIMAL '.5', DECIMAL '007'", "0.5  7");
+    check(t, "SELECT DECIMAL '1.'", "Cast at 15");
+    check(t, "SELECT DECIMAL ''", "Cast at 15");
+    check(t, "SELECT DECIMAL '1e3'", "Cast at 15");
+    check(t, "SELECT CAST(1 AS DECIMAL(19, 2))", "Expected(Type) at 25");
+    check(t, "SELECT CAST(1 AS DECIMAL(2, 3))", "Expected(Type) at 28");
+    check(t, "SELECT CAST(1 AS DECIMAL)", "Expected(Open) at 24");
+    check(t, "SELECT CAST(100 AS DECIMAL(2, 0))", "Cast at 7");
+}
+
+/// Nothing that could lose a digit without being asked.
+fn kinds(t: &[Table]) {
+    check(t, "SELECT price / 2 FROM sales", "WrongKind at 13");
+    check(t, "SELECT price + 1.5 FROM sales", "WrongKind at 13");
+    check(t, "SELECT id FROM sales WHERE price > 1.5", "WrongKind at 33");
+    check(t, "SELECT AVG(price) FROM sales", "WrongKind at 7");
+    check(t, "SELECT SQRT(price) FROM sales", "WrongKind at 7");
+    check(t, "SELECT ROUND(1.255, 2)", "WrongKind at 7");
+    check(t, "SELECT COALESCE(price, 0) FROM sales", "WrongKind at 7");
+    check(t, "SELECT price FROM sales UNION SELECT rate FROM rates", "WrongKind at 0");
+    let bad = [Table { name: String::from("t"), columns: vec![Column { name: String::from("d"), kind: Kind::Decimal(2), cells: vec![Cell::Decimal(1, 3)] }] }];
+    check(&bad, "SELECT d FROM t", "BadTable at 14");
+    let deep = [Table::new("t", vec![Column::decimals("d", 19, vec![Some(1)])])];
+    check(&deep, "SELECT d FROM t", "BadTable at 14");
+    assert!(Cell::decimal("2.50") == Some(Cell::Decimal(250, 2)) && Cell::decimal("two").is_none());
+}
+
+fn main() {
+    let t = tables();
+    rows(&t);
+    joins(&t);
+    casts(&t);
+    kinds(&t);
+    println!("the decimals hold");
+}

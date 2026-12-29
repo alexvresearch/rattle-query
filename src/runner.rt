@@ -27,6 +27,7 @@ fn fits(cell: &Cell, kind: Kind) -> bool
         (Cell::Text(_), Kind::Text) => true,
         (Cell::Date(it), Kind::Date) => crate::dates::is_day(*it),
         (Cell::Timestamp(it), Kind::Timestamp) => crate::dates::is_tick(*it),
+        (Cell::Decimal(_, scale), Kind::Decimal(wanted)) => *scale == wanted && crate::decimals::is_scale(*scale),
         _ => false,
     }
 }
@@ -146,15 +147,25 @@ fn has_null(cells: &[Rank<'_>]) -> bool
     false
 }
 
+fn whole_rank<'a>(value: i64, floating: bool) -> Rank<'a>
+    ensures { result ≡ specs.whole_rank value floating }
+{
+    if floating { Rank::Up(Value::Float(crate::keys::float_place(crate::cells::rounded(value)))) } else { Rank::Up(Value::Int(value)) }
+}
+
 /// Follow comparison's integer-to-float rounding only for a floating key.
 /// Integer-only joins retain all 64 bits. Null and signed zero follow rank.
 fn join_rank<'a>(cell: &'a Cell, floating: bool) -> Rank<'a>
     ensures { result ≡ specs.join_rank cell.now floating }
 {
-    if floating {
-        if let Cell::Int(value) = cell {
-            return Rank::Up(Value::Float(crate::keys::float_place(crate::cells::rounded(*value))));
+    match cell {
+        Cell::Int(value) => return whole_rank(*value, floating),
+        // Numbers that are equal get one rank at any scale.
+        Cell::Decimal(units, scale) => {
+            let (whole, rest) = crate::decimals::split(*units, *scale);
+            return if rest == 0 { whole_rank(whole, floating) } else { Rank::Up(Value::Exact(whole, rest)) };
         }
+        _ => {}
     }
     rank(cell, Direction { descending: false, nulls_first: true })
 }

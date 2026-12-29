@@ -58,6 +58,16 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | `SELECT DATE '2023-02-29'` | `Cast at 12` | main | Same |
 | `SELECT DATE '2026-12-28' = '2026-12-28'` | `WrongKind at 25` | main | Same |
 
+## Decimals
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT DECIMAL '19.99' * 3, DECIMAL '1.5' + DECIMAL '0.25'` | `59.97, 1.75` | main | Error |
+| `SELECT DECIMAL '2.5' = DECIMAL '2.50', DECIMAL '3.00' = 3` | `true, true` | main | Error |
+| `SELECT ROUND(DECIMAL '1.255', 2), CAST(ROUND(DECIMAL '1.255', 2) AS DECIMAL(9, 2))` | `1.260, 1.26` | main | Error |
+| `SELECT CAST(DECIMAL '1.255' AS DECIMAL(9, 2))` | `Cast at 7` | main | Same |
+| `SELECT DECIMAL '19.99' / 3` | `WrongKind at 23` | main | Same |
+
 ## Aggregates
 
 | Query | Answer | Since | SQLite |

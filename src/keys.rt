@@ -12,6 +12,8 @@ ghost { from Rattle.std.specs.Collections.BTree use entries };
 pub(crate) enum Value<'a> {
     Bool(bool),
     Int(i64),
+    /// A decimal that isn't whole, as its whole part and the rest.
+    Exact(i64, i64),
     /// A float's place among all floats.
     Float(i64),
     Text(&'a str),
@@ -61,6 +63,8 @@ pub(crate) fn rank<'a>(cell: &'a Cell, order: Direction) -> Rank<'a>
         Cell::Text(it) => ranked(Value::Text(it.as_str()), order.descending),
         Cell::Date(it) => ranked(Value::Int(*it), order.descending),
         Cell::Timestamp(it) => ranked(Value::Int(*it), order.descending),
+        // A column has one scale, so the units have the numbers' order.
+        Cell::Decimal(it, _) => ranked(Value::Int(*it), order.descending),
     }
 }
 

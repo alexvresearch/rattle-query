@@ -626,9 +626,49 @@ fn cast(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft
 {
     let value = expression(tokens, depth, 0, from)?;
     let place = want_key(tokens, value.at, Key::As, Wanted::As)?;
+    if is_decimal(word(tokens, place).as_str()) {
+        let (end, (digits, scale)) = decimal_type(tokens, next(tokens, place))?;
+        let close = want_mark(tokens, end, Mark::Close, Wanted::Close)?;
+        let cast = push(value, Op::Cast(Kind::Decimal(scale)), at);
+        return Ok(moved(push(cast, Op::Call(Function::Digits(digits), 1), at), close));
+    }
     let kind = kind_at(tokens, place)?;
     let end = want_mark(tokens, next(tokens, place), Mark::Close, Wanted::Close)?;
     Ok(moved(push(value, Op::Cast(kind), at), end))
+}
+
+fn is_decimal(name: &str) -> bool
+    ensures { result ≡ specs.is_decimal_word name.now }
+{
+    same(name, "DECIMAL") || same(name, "NUMERIC")
+}
+
+/// A number of digits up to 18.
+fn digits_at(tokens: &[Lexeme], at: usize) -> Result<u8, Error>
+    ensures { result ≡ specs.parse_digits tokens.now at }
+{
+    match token(tokens, at) {
+        Token::Int(count) => if *count >= 0 && *count <= 18 { Ok(*count as u8) } else { Err(fail(tokens, at, Problem::Expected(Wanted::Type))) },
+        _ => Err(fail(tokens, at, Problem::Expected(Wanted::Type))),
+    }
+}
+
+/// After DECIMAL: the digits in all and those after the point, as in (9, 2). Without the second it is 0.
+fn decimal_type(tokens: &[Lexeme], at: usize) -> Result<(usize, (u8, u8)), Error>
+    ensures { result ≡ specs.parse_decimal_type tokens.now at }
+{
+    let start = want_mark(tokens, at, Mark::Open, Wanted::Open)?;
+    let digits = digits_at(tokens, start)?;
+    let one = next(tokens, start);
+    if !is_mark(tokens, one, Mark::Comma) {
+        let end = want_mark(tokens, one, Mark::Close, Wanted::Close)?;
+        return Ok((end, (digits, 0)));
+    }
+    let place = next(tokens, one);
+    let scale = digits_at(tokens, place)?;
+    if scale > digits { return Err(fail(tokens, place, Problem::Expected(Wanted::Type))); }
+    let end = want_mark(tokens, next(tokens, place), Mark::Close, Wanted::Close)?;
+    Ok((end, (digits, scale)))
 }
 
 fn word(tokens: &[Lexeme], at: usize) -> String
@@ -670,6 +710,12 @@ fn moment(tokens: &[Lexeme], from: Draft) -> Result<Draft, Error>
     let place = from.at;
     let one = next(tokens, place);
     let Token::Text(text) = token(tokens, one) else { return named(tokens, from); };
+    if is_decimal(word(tokens, place).as_str()) {
+        return match crate::decimals::read(text.as_bytes()) {
+            Some((units, scale)) => Ok(moved(push(from, Op::Literal(Cell::Decimal(units, scale)), offset(tokens, place)), next(tokens, one))),
+            None => Err(fail(tokens, one, Problem::Cast)),
+        };
+    }
     match moment_kind(word(tokens, place).as_str()) {
         Some(kind) => match crate::cells::cast(&Cell::Text(text.clone()), kind) {
             Ok(cell) => Ok(moved(push(from, Op::Literal(cell), offset(tokens, place)), next(tokens, one))),

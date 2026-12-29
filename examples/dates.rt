@@ -2,7 +2,7 @@
 
 use query::{Cell, Column, Statement, Table};
 
-/// A match on every kind of cell. Before 0.3.0 the last two didn't exist.
+/// A match on every kind of cell. Before 0.3.0 the last three didn't exist.
 fn json(cell: &Cell) -> String {
     match cell {
         Cell::Null => "null".to_string(),
@@ -12,6 +12,7 @@ fn json(cell: &Cell) -> String {
         Cell::Text(it) => format!("{it:?}"),
         Cell::Date(_) => format!("\"{}\"", cell.to_text()),
         Cell::Timestamp(_) => format!("\"{}\"", cell.to_text()),
+        Cell::Decimal(_, _) => cell.to_text(),
     }
 }
 

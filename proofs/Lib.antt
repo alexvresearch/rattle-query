@@ -11,6 +11,7 @@ pub mod Joins
 pub mod Pages
 pub mod Partitions
 pub mod Copies
+pub mod Decimals
 pub mod Leading
 pub mod Rankings
 pub mod Sorting

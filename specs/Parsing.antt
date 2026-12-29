@@ -8,6 +8,7 @@ from Rattle.query.types use
 from Rattle.query.specs.Binder use has_name, only
 from Rattle.query.specs.Cells use cast
 from Rattle.query.specs.Dates use field_named
+from Rattle.query.specs.Decimals use read_decimal
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
 from Rattle.query.specs.Keys use count_from
 from Rattle.query.specs.Rows use Steps
@@ -460,11 +461,37 @@ parse_cases tokens read at draft =
   then_ok (want_key tokens rest.at lexer-Key.End Wanted.End) (λ end.
     Ok (moved (pushed rest (cond plain (syntax-Op.Case arms.1) (syntax-Op.Match arms.1)) at) end)))))
 
+abbrev pub is_decimal_word : Text → Bool
+is_decimal_word name = same name [ 68, 69, 67, 73, 77, 65, 76 ] || same name [ 78, 85, 77, 69, 82, 73, 67 ]  -- DECIMAL, NUMERIC
+
+-- A number of digits up to 18.
+abbrev pub parse_digits : Tokens → ℕ → Parsed ℕ
+parse_digits tokens at = elim (token_at tokens at) [
+    lexer-Token.Int count ↦ cond (leb_ℤ (pos 0) count && leb_ℤ count (pos 18)) (Ok (positive_part count)) (expected tokens at Wanted.Type)
+  | _ ↦ expected tokens at Wanted.Type ]
+
+-- After DECIMAL: the digits in all and those after the point, as in (9, 2). Without the second it is 0.
+abbrev pub parse_decimal_type : Tokens → ℕ → Parsed (ℕ × (ℕ × ℕ))
+parse_decimal_type tokens at = then_ok (want_open tokens at) (λ start.
+  then_ok (parse_digits tokens start) (λ digits.
+  let one = next_at tokens start in
+  let place = next_at tokens one in
+  cond (is_mark tokens one lexer-Mark.Comma)
+    (then_ok (parse_digits tokens place) (λ scale.
+      cond (ltb digits scale) (expected tokens place Wanted.Type)
+        (then_ok (want_close tokens (next_at tokens place)) (λ end. Ok (end, (digits, scale))))))
+    (then_ok (want_close tokens one) (λ end. Ok (end, (digits, 0))))))
+
 abbrev pub parse_cast : Tokens → Readers → ℕ → Draft → Parsed Draft
 parse_cast tokens read at draft = then_ok (read.0 0 draft) (λ value.
   then_ok (want_key tokens value.at lexer-Key.As Wanted.As) (λ place.
-  then_ok (parse_kind tokens place) (λ kind.
-  then_ok (want_close tokens (next_at tokens place)) (λ end. Ok (moved (pushed value (syntax-Op.Cast kind) at) end)))))
+  cond (is_decimal_word (word_at tokens place))
+    (then_ok (parse_decimal_type tokens (next_at tokens place)) (λ found.
+      then_ok (want_close tokens found.0) (λ close.
+        Ok (moved (pushed (pushed value (syntax-Op.Cast (Kind.Decimal found.1.1)) at)
+          (syntax-Op.Call (syntax-Function.Digits found.1.0) 1) at) close))))
+    (then_ok (parse_kind tokens place) (λ kind.
+      then_ok (want_close tokens (next_at tokens place)) (λ end. Ok (moved (pushed value (syntax-Op.Cast kind) at) end))))))
 
 abbrev pub parse_extract : Tokens → Readers → ℕ → Draft → Parsed Draft
 parse_extract tokens read at draft = elim (field_named (word_at tokens draft.at)) [
@@ -549,16 +576,20 @@ parse_call tokens read draft =
           Some _ ↦ Err (mistake tokens draft.at Problem.MisplacedWindow)
         | None ↦ Err (mistake tokens draft.at Problem.UnknownFunction) ] ] ]))
 
--- DATE or TIMESTAMP before text, or a column.
+-- DATE, TIMESTAMP or DECIMAL before text, or a column.
 abbrev pub parse_moment : Tokens → Draft → Parsed Draft
 parse_moment tokens draft =
   let one = next_at tokens draft.at in
   elim (token_at tokens one) [
-      lexer-Token.Text text ↦ elim (moment_kind (word_at tokens draft.at)) [
-          Some kind ↦ elim (cast (Cell.Text text) kind) [
-              Ok cell ↦ Ok (moved (pushed draft (syntax-Op.Literal cell) (offset_at tokens draft.at)) (next_at tokens one))
-            | Err problem ↦ Err (mistake tokens one problem) ]
-        | None ↦ parse_named tokens draft ]
+      lexer-Token.Text text ↦ cond (is_decimal_word (word_at tokens draft.at))
+        (elim (read_decimal text) [
+            Some found ↦ Ok (moved (pushed draft (syntax-Op.Literal (Cell.Decimal found.0 found.1)) (offset_at tokens draft.at)) (next_at tokens one))
+          | None ↦ Err (mistake tokens one Problem.Cast) ])
+        (elim (moment_kind (word_at tokens draft.at)) [
+            Some kind ↦ elim (cast (Cell.Text text) kind) [
+                Ok cell ↦ Ok (moved (pushed draft (syntax-Op.Literal cell) (offset_at tokens draft.at)) (next_at tokens one))
+              | Err problem ↦ Err (mistake tokens one problem) ]
+          | None ↦ parse_named tokens draft ])
     | _ ↦ parse_named tokens draft ]
 
 abbrev pub parse_free : Tokens → Readers → lexer-Key → Draft → Parsed Draft

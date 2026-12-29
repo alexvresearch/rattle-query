@@ -4,9 +4,10 @@ mod Matching {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌, ◌≤◌, ◌<◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Traits.Cmp use int_total, text_total
+from Rattle.core.specs.Numbers.Int use quotient, remainder
 from Rattle.core.specs.Traits.Cmp use Ordering, int_cmp, text_cmp
 from Rattle.query.crate.proofs.Partitions use itself
-from Rattle.query.specs use compare, float_place, is_null, is_null_rank, join_rank, known, nan, order_floats, rank_cmp, rounded, view
+from Rattle.query.specs use compare, float_place, is_null, is_null_rank, join_rank, known, nan, order_floats, parts_rank, rank_cmp, rounded, scaled as in_finest, view, whole_rank
 from Rattle.query.types use Cell, keys-Rank, keys-Value
 from RattleIeee.Bits use hid, to_bits, top
 from RattleIeee.Compare use eq, lt
@@ -134,6 +135,7 @@ known-view Cell.Null = refl
 known-view (Cell.Bool _) = refl
 known-view (Cell.Date _) = refl
 known-view (Cell.Timestamp _) = refl
+known-view (Cell.Decimal _ _) = refl
 known-view (Cell.Int _) = refl
 known-view (Cell.Text _) = refl
 
@@ -143,6 +145,7 @@ plain-rank Cell.Null _ = refl
 plain-rank (Cell.Bool _) _ = refl
 plain-rank (Cell.Date _) _ = refl
 plain-rank (Cell.Timestamp _) _ = refl
+plain-rank (Cell.Decimal _ _) _ = refl
 plain-rank (Cell.Int _) _ = refl
 plain-rank (Cell.Text _) _ = refl
 
@@ -152,6 +155,7 @@ plain-twice Cell.Null = refl
 plain-twice (Cell.Bool _) = refl
 plain-twice (Cell.Date _) = refl
 plain-twice (Cell.Timestamp _) = refl
+plain-twice (Cell.Decimal _ _) = refl
 plain-twice (Cell.Int _) = refl
 plain-twice (Cell.Text _) = refl
 
@@ -161,6 +165,7 @@ null-rank Cell.Null _ = refl
 null-rank (Cell.Bool _) _ = refl
 null-rank (Cell.Date _) _ = refl
 null-rank (Cell.Timestamp _) _ = refl
+null-rank (Cell.Decimal units scale) floating = grind auto
 null-rank (Cell.Int _) true = refl
 null-rank (Cell.Int _) false = refl
 null-rank (Cell.Text _) _ = refl
@@ -182,6 +187,24 @@ float-rank : (x : Float) (floating : Bool) → is_nan x ≡ false → join_rank 
 float-rank (nan-of _ _ _) _ bad = absurd (grind only bad)
 float-rank (inf _) _ _ = refl
 float-rank (fin _ _ _) _ _ = refl
+
+abbrev parts-of : ℤ → ℤ × ℤ
+parts-of value = (quotient value (pos 1000000000000000000), remainder value (pos 1000000000000000000))
+
+rank-itself : (parts : ℤ × ℤ) (floating : Bool) → rank_cmp (parts_rank parts floating) (parts_rank parts floating) ≡ Ordering.Equal
+rank-itself parts floating = grind (auto, int-itself parts.0, int-itself parts.1, int-itself (float_place (rounded parts.0)))
+
+parts-tie : (a b : ℤ) (floating : Bool) → a ≡ b →
+  rank_cmp (parts_rank (parts-of a) floating) (parts_rank (parts-of b) floating) ≡ Ordering.Equal
+parts-tie a b floating same =
+  subst (λ it. rank_cmp (parts_rank (parts-of a) floating) (parts_rank (parts-of it) floating) ≡ Ordering.Equal) same (rank-itself (parts-of a) floating)
+
+-- An integer has the rank of the decimal without digits after the point.
+whole-parts : (n : ℤ) (floating : Bool) → parts_rank (parts-of (in_finest n 0)) floating ≡ whole_rank n floating
+whole-parts n floating =
+  let front : quotient (in_finest n 0) (pos 1000000000000000000) ≡ n = grind auto in
+  let none : remainder (in_finest n 0) (pos 1000000000000000000) ≡ pos 0 = grind auto in
+  grind (auto, front, none)
 
 -- Two cells of a join condition that compare as equal. If either is a float, the key rounds integers.
 pub equal-ranks : (a b : Cell) (floating : Bool) → plain a ≡ a → plain b ≡ b → compare a b ≡ Some Ordering.Equal →
@@ -230,18 +253,37 @@ equal-ranks (Cell.Date _) (Cell.Float _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Date _) (Cell.Text _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Date _) (Cell.Bool _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Date _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Date _) (Cell.Decimal _ _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Timestamp _) (Cell.Decimal _ _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Int _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Float _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Text _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Bool _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Timestamp a) (Cell.Timestamp b) _ _ _ is _ _ = grind only is
+equal-ranks (Cell.Decimal a s) (Cell.Decimal b t) floating _ _ is _ _ =
+  parts-tie (in_finest a s) (in_finest b t) floating (int-same (in_finest a s) (in_finest b t) (grind only is))
+equal-ranks (Cell.Decimal a s) (Cell.Int b) floating _ _ is _ _ =
+  subst (λ rank. rank_cmp (join_rank (Cell.Decimal a s) floating) rank ≡ Ordering.Equal) (whole-parts b floating)
+    (parts-tie (in_finest a s) (in_finest b 0) floating (int-same (in_finest a s) (in_finest b 0) (grind only is)))
+equal-ranks (Cell.Int a) (Cell.Decimal b t) floating _ _ is _ _ =
+  subst (λ rank. rank_cmp rank (join_rank (Cell.Decimal b t) floating) ≡ Ordering.Equal) (whole-parts a floating)
+    (parts-tie (in_finest a 0) (in_finest b t) floating (int-same (in_finest a 0) (in_finest b t) (grind only is)))
 equal-ranks (Cell.Timestamp _) Cell.Null _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Decimal _ _) Cell.Null _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Timestamp _) (Cell.Int _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Timestamp _) (Cell.Float _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Decimal _ _) (Cell.Float _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Timestamp _) (Cell.Text _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Decimal _ _) (Cell.Text _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Timestamp _) (Cell.Bool _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Decimal _ _) (Cell.Bool _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Timestamp _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Decimal _ _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Decimal _ _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Int _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Float _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Float _) (Cell.Decimal _ _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Text _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Text _) (Cell.Decimal _ _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Bool _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Bool _) (Cell.Decimal _ _) _ _ _ bad _ _ = absurd (grind only bad)

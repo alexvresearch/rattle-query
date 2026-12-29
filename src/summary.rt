@@ -56,14 +56,25 @@ fn distinct<'a>(items: Vec<Item<'a>>) -> Result<Vec<Item<'a>>, Error>
     Ok(kept)
 }
 
-/// The exact sum of the integers, which 128 bits always hold.
+/// An integer, or the units of a decimal.
+fn amount(item: &Item<'_>) -> Option<i64>
+    ensures { result ≡ specs.amount item.now }
+{
+    match known(item) {
+        Ok(Cell::Int(it)) => Some(*it),
+        Ok(Cell::Decimal(it, _)) => Some(*it),
+        _ => None,
+    }
+}
+
+/// The exact sum of the integers or units, which 128 bits always hold.
 fn whole_sum(items: &[Item<'_>]) -> Result<i128, Problem>
     ensures { result ≡ specs.whole_sum items.now }
 {
     let mut sum = 0i128;
     for item in items {
-        if let Ok(Cell::Int(it)) = known(item) {
-            match sum.checked_add(*it as i128) { Some(next) => sum = next, None => return Err(Problem::Overflow) }
+        if let Some(it) = amount(item) {
+            match sum.checked_add(it as i128) { Some(next) => sum = next, None => return Err(Problem::Overflow) }
         }
     }
     Ok(sum)
@@ -96,14 +107,25 @@ fn all_ints(items: &[Item<'_>]) -> bool
     true
 }
 
+/// The scale of a sum of decimals. All of a column's cells have the same one.
+fn first_scale(items: &[Item<'_>]) -> Option<u8>
+    ensures { result ≡ specs.first_scale items.now }
+{
+    match pick(items, 0) {
+        Some(item) => match known(item) { Ok(Cell::Decimal(_, scale)) => Some(*scale), _ => None },
+        None => None,
+    }
+}
+
 fn sum(items: &[Item<'_>]) -> Result<Cell, Problem>
     ensures { result ≡ specs.sum_of items.now }
 {
     if items.is_empty() { return Ok(Cell::Null); }
-    if !all_ints(items) { return Ok(real(float_sum(items))); }
+    let scale = first_scale(items);
+    if scale.is_none() && !all_ints(items) { return Ok(real(float_sum(items))); }
     let exact = whole_sum(items)?;
     if exact < -9223372036854775808 || exact > 9223372036854775807 { return Err(Problem::Overflow); }
-    Ok(Cell::Int(exact as i64))
+    Ok(match scale { Some(it) => Cell::Decimal(exact as i64, it), None => Cell::Int(exact as i64) })
 }
 
 fn average(items: &[Item<'_>]) -> Result<Cell, Problem>

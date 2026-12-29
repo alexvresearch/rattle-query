@@ -6,6 +6,8 @@ use query::{Cell, Kind, Table};
 pub enum ConversionError {
     Unsupported { column: String, data_type: DataType },
     WrongCell { column: String, row: usize, expected: Kind },
+    /// DataFrame has no column for this kind.
+    NoColumn { column: String, kind: Kind },
     InvalidBatch(BatchError),
 }
 
@@ -39,6 +41,7 @@ fn values(column: &query::Column) -> Result<Column, ConversionError> {
         Kind::Bool => Column::Boolean(Vec::new()),
         Kind::Date => Column::Date32(Vec::new()),
         Kind::Timestamp => Column::Timestamp(TimeUnit::Microsecond, TimeZone::Utc, Vec::new()),
+        Kind::Decimal(_) => return Err(ConversionError::NoColumn { column: column.name.clone(), kind: column.kind }),
     };
     for (row, cell) in column.cells.iter().enumerate() {
         match (&mut output, cell) {

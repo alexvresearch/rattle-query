@@ -19,6 +19,11 @@ fn check_conversions() {
     assert_eq!(batch(&broken).unwrap_err(),
         ConversionError::WrongCell { column: "paid".to_string(), row: 1, expected: Kind::Bool });
 
+    let exact = Table::new("exact", vec![query::Column::decimals("price", 2, vec![Some(1999)])]);
+    assert_eq!(batch(&exact).unwrap_err(), ConversionError::NoColumn { column: "price".to_string(), kind: Kind::Decimal(2) });
+    let text = query::query("SELECT CAST(price AS TEXT) AS price FROM exact", &[exact], &[]).unwrap();
+    assert_eq!(batch(&text).unwrap(), RecordBatch::new(vec![("price".to_string(), Column::Utf8(vec![Some("19.99".to_string())]))]).unwrap());
+
     let rows = RecordBatch::new(vec![
         ("cents".to_string(), Column::Int64(vec![Some(0), None])),
         ("rate".to_string(), Column::Float64(vec![None, Some(0.5)])),

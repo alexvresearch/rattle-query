@@ -5,9 +5,10 @@ from Rattle.core.specs.Numbers.F64.Plain use ties_away, to_whole, toward_negativ
 from Rattle.core.specs.Numbers.Int use least
 from Rattle.core.specs.Traits.Cmp use Ordering, list_eq
 from Rattle.query.types use Cell, Error, Kind, Problem
-from Rattle.query.types use cells-Item, syntax-Function
-from Rattle.query.specs.Cells use Answer, Outcome, after_any, after_byte, after_char, first_reached, flag, char_size, compare, concat, give, is_null, known, maybe, real, rounded, starts
+from Rattle.query.types use cells-Item, syntax-Binary, syntax-Function
+from Rattle.query.specs.Cells use Answer, Outcome, after_any, after_byte, after_char, first_reached, flag, char_size, compare, concat, give, is_null, known, maybe, real, rounded, starts, units_or
 from Rattle.query.specs.Dates use day_index, day_value, field_named, floor_day, floor_time, is_unit, part, tick_day, tick_time, tick_value
+from Rattle.query.specs.Decimals use ceil_units, fitted, floor_units, has_digits, is_scale, round_units
 from Rattle.query.specs.Lexing use Text, between, go, raise, raised, spelling, strip, then_ok
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIeee.Compare use lt
@@ -34,6 +35,7 @@ accepts syntax-Function.Instr n = eqb n 2
 accepts syntax-Function.DateTrunc n = eqb n 2
 accepts syntax-Function.NullIf n = eqb n 2
 accepts syntax-Function.Replace n = eqb n 3
+accepts syntax-Function.Round n = eqb n 1 || eqb n 2
 accepts syntax-Function.Substr n = eqb n 2 || eqb n 3
 accepts syntax-Function.Trim n = eqb n 1 || eqb n 2
 accepts syntax-Function.LTrim n = eqb n 1 || eqb n 2
@@ -141,6 +143,26 @@ abbrev pub on_moment : syntax-Function → ℕ → ℕ → Outcome
 on_moment (syntax-Function.Extract field) day time = Ok (Cell.Int (part field day time))
 on_moment _ _ _ = Err Problem.WrongKind
 
+-- The scale never changes, so ROUND leaves zeros behind.
+abbrev pub on_units : syntax-Function → ℤ → ℕ → Outcome
+on_units syntax-Function.Abs units scale = units_or (fitted (cond (ltb_ℤ units (pos 0)) (neg_ℤ units) units)) scale
+on_units syntax-Function.Round units scale = units_or (round_units units scale (pos 0)) scale
+on_units syntax-Function.Floor units scale = units_or (floor_units units scale) scale
+on_units syntax-Function.Ceil units scale = units_or (ceil_units units scale) scale
+on_units (syntax-Function.Digits count) units scale = cond (has_digits units count) (Ok (Cell.Decimal units scale)) (Err Problem.Cast)
+on_units _ _ _ = Err Problem.WrongKind
+
+abbrev pub round_cells : Cell → Cell → Outcome
+round_cells (Cell.Decimal units scale) (Cell.Int keep) = units_or (round_units units scale keep) scale
+round_cells _ _ = Err Problem.WrongKind
+
+abbrev pub round_to : Cells → Outcome
+round_to cells = elim (get_elem? cells 0) [
+    None ↦ Err Problem.WrongKind
+  | Some value ↦ elim (get_elem? cells 1) [
+      None ↦ Err Problem.WrongKind
+    | Some keep ↦ round_cells value.now keep.now ] ]
+
 abbrev pub single : syntax-Function → Cell → Outcome
 single _ Cell.Null = Ok Cell.Null
 single f (Cell.Int it) = on_int f it
@@ -148,6 +170,7 @@ single f (Cell.Float it) = on_float f it
 single f (Cell.Text it) = on_text f it
 single f (Cell.Date it) = on_moment f (day_index it) 0
 single f (Cell.Timestamp it) = on_moment f (tick_day it) (tick_time it)
+single f (Cell.Decimal it scale) = on_units f it scale
 single _ (Cell.Bool _) = Err Problem.WrongKind
 
 abbrev pub cut : Text → ℤ → Option ℤ → Outcome
@@ -327,6 +350,7 @@ on_arguments syntax-Function.NullIf cells = Ok (null_if cells)
 on_arguments syntax-Function.EscapedLike cells = cond (any_null cells) (Ok Cell.Null) (escaped cells false)
 on_arguments syntax-Function.EscapedILike cells = cond (any_null cells) (Ok Cell.Null) (escaped cells true)
 on_arguments syntax-Function.Instr cells = cond (any_null cells) (Ok Cell.Null) (instr cells)
+on_arguments syntax-Function.Round cells = cond (any_null cells) (Ok Cell.Null) (cond (ltb 1 (length cells)) (round_to cells) (on_first syntax-Function.Round cells))
 on_arguments syntax-Function.DateTrunc cells = cond (any_null cells) (Ok Cell.Null) (date_trunc cells)
 on_arguments syntax-Function.Substr cells = cond (any_null cells) (Ok Cell.Null) (substr cells)
 on_arguments syntax-Function.Replace cells = cond (any_null cells) (Ok Cell.Null) (replace cells)
@@ -361,6 +385,7 @@ same_kind Kind.Float Kind.Float = true
 same_kind Kind.Text Kind.Text = true
 same_kind Kind.Date Kind.Date = true
 same_kind Kind.Timestamp Kind.Timestamp = true
+same_kind (Kind.Decimal a) (Kind.Decimal b) = eqb a b
 same_kind _ _ = false
 
 abbrev pub is_or_null : Option Kind → Kind → Result ⊤ Problem
@@ -396,6 +421,47 @@ shared_from found (kind ∷ rest) = then_ok (join_kinds found kind) (λ next. sh
 abbrev pub shared : Kinds → Wide
 shared = shared_from None
 
+abbrev pub is_decimal : Option Kind → Result ⊤ Problem
+is_decimal None = Ok tt
+is_decimal (Some (Kind.Decimal _)) = Ok tt
+is_decimal (Some _) = Err Problem.WrongKind
+
+-- Not a decimal, which has no exact root or quotient.
+abbrev pub is_plain : Option Kind → Result ⊤ Problem
+is_plain (Some (Kind.Decimal _)) = Err Problem.WrongKind
+is_plain _ = Ok tt
+
+-- Whether an average can take this kind.
+abbrev pub averages : Option Kind → Result ⊤ Problem
+averages kind = then_ok (numeric kind) (λ _. is_plain kind)
+
+-- An integer or an open null counts as a decimal without digits after the point.
+abbrev pub scale_of : Option Kind → Result ℕ Problem
+scale_of None = Ok 0
+scale_of (Some Kind.Int) = Ok 0
+scale_of (Some (Kind.Decimal scale)) = Ok scale
+scale_of (Some _) = Err Problem.WrongKind
+
+abbrev pub exact_kind : syntax-Binary → Option Kind → Option Kind → Wide
+exact_kind op a b = then_ok (scale_of a) (λ x. then_ok (scale_of b) (λ y. elim op [
+    syntax-Binary.Multiply ↦ cond (is_scale (x + y)) (Ok (Some (Kind.Decimal (x + y)))) (Err Problem.Overflow)
+  | syntax-Binary.Divide ↦ Err Problem.WrongKind
+  | _ ↦ Ok (Some (Kind.Decimal (cond (ltb x y) y x))) ]))
+
+-- What a comparison needs. Decimals of any scale and integers compare as numbers.
+abbrev pub compare_kinds : Option Kind → Option Kind → Wide
+compare_kinds (Some (Kind.Decimal s)) (Some (Kind.Decimal _)) = Ok (Some (Kind.Decimal s))
+compare_kinds (Some (Kind.Decimal s)) (Some Kind.Int) = Ok (Some (Kind.Decimal s))
+compare_kinds (Some Kind.Int) (Some (Kind.Decimal t)) = Ok (Some (Kind.Decimal t))
+compare_kinds a b = join_kinds a b
+
+abbrev pub comparable_from : Option Kind → Kinds → Wide
+comparable_from found [] = Ok found
+comparable_from found (kind ∷ rest) = then_ok (compare_kinds found kind) (λ next. comparable_from next rest)
+
+abbrev pub comparable : Kinds → Wide
+comparable = comparable_from None
+
 abbrev pub is_moment : Option Kind → Result ⊤ Problem
 is_moment None = Ok tt
 is_moment (Some Kind.Date) = Ok tt
@@ -423,5 +489,9 @@ answer syntax-Function.RTrim kinds = texts kinds Kind.Text
 answer syntax-Function.DateTrunc kinds =
   then_ok (is_or_null (kind_at kinds 0) Kind.Text) (λ _. then_ok (is_moment (kind_at kinds 1)) (λ _. Ok (kind_at kinds 1)))
 answer (syntax-Function.Extract _) kinds = then_ok (is_moment (kind_at kinds 0)) (λ _. Ok (Some Kind.Int))
-answer syntax-Function.Sqrt kinds = then_ok (numeric (kind_at kinds 0)) (λ _. Ok (Some Kind.Float))
+answer syntax-Function.Sqrt kinds =
+  then_ok (is_plain (kind_at kinds 0)) (λ _. then_ok (numeric (kind_at kinds 0)) (λ _. Ok (Some Kind.Float)))
+answer syntax-Function.Round kinds =
+  then_ok (cond (ltb 1 (length kinds)) (is_decimal (kind_at kinds 0)) (Ok tt)) (λ _.
+    then_ok (all_are (drop 1 kinds) Kind.Int) (λ _. numeric (kind_at kinds 0)))
 answer _ kinds = numeric (kind_at kinds 0)

@@ -35,21 +35,24 @@ rank (Cell.Float it) order = cond (nan it) (cond order.nulls_first keys-Rank.Nul
 rank (Cell.Text it) order = ranked (keys-Value.Text (record { now = it })) order.descending
 rank (Cell.Date it) order = ranked (keys-Value.Int it) order.descending
 rank (Cell.Timestamp it) order = ranked (keys-Value.Int it) order.descending
+rank (Cell.Decimal it _) order = ranked (keys-Value.Int it) order.descending
 
 abbrev pub order_at : List keys-Direction → ℕ → keys-Direction
 order_at orders place = elim (get_elem? orders place) [
     Some it ↦ it | None ↦ record { descending = false; nulls_first = true } ]
 
--- Bools, then integers, floats and text. A column holds only one kind.
+-- Bools, then integers, decimals of a join, floats and text. A column holds only one kind.
 abbrev pub kind_number : keys-Value → ℕ
 kind_number (keys-Value.Bool _) = 0
 kind_number (keys-Value.Int _) = 1
-kind_number (keys-Value.Float _) = 2
-kind_number (keys-Value.Text _) = 3
+kind_number (keys-Value.Exact _ _) = 2
+kind_number (keys-Value.Float _) = 3
+kind_number (keys-Value.Text _) = 4
 
 abbrev pub value_cmp : keys-Value → keys-Value → Ordering
 value_cmp (keys-Value.Bool a) (keys-Value.Bool b) = bool_cmp a b
 value_cmp (keys-Value.Int a) (keys-Value.Int b) = int_cmp a b
+value_cmp (keys-Value.Exact a x) (keys-Value.Exact b y) = elim (int_cmp a b) [ Ordering.Equal ↦ int_cmp x y | other ↦ other ]
 value_cmp (keys-Value.Float a) (keys-Value.Float b) = int_cmp a b
 value_cmp (keys-Value.Text a) (keys-Value.Text b) = text_cmp a.now b.now
 value_cmp a b = nat_cmp (kind_number a) (kind_number b)

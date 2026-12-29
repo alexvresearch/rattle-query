@@ -15,12 +15,13 @@ from Rattle.query.specs.Functions use join_kinds
 from Rattle.query.specs.Keys use
     Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, keys_at, order_at, rank, row_keys, sorted, leading, paired
 from Rattle.query.specs.Dates use is_day, is_tick
+from Rattle.query.specs.Decimals use is_scale, split
 from Rattle.query.specs.Lexing use Parsed, Text, fault, same_name, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, held, holds, passing, value_of, values_of
 from Rattle.query.specs.Summary use total
 from Rattle.std.specs.Collections.BTree use lookup
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
-from RattleIntegers.Integer use leb_ℤ, pos, positive_part
+from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, pos, positive_part, ℤ
 from RattleOwnership.References use RefValue
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, set, take
@@ -41,6 +42,7 @@ fits (Cell.Float _) Kind.Float = true
 fits (Cell.Text _) Kind.Text = true
 fits (Cell.Date it) Kind.Date = is_day it
 fits (Cell.Timestamp it) Kind.Timestamp = is_tick it
+fits (Cell.Decimal _ scale) (Kind.Decimal wanted) = eqb scale wanted && is_scale scale
 fits _ _ = false
 
 abbrev pub all_fit : List Cell → Kind → Bool
@@ -103,8 +105,16 @@ has_null (cell ∷ rest) = is_null_rank cell || has_null rest
 abbrev pub join_key : Key → Option Key
 join_key cells = cond (has_null cells) None (Some cells)
 
+abbrev pub whole_rank : ℤ → Bool → keys-Rank
+whole_rank n floating = keys-Rank.Up (cond floating (keys-Value.Float (float_place (rounded n))) (keys-Value.Int n))
+
+-- Numbers that are equal get one rank at any scale.
+abbrev pub parts_rank : ℤ × ℤ → Bool → keys-Rank
+parts_rank parts floating = cond (eqb_ℤ parts.1 (pos 0)) (whole_rank parts.0 floating) (keys-Rank.Up (keys-Value.Exact parts.0 parts.1))
+
 abbrev pub join_rank : Cell → Bool → keys-Rank
-join_rank (Cell.Int n) true = keys-Rank.Up (keys-Value.Float (float_place (rounded n)))
+join_rank (Cell.Int n) floating = whole_rank n floating
+join_rank (Cell.Decimal units scale) floating = parts_rank (split units scale) floating
 join_rank cell _ = rank cell (order_at [] 0)
 
 abbrev pub table_rank : Table → ℕ → Option ℕ → Bool → keys-Rank

@@ -2,6 +2,10 @@
 
 ## Unreleased on main
 
+- [Exact decimals](docs/README.md#decimals) with `DECIMAL` literals, columns and
+  casts, `ROUND(value, digits)` and exact sums. `Kind` and `Cell` each have the
+  new variant `Decimal`.
+
 - [Dates and UTC times](docs/README.md#dates-and-times): `DATE` and `TIMESTAMP`
   literals and casts, day arithmetic, `EXTRACT` and `DATE_TRUNC`. `Kind` has two
   new variants, `Cell` has two and `Problem` has `UnknownPart`, so the next

@@ -1,6 +1,6 @@
 //! Names to columns, and the kinds of expressions.
 
-use crate::functions::{accepts, answer, is_or_null, join_kinds, kind_at, numeric, tail};
+use crate::functions::{accepts, answer, is_or_null, compare_kinds, join_kinds, kind_at, numeric, tail};
 use crate::lexer::{after, between, pick, same, same_name, spelling};
 use crate::rows::column_at;
 use crate::syntax::{Binary, Function, Item, Label, Op, Step, Summary, Total, Unary};
@@ -352,6 +352,7 @@ pub(crate) fn kind_of(cell: &Cell) -> Option<Kind>
         Cell::Text(_) => Some(Kind::Text),
         Cell::Date(_) => Some(Kind::Date),
         Cell::Timestamp(_) => Some(Kind::Timestamp),
+        Cell::Decimal(_, scale) => Some(Kind::Decimal(*scale)),
     }
 }
 
@@ -396,6 +397,19 @@ fn arithmetic(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
     join_kinds(left, right)
 }
 
+fn is_exact(kind: Option<Kind>) -> bool
+    ensures { result ≡ specs.is_exact kind }
+{
+    match kind { Some(Kind::Decimal(_)) => true, _ => false }
+}
+
+/// Numbers in the kind that holds both, or decimals in the scale that the operator needs.
+fn product(op: Binary, a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.product op a b }
+{
+    if is_exact(a) || is_exact(b) { crate::functions::exact_kind(op, a, b) } else { arithmetic(a, b) }
+}
+
 /// A date moves by whole days.
 fn added(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
     ensures { result ≡ specs.added a b }
@@ -408,7 +422,7 @@ fn added(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
         is_or_null(a, Kind::Int)?;
         return Ok(Some(Kind::Date));
     }
-    arithmetic(a, b)
+    product(Binary::Add, a, b)
 }
 
 /// Two dates are a number of days apart.
@@ -423,7 +437,7 @@ fn subtracted(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
         is_or_null(b, Kind::Int)?;
         return Ok(Some(Kind::Date));
     }
-    arithmetic(a, b)
+    product(Binary::Subtract, a, b)
 }
 
 fn is_date(kind: Option<Kind>) -> bool
@@ -451,15 +465,15 @@ fn binary_kind(op: Binary, a: Option<Kind>, b: Option<Kind>) -> Result<Option<Ki
         Binary::Concat => Ok(Some(Kind::Text)),
         Binary::Add => added(a, b),
         Binary::Subtract => subtracted(a, b),
-        Binary::Multiply => arithmetic(a, b),
-        Binary::Divide => arithmetic(a, b),
+        Binary::Multiply => product(op, a, b),
+        Binary::Divide => product(op, a, b),
         Binary::Remainder => {
             is_or_null(a, Kind::Int)?;
             is_or_null(b, Kind::Int)?;
             Ok(Some(Kind::Int))
         }
         _ => {
-            let _ = join_kinds(a, b)?;
+            let _ = compare_kinds(a, b)?;
             Ok(Some(Kind::Bool))
         }
     }
@@ -483,7 +497,7 @@ fn arms_kind(kinds: &[Option<Kind>], wanted: Option<Kind>) -> Result<Option<Kind
     let mut left = kinds.len();
     for kind in kinds {
         if is_test && left > 1 {
-            let _ = join_kinds(wanted, *kind)?;
+            let _ = compare_kinds(wanted, *kind)?;
         } else {
             found = join_kinds(found, *kind)?;
         }
@@ -531,7 +545,7 @@ pub(crate) fn takes(op: &Op) -> usize
 fn same_group(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem>
     ensures { result ≡ specs.same_group kinds.now }
 {
-    let _ = crate::functions::shared(kinds)?;
+    let _ = crate::functions::comparable(kinds)?;
     Ok(Some(Kind::Bool))
 }
 
@@ -561,7 +575,7 @@ fn step_kind(step: &Step, scope: Scope<'_>, kinds: &[Option<Kind>]) -> Result<Op
         Op::Call(function, count) => located(call_kind(*function, *count, kinds), at),
         Op::Within(index, _) => {
             let other = within_kind(scope.done, *index, at)?;
-            let _ = located(join_kinds(first, other), at)?;
+            let _ = located(compare_kinds(first, other), at)?;
             Ok(Some(Kind::Bool))
         }
         Op::Window(_, _, _) => fault(at, Problem::MisplacedWindow),
@@ -631,7 +645,7 @@ pub(crate) fn total_kind(summary: &Summary, input: Option<Kind>) -> Result<Kind,
         Total::Count => Ok(Kind::Int),
         Total::Sum => Ok(match located(numeric(input), summary.at)? { Some(it) => it, None => Kind::Int }),
         Total::Avg => {
-            let _ = located(numeric(input), summary.at)?;
+            located(crate::functions::averages(input), summary.at)?;
             Ok(Kind::Float)
         }
         Total::BoolAnd => {
@@ -891,6 +905,7 @@ fn function_number(it: Function) -> usize
         Function::EscapedILike => 20,
         Function::DateTrunc => 21,
         Function::Extract(field) => 22 + crate::dates::field_number(field),
+        Function::Digits(digits) => 100 + digits as usize,
     }
 }
 
@@ -916,6 +931,7 @@ fn same_cell(a: &Cell, b: &Cell) -> bool
         (Cell::Text(x), Cell::Text(y)) => same(x.as_str(), y.as_str()),
         (Cell::Date(x), Cell::Date(y)) => *x == *y,
         (Cell::Timestamp(x), Cell::Timestamp(y)) => *x == *y,
+        (Cell::Decimal(x, s), Cell::Decimal(y, t)) => *x == *y && *s == *t,
         _ => false,
     }
 }

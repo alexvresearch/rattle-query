@@ -10,6 +10,7 @@ from Rattle.core.specs.Traits.Cmp use Ordering, bool_cmp, int_cmp, text_cmp
 from Rattle.query.types use Cell, Error, Kind, Problem
 from Rattle.query.types use cells-Item, cells-Truth, syntax-Binary, syntax-Unary
 from Rattle.query.specs.Dates use date_text, day_index, day_value, is_day, is_tick, read_date, read_stamp, tick_day, tick_value, time_text
+from Rattle.query.specs.Decimals use decimal_order, decimal_text, fitted, is_scale, read_units, rescaled
 from Rattle.query.specs.Lexing use Text, byte_at, between, raised, read_float, rest, same, spelling, strip, whole, nearest
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
 from RattleIeee.Arithmetic use add, div, mul, sub
@@ -94,6 +95,24 @@ abbrev pub apart : syntax-Binary → ℤ → ℤ → Outcome
 apart syntax-Binary.Subtract a b = exact (a -ℤ b)
 apart _ _ _ = Err Problem.WrongKind
 
+abbrev pub units_or : Option ℤ → ℕ → Outcome
+units_or (Some it) scale = Ok (Cell.Decimal it scale)
+units_or None _ = Err Problem.Overflow
+
+abbrev pub both_units : (ℤ → ℤ → ℤ) → Option ℤ → Option ℤ → ℕ → Outcome
+both_units f (Some x) (Some y) scale = units_or (fitted (f x y)) scale
+both_units _ _ _ _ = Err Problem.Overflow
+
+-- Exact sums at the larger scale and exact products at the sum of both scales.
+abbrev pub on_decimals : syntax-Binary → ℤ → ℕ → ℤ → ℕ → Outcome
+on_decimals op a from_scale b to_scale =
+  let scale = cond (ltb from_scale to_scale) to_scale from_scale in
+  elim op [
+    syntax-Binary.Add ↦ both_units (λ x y. x +ℤ y) (rescaled a from_scale scale) (rescaled b to_scale scale) scale
+  | syntax-Binary.Subtract ↦ both_units (λ x y. x -ℤ y) (rescaled a from_scale scale) (rescaled b to_scale scale) scale
+  | syntax-Binary.Multiply ↦ cond (is_scale (from_scale + to_scale)) (units_or (fitted (a *ℤ b)) (from_scale + to_scale)) (Err Problem.Overflow)
+  | _ ↦ Err Problem.WrongKind ]
+
 abbrev pub calculate : syntax-Binary → Cell → Cell → Outcome
 calculate op (Cell.Int a) (Cell.Int b) = on_ints op a b
 calculate op (Cell.Float a) (Cell.Float b) = on_floats op a b
@@ -102,6 +121,9 @@ calculate op (Cell.Float a) (Cell.Int b) = on_floats op a (rounded b)
 calculate op (Cell.Date a) (Cell.Int b) = days_moved op a b
 calculate op (Cell.Int a) (Cell.Date b) = elim op [ syntax-Binary.Add ↦ days_moved syntax-Binary.Add b a | _ ↦ Err Problem.WrongKind ]
 calculate op (Cell.Date a) (Cell.Date b) = apart op a b
+calculate op (Cell.Decimal a s) (Cell.Decimal b t) = on_decimals op a s b t
+calculate op (Cell.Decimal a s) (Cell.Int b) = on_decimals op a s b 0
+calculate op (Cell.Int a) (Cell.Decimal b t) = on_decimals op a 0 b t
 calculate _ _ _ = Err Problem.WrongKind
 
 abbrev pub order_floats : Float → Float → Ordering
@@ -116,6 +138,9 @@ compare (Cell.Text a) (Cell.Text b) = Some (text_cmp a b)
 compare (Cell.Bool a) (Cell.Bool b) = Some (bool_cmp a b)
 compare (Cell.Date a) (Cell.Date b) = Some (int_cmp a b)
 compare (Cell.Timestamp a) (Cell.Timestamp b) = Some (int_cmp a b)
+compare (Cell.Decimal a s) (Cell.Decimal b t) = Some (decimal_order a s b t)
+compare (Cell.Decimal a s) (Cell.Int b) = Some (decimal_order a s b 0)
+compare (Cell.Int a) (Cell.Decimal b t) = Some (decimal_order a 0 b t)
 compare _ _ = None
 
 abbrev pub passes : syntax-Binary → Ordering → Bool
@@ -149,6 +174,7 @@ show (Cell.Float it) = float_text binary64 (to_bits binary64 it)
 show (Cell.Text it) = it
 show (Cell.Date it) = date_text it
 show (Cell.Timestamp it) = time_text it
+show (Cell.Decimal it scale) = decimal_text it scale
 
 abbrev pub joined : Text → Text → Text
 joined a b = spelling (a ++ b)
@@ -284,6 +310,7 @@ abbrev pub negate : Cell → Outcome
 negate Cell.Null = Ok Cell.Null
 negate (Cell.Int n) = exact (neg_ℤ n)
 negate (Cell.Float x) = Ok (Cell.Float (neg x))
+negate (Cell.Decimal it scale) = units_or (fitted (neg_ℤ it)) scale
 negate _ = Err Problem.WrongKind
 
 abbrev pub denied : cells-Truth → cells-Item
@@ -334,6 +361,7 @@ to_int (Cell.Bool it) = Some (cond it (pos 1) (pos 0))
 to_int (Cell.Int it) = Some it
 to_int (Cell.Float it) = truncated it
 to_int (Cell.Text it) = read_int it
+to_int (Cell.Decimal it scale) = rescaled it scale 0
 to_int _ = None
 
 abbrev pub to_float : Cell → Option Float
@@ -342,6 +370,7 @@ to_float (Cell.Bool it) = Some (cond it (rounded (pos 1)) float_zero)
 to_float (Cell.Int it) = Some (rounded it)
 to_float (Cell.Float it) = Some it
 to_float (Cell.Text it) = read_float it
+to_float (Cell.Decimal it scale) = read_float (decimal_text it scale)
 to_float _ = None
 
 abbrev pub to_bool : Cell → Option Bool
@@ -365,10 +394,19 @@ to_stamp (Cell.Timestamp it) = Some it
 to_stamp (Cell.Text it) = read_stamp it
 to_stamp _ = None
 
+-- Exactly the same number in units of a scale. A float counts as its shortest text.
+abbrev pub to_units : Cell → ℕ → Option ℤ
+to_units (Cell.Int it) scale = rescaled it 0 scale
+to_units (Cell.Decimal it from_scale) scale = rescaled it from_scale scale
+to_units (Cell.Float it) scale = read_units (show (Cell.Float it)) scale
+to_units (Cell.Text it) scale = read_units it scale
+to_units _ _ = None
+
 -- Whether a date or time lies in the years 1 through 9999. Other cells always pass.
 abbrev pub in_range : Cell → Bool
 in_range (Cell.Date it) = is_day it
 in_range (Cell.Timestamp it) = is_tick it
+in_range (Cell.Decimal _ scale) = is_scale scale
 in_range _ = true
 
 abbrev pub cell_or : {A : Type 0} → (A → Cell) → Option A → Outcome
@@ -382,7 +420,8 @@ cast cell kind = cond (is_null cell) (Ok Cell.Null) (elim kind [
   | Kind.Bool ↦ cell_or Cell.Bool (to_bool cell)
   | Kind.Text ↦ Ok (Cell.Text (show cell))
   | Kind.Date ↦ cell_or Cell.Date (to_date cell)
-  | Kind.Timestamp ↦ cell_or Cell.Timestamp (to_stamp cell) ])
+  | Kind.Timestamp ↦ cell_or Cell.Timestamp (to_stamp cell)
+  | Kind.Decimal scale ↦ cell_or (λ it. Cell.Decimal it scale) (to_units cell scale) ])
 
 abbrev pub casted : cells-Item → Kind → ℕ → cells-Item
 casted item kind at = on_known item (λ cell. give (cast cell kind) at)

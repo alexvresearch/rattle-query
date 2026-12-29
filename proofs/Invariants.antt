@@ -208,6 +208,11 @@ functions-shared = record {
   loop-kind = λ now. specs.shared_from now.found now.kind-iterator ≡ specs.shared now.kinds.now;
 }
 
+abbrev pub functions-comparable : goal.functions-comparable-given {0}
+functions-comparable = record {
+  loop-kind = λ now. specs.comparable_from now.found now.kind-iterator ≡ specs.comparable now.kinds.now;
+}
+
 abbrev pub keys-row_keys : goal.keys-row_keys-given {0}
 keys-row_keys = record {
   loop-row = λ now. now.keys ++ map (specs.row_key (specs.seen_cells now.columns.now) now.orders.now) (specs.count_from now.row (now.args.size - now.row))
@@ -1491,6 +1496,11 @@ impl-Column-timestamps = record {
   loop-value = λ now. now.cells ++ specs.optional_cells Cell.Timestamp now.value-iterator ≡ specs.optional_cells Cell.Timestamp now.args.values;
 }
 
+abbrev pub impl-Column-decimals : goal.impl-Column-decimals-given {0}
+impl-Column-decimals = record {
+  loop-value = λ now. now.cells ++ specs.optional_cells (λ it. Cell.Decimal it now.args.scale) now.value-iterator ≡ specs.optional_cells (λ it. Cell.Decimal it now.args.scale) now.args.values;
+}
+
 abbrev pub impl-Table-column : goal.impl-Table-column-given {0}
 impl-Table-column = record {
   loop-column = λ now. specs.column_named now.column-iterator now.name.now ≡ specs.column_named now.self.now.columns now.name.now;
@@ -1499,4 +1509,18 @@ impl-Table-column = record {
 abbrev pub impl-Table-line : goal.impl-Table-line-given {0}
 impl-Table-line = record {
   loop-column = λ now. now.output ++ specs.line_from now.is_first now.row now.column-iterator ≡ specs.line now.self.now.columns now.row;
+}
+
+abbrev pub decimals-fixed : goal.decimals-fixed-given {0}
+decimals-fixed = record {
+  loop-left = λ now. now.out ++ specs.fixed now.value now.left ≡ specs.fixed now.value now.width;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub decimals-point : goal.decimals-point-given {0}
+decimals-point = record {
+  loop-byte = λ now. record {
+    value : now.at + specs.point now.byte-iterator ≡ specs.point now.bytes.now;
+    near : now.at + length now.byte-iterator ≡ length now.bytes.now;
+  };
 }
