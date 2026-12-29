@@ -1,0 +1,60 @@
+//! Each limit stops a query exactly at its threshold.
+
+use query::{Cell, Column, Limits, Problem, Statement, Table};
+
+fn tables() -> Vec<Table> {
+    vec![
+        Table::new("a", vec![Column::ints("id", vec![Some(1), Some(2), Some(3), Some(4)])]),
+        Table::new("b", vec![Column::ints("id", vec![Some(2), Some(3), Some(5)])]),
+        Table::new("e", vec![Column::ints("id", vec![])]),
+    ]
+}
+
+/// The smallest row and run limits that let a query pass, and the errors just below them.
+fn needs(sql: &str, rows: usize, runs: usize) {
+    let statement = Statement::parse(sql).unwrap();
+    let whole = statement.run(&tables(), &[], 1000).unwrap();
+    let limits = Limits { max_pairs: 1000, max_rows: Some(rows), max_runs: Some(runs) };
+    match statement.run_within(&tables(), &[], limits) {
+        Ok(it) => assert!(it == whole),
+        Err(error) => { println!("{}\n{:?}", sql, error); panic!("should fit"); }
+    }
+    if rows > 0 { stops(&statement, Limits { max_pairs: 1000, max_rows: Some(rows - 1), max_runs: None }, Problem::TooManyRows); }
+    if runs > 0 { stops(&statement, Limits { max_pairs: 1000, max_rows: None, max_runs: Some(runs - 1) }, Problem::TooManyRuns); }
+}
+
+fn stops(statement: &Statement, limits: Limits, problem: Problem) {
+    match statement.run_within(&tables(), &[], limits) {
+        Ok(_) => panic!("should stop"),
+        Err(error) => assert!(error.problem == problem),
+    }
+}
+
+fn main() {
+    // Rows: the first table, joins, sets of groups and both sides of a set operation.
+    needs("SELECT id FROM a WHERE id > 3", 4, 0);
+    needs("SELECT a.id FROM a JOIN b ON a.id <> b.id", 10, 0);
+    needs("SELECT a.id FROM a LEFT JOIN b ON a.id = b.id", 4, 0);
+    needs("SELECT a.id FROM a FULL JOIN b ON a.id = b.id", 5, 0);
+    needs("SELECT a.id FROM a, b LIMIT 1", 12, 0);
+    needs("SELECT id, COUNT(*) FROM a GROUP BY ROLLUP (id)", 5, 0);
+    needs("SELECT id FROM a UNION ALL SELECT id FROM b", 7, 0);
+    needs("SELECT id FROM a INTERSECT SELECT id FROM b", 7, 0);
+
+    // Runs: rows times subqueries, and once without rows.
+    needs("SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.id = a.id)", 4, 4);
+    needs("SELECT id FROM a WHERE id > 2 AND EXISTS (SELECT 1 FROM b WHERE b.id = a.id) AND a.id IN (SELECT id FROM b WHERE id < a.id + 1)", 4, 8);
+    needs("SELECT (SELECT MAX(id) FROM b WHERE b.id < a.id) FROM a WHERE id > 1", 4, 3);
+    needs("SELECT (SELECT MAX(id) FROM b WHERE b.id < e.id) FROM e", 3, 1);
+    // A subquery without outer names runs once and doesn't count.
+    needs("SELECT id FROM a WHERE id IN (SELECT id FROM b)", 4, 0);
+    // An inner query counts its own runs: 3 for each of the 4 outer rows, never 12.
+    needs("SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE EXISTS (SELECT 1 FROM a AS c WHERE c.id = b.id AND c.id = a.id))", 4, 4);
+
+    // The plain call limits nothing but the pairs.
+    let statement = Statement::parse("SELECT a.id FROM a, b").unwrap();
+    assert!(statement.run_within(&tables(), &[], Limits::new(12)).unwrap() == statement.run(&tables(), &[], 12).unwrap());
+    stops(&statement, Limits::new(11), Problem::TooManyRows);
+    assert!(statement.run(&tables(), &[], 12).unwrap().columns[0].cells[11] == Cell::Int(4));
+    println!("the limits hold");
+}

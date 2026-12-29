@@ -1,6 +1,6 @@
 -- Queries over tables: sources, joins, filters, groups and the final order.
-from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
-from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table, Wanted
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌
+from Rattle.query.types use Cell, Column-Type, Error, Kind, Limits, Problem, Table, Wanted
 from Rattle.query.types use
     binder-Output, binder-Pair, binder-Place, binder-Scope, cells-Item, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
     runner-Job, runner-Shift, runner-Sorting, runner-WindowValue, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
@@ -248,6 +248,16 @@ join rows places done on source limit =
   then_ok (all_matches on (env_of places done rows) rows.size (equal_columns on places (length rows.picks)) source limit) (λ found.
     Ok (rows_of_matches rows found))
 
+-- Whether this many rows, in two parts, are within a limit.
+abbrev pub fitting : Option ℕ → ℕ → ℕ → ℕ → Parsed ⊤
+fitting None _ _ _ = Ok tt
+fitting (Some most) first second at = cond (ltb most (first + second)) (fault at Problem.TooManyRows) (Ok tt)
+
+-- A join whose rows are within the limit.
+abbrev pub join_within : runner-Rows → List binder-Place → List Table → Steps → syntax-Source → Limits → Parsed runner-Rows
+join_within rows places done on source limits = then_ok (join rows places done on source limits.max_pairs) (λ next.
+  then_ok (fitting limits.max_rows next.size 0 source.at) (λ _. Ok next))
+
 abbrev pub join_condition : syntax-Source → List binder-Place → ℕ → binder-Scope → Parsed Steps
 join_condition source places index scope =
   cond (is_empty source.using) (condition source.on (scope_of places scope))
@@ -256,16 +266,16 @@ join_condition source places index scope =
       | Some place ↦ then_ok (using_condition source.using (take index places) place source.at) (λ steps.
           then_ok (is_condition steps (scope_of places scope)) (λ _. Ok steps)) ])
 
-abbrev pub join_from : List binder-Place → binder-Scope → ℕ → runner-Rows → ℕ → List syntax-Source → Parsed runner-Rows
-join_from _ _ _ rows _ [] = Ok rows
-join_from places scope limit rows index (source ∷ rest) =
+abbrev pub join_from : List binder-Place → binder-Scope → runner-Rows → ℕ → List syntax-Source → Parsed runner-Rows
+join_from _ _ rows _ [] = Ok rows
+join_from places scope rows index (source ∷ rest) =
   let seen = take (index + 1) places in
   then_ok (join_condition source seen index scope) (λ on.
-  then_ok (join rows seen scope.done.now on source limit) (λ next.
-    join_from places scope limit next (index + 1) rest))
+  then_ok (join_within rows seen scope.done.now on source scope.limits) (λ next.
+    join_from places scope next (index + 1) rest))
 
-abbrev pub join_all : List syntax-Source → List binder-Place → binder-Scope → ℕ → Parsed runner-Rows
-join_all sources places scope limit = join_from places scope limit (record { picks = []; size = 1 }) 0 sources
+abbrev pub join_all : List syntax-Source → List binder-Place → binder-Scope → Parsed runner-Rows
+join_all sources places scope = join_from places scope (record { picks = []; size = 1 }) 0 sources
 
 -- Groups
 
@@ -388,11 +398,12 @@ stacked_under_from more index (column ∷ rest) =
 abbrev pub row_sum : ℕ → ℕ → ℕ → Parsed ℕ
 row_sum a b at = cond (ltb (a + b) 18446744073709551616) (Ok (a + b)) (fault at Problem.TooManyRows)
 
-abbrev pub more_sets : (List ℕ → Parsed (Columns × ℕ)) → ℕ → Columns → ℕ → List (List ℕ) → Parsed (Table × ℕ)
-more_sets _ _ columns size [] = Ok (table_of columns, size)
-more_sets one at columns size (set ∷ rest) =
+abbrev pub more_sets : (List ℕ → Parsed (Columns × ℕ)) → Option ℕ → ℕ → Columns → ℕ → List (List ℕ) → Parsed (Table × ℕ)
+more_sets _ _ _ columns size [] = Ok (table_of columns, size)
+more_sets one most at columns size (set ∷ rest) =
   then_ok (one set) (λ more.
-  then_ok (row_sum size more.1 at) (λ total. more_sets one at (stacked_under_from more.0 0 columns) total rest))
+  then_ok (fitting most size more.1 at) (λ _.
+  then_ok (row_sum size more.1 at) (λ total. more_sets one most at (stacked_under_from more.0 0 columns) total rest)))
 
 -- One row for each group: its keys, then its aggregates. Grouping sets
 -- follow each other, like a UNION ALL of a query for each.
@@ -402,7 +413,7 @@ group_table keys sets summaries scope rows at =
   let one = set_table parts keys summaries scope rows in
   elim (get_elem? sets 0) [
       None ↦ then_ok (one (numbers (length keys))) (λ it. Ok (table_of it.0, it.1))
-    | Some first ↦ then_ok (one first) (λ it. more_sets one at it.0 it.1 (drop 1 sets)) ])
+    | Some first ↦ then_ok (one first) (λ it. more_sets one scope.limits.max_rows at it.0 it.1 (drop 1 sets)) ])
 
 abbrev pub regroup_outputs : List binder-Output → List Steps → Parsed (List binder-Output)
 regroup_outputs found keys = each (λ (it : binder-Output). then_ok (regroup it.steps keys) (λ steps. Ok (output steps it.name))) found
@@ -770,7 +781,7 @@ abbrev pub around : binder-Scope → List (List (Option ℕ)) → ℕ → binder
 around scope picks row = record {
   places = record { now = [] }; done = scope.done; values = scope.values; waits = scope.waits;
   outer = record { now = record { now = renamed_places scope.places.now (row_tables scope.places.now picks row) } ∷ scope.outer.now };
-  may_wait = false }
+  may_wait = false; limits = scope.limits }
 
 abbrev pub filled_at : Reader → Steps → binder-Scope → List (List (Option ℕ)) → ℕ → Parsed Steps
 filled_at read steps scope picks row = answered read (around scope picks row) steps
@@ -794,10 +805,23 @@ abbrev pub first_kind : Reader → Steps → binder-Scope → runner-Rows → Pa
 first_kind read steps scope rows = cond (eqb rows.size 0)
   (then_ok (late_cell read steps scope rows.picks 0 None) (λ found. Ok found.0)) (Ok None)
 
+abbrev pub waiting_count : Waits → Steps → ℕ
+waiting_count _ [] = 0
+waiting_count waits (it ∷ rest) = cond (is_some (wait it.op waits)) (1 + waiting_count waits rest) (waiting_count waits rest)
+
+-- How often the subqueries of an expression run for this many rows.
+abbrev pub runs : Steps → binder-Scope → ℕ → ℕ
+runs steps scope size = cond (eqb size 0) 1 size * waiting_count scope.waits.now steps
+
+abbrev pub runs_fit : Steps → binder-Scope → ℕ → Parsed ⊤
+runs_fit steps scope size = elim scope.limits.max_runs [
+    None ↦ Ok tt
+  | Some most ↦ cond (ltb most (runs steps scope size)) (fault (place_of steps) Problem.TooManyRuns) (Ok tt) ]
+
 abbrev pub late_table : Reader → Steps → binder-Scope → runner-Rows → Parsed Table
-late_table read steps scope rows = then_ok (first_kind read steps scope rows) (λ first.
+late_table read steps scope rows = then_ok (runs_fit steps scope rows.size) (λ _. then_ok (first_kind read steps scope rows) (λ first.
   then_ok (late_cells read steps scope rows.picks first [] (count_from 0 rows.size)) (λ found.
-    Ok (table_of [ unnamed (or_text found.0) (settled_cells found.1 (or_text found.0)) ])))
+    Ok (table_of [ unnamed (or_text found.0) (settled_cells found.1 (or_text found.0)) ]))))
 
 abbrev pub is_window : syntax-Op → Bool
 is_window (syntax-Op.Window _ _ _) = true
@@ -835,8 +859,8 @@ first_check read steps scope rows = cond (eqb rows.size 0)
 
 -- The rows that pass a condition with a waiting query.
 abbrev pub late_passing : Reader → Steps → binder-Scope → runner-Rows → Parsed (List ℕ)
-late_passing read steps scope rows = then_ok (first_check read steps scope rows) (λ _.
-  late_passing_from read steps scope rows.picks (count_from 0 rows.size))
+late_passing read steps scope rows = then_ok (runs_fit steps scope rows.size) (λ _. then_ok (first_check read steps scope rows) (λ _.
+  late_passing_from read steps scope rows.picks (count_from 0 rows.size)))
 
 abbrev pub late_kept : Reader → Steps → binder-Scope → runner-Rows → Parsed runner-Rows
 late_kept read filter scope rows = cond (is_some (wait_in scope.waits.now filter))
@@ -964,7 +988,7 @@ select_from read job query select scope =
   then_ok (bind select.filter (opened scope)) (λ filter.
   then_ok (cond (is_some (wait_in scope.waits.now filter)) (Ok tt) (is_condition filter scope)) (λ _.
   then_ok (outputs job.sql.now select.items (opened scope)) (λ named.
-  then_ok (join_all select.sources scope.places.now scope job.max_pairs) (λ joined.
+  then_ok (join_all select.sources scope.places.now scope) (λ joined.
   then_ok (late_kept read filter scope joined) (λ rows.
   then_ok (sorting query.orders named (opened scope)) (λ order. answer_rows read query select named order scope rows))))))
 
@@ -1074,7 +1098,8 @@ body_answer read job query scope = elim query.body [
   | syntax-Body.Combine op left right ↦
       then_ok (part_answer scope left query.at) (λ first.
       then_ok (part_answer scope right query.at) (λ second.
-      then_ok (combine op first second query.at) (λ table. whole_table table query scope))) ]
+      then_ok (fitting scope.limits.max_rows (table_size first) (table_size second) query.at) (λ _.
+      then_ok (combine op first second query.at) (λ table. whole_table table query scope)))) ]
 
 -- CTE aliases replace only the result names, after ORDER BY and LIMIT.
 abbrev pub cte_name_at : List Text → ℕ → Text
@@ -1106,26 +1131,26 @@ abbrev pub kept_answer : syntax-Query → Parsed Table → Parsed (Table × Opti
 kept_answer _ (Ok table) = Ok (table, None)
 kept_answer query (Err error) = cond (query.inner && is_unknown error) (Ok (table_of [], Some error)) (Err error)
 
-abbrev pub first_scope : List Table → Waits → List Cell → binder-Scope
-first_scope done waits values = record { places = record { now = [] }; done = record { now = done }; values = record { now = values };
-  waits = record { now = waits }; outer = record { now = [] }; may_wait = false }
+abbrev pub first_scope : Limits → List Table → Waits → List Cell → binder-Scope
+first_scope limits done waits values = record { places = record { now = [] }; done = record { now = done }; values = record { now = values };
+  waits = record { now = waits }; outer = record { now = [] }; may_wait = false; limits = limits }
 
 -- The answer of a query without rows around it.
-unfoldable pub first_answer : runner-Job → List Cell → List Table → Waits → syntax-Query → Parsed (Table × Option Error)
-first_answer job values done waits query =
-  kept_answer query (query_answer (answers job (length job.queries.now)) job query (first_scope done waits values))
+unfoldable pub first_answer : runner-Job → List Cell → Limits → List Table → Waits → syntax-Query → Parsed (Table × Option Error)
+first_answer job values limits done waits query =
+  kept_answer query (query_answer (answers job (length job.queries.now)) job query (first_scope limits done waits values))
 
 -- Every query's answer, in order, and why some have none yet.
-abbrev pub answers_from : runner-Job → List Cell → List Table → Waits → List syntax-Query → Parsed (List Table)
-answers_from _ _ done _ [] = Ok done
-answers_from job values done waits (query ∷ rest) =
-  then_ok (first_answer job values done waits query) (λ found.
-    answers_from job values (done ++ [ found.0 ]) (waits ++ [ found.1 ]) rest)
+abbrev pub answers_from : runner-Job → List Cell → Limits → List Table → Waits → List syntax-Query → Parsed (List Table)
+answers_from _ _ _ done _ [] = Ok done
+answers_from job values limits done waits (query ∷ rest) =
+  then_ok (first_answer job values limits done waits query) (λ found.
+    answers_from job values limits (done ++ [ found.0 ]) (waits ++ [ found.1 ]) rest)
 
-abbrev pub job_of : Text → List syntax-Query → List Table → ℕ → runner-Job
-job_of sql queries tables limit = record { sql = record { now = sql }; queries = record { now = queries }; tables = record { now = tables }; max_pairs = limit }
+abbrev pub job_of : Text → List syntax-Query → List Table → runner-Job
+job_of sql queries tables = record { sql = record { now = sql }; queries = record { now = queries }; tables = record { now = tables } }
 
 -- The last query's answer is the result.
-abbrev pub run : Text → List syntax-Query → List Table → List Cell → ℕ → Parsed Table
-run sql queries tables values limit = then_ok (answers_from (job_of sql queries tables limit) values [] [] queries) (λ done.
+abbrev pub run : Text → List syntax-Query → List Table → List Cell → Limits → Parsed Table
+run sql queries tables values limits = then_ok (answers_from (job_of sql queries tables) values limits [] [] queries) (λ done.
   elim (get_elem? done (length done - 1)) [ Some table ↦ Ok table | None ↦ fault 0 (Problem.Expected Wanted.Select) ])

@@ -10,9 +10,9 @@ from Rattle.query.crate.proofs.Conditions use Sound, keys-tie
 from Rattle.query.crate.proofs.Partitions use In-order, held, held-filed, order-filed, rank-total
 from Rattle.query.specs use
   Index, Key, Match, Pairs, Parsed, Steps, all_matches, beside, bucket, buckets, buckets_from, candidates, count_from, each, env_of, equal_columns,
-  fault, filed, find, holds, index_of, is_empty, is_sound, join, join_condition, join_from, join_all, keeps_left, keeps_right, key_cmp, left_key, matches,
+  fault, filed, find, holds, index_of, is_empty, is_sound, join, join_condition, join_from, join_within, join_all, keeps_left, keeps_right, key_cmp, left_key, matches,
   matches_from, matches_of_rows, numbers, origin_table, place_for, places, right_key, right_keys, rows_of_matches, same_name, sound_at, table_at, table_size, then_ok, unmatched, Text
-from Rattle.query.types use Error, Problem, Table, binder-Place, binder-Scope, rows-Env, runner-Rows, syntax-Origin, syntax-Source
+from Rattle.query.types use Error, Limits, Problem, Table, binder-Place, binder-Scope, rows-Env, runner-Rows, syntax-Origin, syntax-Source
 from RattleOwnership.References use RefValue
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length, take
@@ -291,22 +291,40 @@ from-take (suc _) _ [] _ is = is
 from-take (suc _) zero (_ ∷ _) _ is = is
 from-take (suc n) (suc i) (_ ∷ xs) x is = from-take n i xs x is
 
-joins-from : (places : List binder-Place) (scope : binder-Scope) (limit : ℕ) (rows : runner-Rows) (index : ℕ) (sources : List syntax-Source) (out : runner-Rows) →
+-- A join within the row limit gives the same rows, or stops there.
+within : (rows : runner-Rows) (seen : List binder-Place) (done : List Table) (on : Steps) (source : syntax-Source) (limits : Limits) (out : runner-Rows) →
+  (join rows seen done on source limits.max_pairs ≡ Ok out) ⊎ (join rows seen done on source limits.max_pairs ≡ fault source.at Problem.TooManyRows) →
+  (join_within rows seen done on source limits ≡ Ok out) ⊎ (join_within rows seen done on source limits ≡ fault source.at Problem.TooManyRows)
+within rows seen done on source limits out (inr over) = inr (grind (auto, over))
+within rows seen done on source limits out (inl one) = go limits.max_rows refl
+  where
+    go : (most : Option ℕ) → limits.max_rows ≡ most →
+      (join_within rows seen done on source limits ≡ Ok out) ⊎ (join_within rows seen done on source limits ≡ fault source.at Problem.TooManyRows)
+    go None is = inl (grind (auto, one, is))
+    go (Some most) is = choose (ltb most (out.size + 0)) refl
+      where
+        choose : (it : Bool) → ltb most (out.size + 0) ≡ it →
+          (join_within rows seen done on source limits ≡ Ok out) ⊎ (join_within rows seen done on source limits ≡ fault source.at Problem.TooManyRows)
+        choose true over = inr (grind (auto, one, is, over))
+        choose false fits = inl (grind (auto, one, is, fits))
+
+joins-from : (places : List binder-Place) (scope : binder-Scope) (rows : runner-Rows) (index : ℕ) (sources : List syntax-Source) (out : runner-Rows) →
   Sound {𝓁} places → all-joined-by-pairs places scope rows index sources ≡ Ok out →
-  (join_from places scope limit rows index sources ≡ Ok out) ⊎ ((at : ℕ) × (join_from places scope limit rows index sources ≡ fault at Problem.TooManyRows))
-joins-from _ _ _ _ _ [] _ _ done = inl done
-joins-from places scope limit rows index (source ∷ rest) out sound done =
+  (join_from places scope rows index sources ≡ Ok out) ⊎ ((at : ℕ) × (join_from places scope rows index sources ≡ fault at Problem.TooManyRows))
+joins-from _ _ _ _ [] _ _ done = inl done
+joins-from places scope rows index (source ∷ rest) out sound done =
   let seen = take (index + 1) places in
   let (on, on-is, after) = through (join_condition source seen index scope)
         (λ on. then_ok (joined-by-pairs rows seen scope.done.now on source) (λ next. all-joined-by-pairs places scope next (index + 1) rest)) out done in
   let (next, next-is, last) = through (joined-by-pairs rows seen scope.done.now on source) (λ next. all-joined-by-pairs places scope next (index + 1) rest) out after in
-  go on on-is next (join-agrees rows seen scope.done.now on source limit next (λ i place is. sound i place (from-take (index + 1) i places place is)) next-is)
-    (joins-from places scope limit next (index + 1) rest out sound last)
+  go on on-is next (within rows seen scope.done.now on source scope.limits next
+      (join-agrees rows seen scope.done.now on source scope.limits.max_pairs next (λ i place is. sound i place (from-take (index + 1) i places place is)) next-is))
+    (joins-from places scope next (index + 1) rest out sound last)
   where
     go : (on : Steps) → join_condition source (take (index + 1) places) index scope ≡ Ok on → (next : runner-Rows) →
-      ((join rows (take (index + 1) places) scope.done.now on source limit ≡ Ok next) ⊎ (join rows (take (index + 1) places) scope.done.now on source limit ≡ fault source.at Problem.TooManyRows)) →
-      ((join_from places scope limit next (index + 1) rest ≡ Ok out) ⊎ ((at : ℕ) × (join_from places scope limit next (index + 1) rest ≡ fault at Problem.TooManyRows))) →
-      (join_from places scope limit rows index (source ∷ rest) ≡ Ok out) ⊎ ((at : ℕ) × (join_from places scope limit rows index (source ∷ rest) ≡ fault at Problem.TooManyRows))
+      ((join_within rows (take (index + 1) places) scope.done.now on source scope.limits ≡ Ok next) ⊎ (join_within rows (take (index + 1) places) scope.done.now on source scope.limits ≡ fault source.at Problem.TooManyRows)) →
+      ((join_from places scope next (index + 1) rest ≡ Ok out) ⊎ ((at : ℕ) × (join_from places scope next (index + 1) rest ≡ fault at Problem.TooManyRows))) →
+      (join_from places scope rows index (source ∷ rest) ≡ Ok out) ⊎ ((at : ℕ) × (join_from places scope rows index (source ∷ rest) ≡ fault at Problem.TooManyRows))
     go _ on-is _ (inr over) _ = inr (source.at, grind (auto, on-is, over))
     go _ on-is _ (inl one) (inl two) = inl (grind (auto, on-is, one, two))
     go _ on-is _ (inl one) (inr (at, two)) = inr (at, grind (auto, on-is, one, two))
@@ -358,10 +376,10 @@ places-sound (source ∷ rest) tables done list is =
     both _ _ _ later (suc i) place at = later i place at
 
 -- For any query: if joining its sources by testing every pair gives these rows,
--- the join gives them in the same order, or stops at its pair limit.
-pub joins-agree : (sources : List syntax-Source) (tables : List Table) (list : List binder-Place) (scope : binder-Scope) (limit : ℕ) (out : runner-Rows) →
+-- the join gives them in the same order, or stops at one of its limits.
+pub joins-agree : (sources : List syntax-Source) (tables : List Table) (list : List binder-Place) (scope : binder-Scope) (out : runner-Rows) →
   places sources tables scope.done.now ≡ Ok list →
   all-joined-by-pairs list scope (record { picks = []; size = 1 }) 0 sources ≡ Ok out →
-  (join_all sources list scope limit ≡ Ok out) ⊎ ((at : ℕ) × (join_all sources list scope limit ≡ fault at Problem.TooManyRows))
-joins-agree sources tables list scope limit out is =
-  joins-from list scope limit (record { picks = []; size = 1 }) 0 sources out (places-sound sources tables scope.done.now list is)
+  (join_all sources list scope ≡ Ok out) ⊎ ((at : ℕ) × (join_all sources list scope ≡ fault at Problem.TooManyRows))
+joins-agree sources tables list scope out is =
+  joins-from list scope (record { picks = []; size = 1 }) 0 sources out (places-sound sources tables scope.done.now list is)

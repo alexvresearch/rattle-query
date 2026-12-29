@@ -103,15 +103,15 @@ written (Some it) = Some (record { now = it })
 -- The same scope with other tables.
 abbrev pub scope_of : List binder-Place → binder-Scope → binder-Scope
 scope_of places scope = record { places = record { now = places }; done = scope.done; values = scope.values;
-  waits = scope.waits; outer = scope.outer; may_wait = scope.may_wait }
+  waits = scope.waits; outer = scope.outer; may_wait = scope.may_wait; limits = scope.limits }
 
 abbrev pub opened : binder-Scope → binder-Scope
 opened scope = record { places = scope.places; done = scope.done; values = scope.values;
-  waits = scope.waits; outer = scope.outer; may_wait = true }
+  waits = scope.waits; outer = scope.outer; may_wait = true; limits = scope.limits }
 
 abbrev pub local : binder-Scope → binder-Scope
 local scope = record { places = scope.places; done = scope.done; values = scope.values;
-  waits = scope.waits; outer = record { now = [] }; may_wait = scope.may_wait }
+  waits = scope.waits; outer = record { now = [] }; may_wait = scope.may_wait; limits = scope.limits }
 
 abbrev pub Waits : Type 0
 Waits = List (Option Error)

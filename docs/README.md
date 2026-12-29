@@ -463,7 +463,7 @@ SELECT id FROM teams WHERE NOT EXISTS (SELECT 1 FROM people WHERE people.team = 
 - Without outer rows it runs once with nulls, so a wrong name is still an error.
 - An aggregate whose input has only outer columns is a `MisplacedAggregate`
   error. In SQL it would belong to the outer query.
-- The pair limit counts for each run of an inner join, not for all runs together.
+- `run_within` can [limit the number of runs](#limits).
 
 `IN` and `NOT IN` look values up in an index that each run builds from the
 subquery's result. Small integers from zero up get a table of flags. On `main`,
@@ -482,6 +482,31 @@ filter, consider a join with distinct keys:
 ```sql
 SELECT name FROM people JOIN (SELECT DISTINCT id AS team FROM teams) AS known USING (team)
 ```
+
+## Limits
+
+Queries from users can ask for a lot of work. `max_pairs` always limits the
+pairs of rows that each join looks at. On `main`, `run_within` takes two more:
+
+```rattle
+let limits = Limits { max_pairs: 1_000_000, max_rows: Some(100_000), max_runs: Some(10_000) };
+let answer = statement.run_within(&tables, &values, limits)?;
+```
+
+| Limit | Counts | Error |
+| --- | --- | --- |
+| `max_pairs` | The candidate pairs of each join | `TooManyRows` |
+| `max_rows` | The rows of the first table, of each join, of all grouping sets together and of both sides of a set operation | `TooManyRows` |
+| `max_runs` | For each expression, its rows times its subqueries that use the outer row | `TooManyRuns` |
+
+- A query at a limit runs. One row or one run more is an error, and never part
+  of an answer.
+- A join is checked before its rows are put together, and an expression before
+  its first subquery runs.
+- Each join, set operation and expression has the whole limit. A subquery that
+  runs for many rows starts from zero each time.
+- `None` means no limit. `Limits::new(pairs)` sets only `max_pairs`, as `run` does.
+- The limits count rows and not bytes, so long text can still use much memory.
 
 ## Set operations
 

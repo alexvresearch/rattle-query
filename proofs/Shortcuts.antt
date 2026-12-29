@@ -4,7 +4,7 @@ mod Shortcuts {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.query.crate.needs use
-  rows-pair-returns-clause-same-goal, runner-join-returns-in-Some-goal, runner-taken-returns-then-all_long-goal,
+  rows-pair-returns-clause-same-goal, runner-join-returns-in-Some-goal, runner-join-returns-in_err-fitting-goal, runner-taken-returns-then-all_long-goal,
   summary-total-returns-then-is_empty-goal
 from Rattle.query.specs use
   Columns, Match, Parsed, Steps, all_long, cell_or_null, cells_of, chosen, chosen_cells, count_from, counts_from, env_of, every_row, is_empty, join, keeps_left, keeps_right,
@@ -139,8 +139,14 @@ first-table rows places done on source limit size is =
 
 pub runner-join-returns-in-Some : runner-join-returns-in-Some-goal {𝓁}
 runner-join-returns-in-Some known =
-  let is : every_row known.args.rows known.args.places.now known.args.on.now known.args.source.now known.args.max_pairs ≡ Some known.in-Some.field-0 = grind auto in
-  let same = first-table known.args.rows known.args.places.now known.args.done.now known.args.on.now known.args.source.now known.args.max_pairs known.in-Some.field-0 is in
+  let is : every_row known.args.rows known.args.places.now known.args.on.now known.args.source.now known.args.limits.max_pairs ≡ Some known.in-Some.field-0 = grind auto in
+  let same = first-table known.args.rows known.args.places.now known.args.done.now known.args.on.now known.args.source.now known.args.limits.max_pairs known.in-Some.field-0 is in
+  grind (auto, same)
+
+pub runner-join-returns-in_err-fitting : runner-join-returns-in_err-fitting-goal {𝓁}
+runner-join-returns-in_err-fitting known =
+  let is : every_row known.args.rows known.args.places.now known.args.on.now known.args.source.now known.args.limits.max_pairs ≡ Some known.in-Some.field-0 = grind auto in
+  let same = first-table known.args.rows known.args.places.now known.args.done.now known.args.on.now known.args.source.now known.args.limits.max_pairs known.in-Some.field-0 is in
   grind (auto, same)
 
 -- ---- Two plain operands

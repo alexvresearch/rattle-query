@@ -98,8 +98,10 @@ pub enum Problem {
     Overflow,
     /// Text that isn't a value of the kind it is cast to, or a number that doesn't fit it.
     Cast,
-    /// A join with more candidate pairs than the query may use.
+    /// More pairs in a join, or more rows in an intermediate result, than the query may use.
     TooManyRows,
+    /// An expression whose subqueries would run more often than the query allows.
+    TooManyRuns,
     /// An input table whose columns differ in length, or hold a cell of another kind
     /// or a date outside the years 1 through 9999.
     BadTable,
@@ -112,6 +114,26 @@ pub enum Problem {
 pub struct Error {
     pub at: usize,
     pub problem: Problem,
+}
+
+/// How much work a query may do. Each limit counts rows, not the bytes of their text.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub struct Limits {
+    /// The pairs of rows that each join may look at.
+    pub max_pairs: usize,
+    /// The rows that each join, each set of groups and both sides of each set operation may have.
+    pub max_rows: Option<usize>,
+    /// How often the subqueries in each expression may run for the rows around them.
+    pub max_runs: Option<usize>,
+}
+
+impl Limits {
+    /// Limit only the pairs of each join.
+    pub fn new(max_pairs: usize) -> Limits
+        ensures { result ≡ specs.new_limits max_pairs }
+    {
+        Limits { max_pairs, max_rows: None, max_runs: None }
+    }
 }
 
 /// A parsed query, to run any number of times.
@@ -136,7 +158,14 @@ impl Statement {
     pub fn run(&self, tables: &[Table], values: &[Cell], max_pairs: usize) -> Result<Table, Error>
         ensures { result ≡ specs.run_statement self.now tables.now values.now max_pairs }
     {
-        runner::run(self.sql.as_bytes(), &self.queries, tables, values, max_pairs)
+        self.run_within(tables, values, Limits::new(max_pairs))
+    }
+
+    /// Run the query within more limits. It fails before it goes over one.
+    pub fn run_within(&self, tables: &[Table], values: &[Cell], limits: Limits) -> Result<Table, Error>
+        ensures { result ≡ specs.run_within self.now tables.now values.now limits }
+    {
+        runner::run(self.sql.as_bytes(), &self.queries, tables, values, limits)
     }
 }
 

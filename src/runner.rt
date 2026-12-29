@@ -9,7 +9,7 @@ use crate::lexer::{after, before, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
 use crate::summary::total;
 use crate::syntax::{Body, Bound, JoinKind, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, Total, WindowFn};
-use crate::{Cell, Column, Error, Kind, Problem, Table};
+use crate::{Cell, Column, Error, Kind, Limits, Problem, Table};
 use std::collections::BTreeMap;
 
 ghost { from std.Path use ◌≡◌ };
@@ -364,15 +364,29 @@ fn every_row(rows: &Rows, places: &[Place<'_>], on: &[Step], source: &Source, ma
     if place.table.len() > max_pairs { None } else { Some(place.table.len()) }
 }
 
-/// Join the rows so far with the last place, in the order of the left rows and then the right rows.
-fn join(rows: Rows, places: &[Place<'_>], done: &[Table], on: &[Step], source: &Source, max_pairs: usize)
-    -> Result<Rows, Error>
-    ensures { result ≡ specs.join rows places.now done.now on.now source.now max_pairs }
+/// Whether this many rows, in two parts, are within a limit.
+fn fitting(most: Option<usize>, first: usize, second: usize, at: usize) -> Result<(), Error>
+    ensures { result ≡ specs.fitting most first second at }
 {
-    if let Some(size) = every_row(&rows, places, on, source, max_pairs) { return Ok(one_source(size)); }
+    match most {
+        Some(it) => if first > it || second > it - first { fault(at, Problem::TooManyRows) } else { Ok(()) },
+        None => Ok(()),
+    }
+}
+
+/// Join the rows so far with the last place, in the order of the left rows and then the right rows.
+fn join(rows: Rows, places: &[Place<'_>], done: &[Table], on: &[Step], source: &Source, limits: Limits)
+    -> Result<Rows, Error>
+    ensures { result ≡ specs.join_within rows places.now done.now on.now source.now limits }
+{
+    if let Some(size) = every_row(&rows, places, on, source, limits.max_pairs) {
+        fitting(limits.max_rows, size, 0, source.at)?;
+        return Ok(one_source(size));
+    }
     let pairs = equal_columns(on, places, rows.picks.len());
     let env = Env { places, picks: &rows.picks, right: None, done };
-    let found = all_matches(on, env, rows.size, &pairs, source, max_pairs)?;
+    let found = all_matches(on, env, rows.size, &pairs, source, limits.max_pairs)?;
+    fitting(limits.max_rows, found.len(), 0, source.at)?;
     Ok(joined(rows, &found))
 }
 
@@ -398,15 +412,15 @@ fn join_condition(source: &Source, places: &[Place<'_>], index: usize, scope: Sc
 }
 
 /// The rows of all sources joined from left to right.
-fn join_all(sources: &[Source], places: &[Place<'_>], scope: Scope<'_>, max_pairs: usize) -> Result<Rows, Error>
-    ensures { result ≡ specs.join_all sources.now places.now scope max_pairs }
+fn join_all(sources: &[Source], places: &[Place<'_>], scope: Scope<'_>) -> Result<Rows, Error>
+    ensures { result ≡ specs.join_all sources.now places.now scope }
 {
     let mut rows = Rows { picks: Vec::new(), size: 1 };
     let mut index = 0usize;
     for source in sources {
         let seen = before(places, index + 1);
         let on = join_condition(source, seen, index, scope)?;
-        rows = join(rows, seen, scope.done, &on, source, max_pairs)?;
+        rows = join(rows, seen, scope.done, &on, source, scope.limits)?;
         index += 1;
     }
     Ok(rows)
@@ -647,6 +661,7 @@ fn group_table(keys: &[Vec<Step>], sets: &[Vec<usize>], summaries: &[Summary], s
     let (mut columns, mut size) = set_table(&parts, keys, summaries, scope, rows, first)?;
     for set in after(sets, 1) {
         let (more, count) = set_table(&parts, keys, summaries, scope, rows, set)?;
+        fitting(scope.limits.max_rows, size, count, at)?;
         size = row_sum(size, count, at)?;
         columns = stacked_under(columns, &more);
     }
@@ -1135,7 +1150,6 @@ struct Job<'a> {
     sql: &'a [u8],
     queries: &'a [Query],
     tables: &'a [Table],
-    max_pairs: usize,
 }
 
 /// Why an expression has to wait for a row, if it does.
@@ -1256,7 +1270,7 @@ fn filled_at(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, picks
     let mut outer: Vec<&[Place<'_>]> = Vec::new();
     outer.push(&here);
     for places in scope.outer { outer.push(*places); }
-    let around = Scope { places: &[], done: scope.done, values: scope.values, waits: scope.waits, outer: &outer, may_wait: false };
+    let around = Scope { places: &[], done: scope.done, values: scope.values, waits: scope.waits, outer: &outer, may_wait: false, limits: scope.limits };
     filled(job, level, steps, around)
 }
 
@@ -1276,10 +1290,34 @@ fn late_cell(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, picks
     Ok((wide, cell))
 }
 
+/// How many operators of an expression wait for a row.
+fn waiting_count(steps: &[Step], waits: &[Option<Error>]) -> usize
+    ensures { result ≡ specs.waiting_count waits.now steps.now }
+{
+    let mut count = 0usize;
+    for step in steps {
+        if wait(&step.op, waits).is_some() { count += 1; }
+    }
+    count
+}
+
+/// Check how often the subqueries of an expression will run, before the first one does.
+fn runs_fit(steps: &[Step], scope: Scope<'_>, size: usize) -> Result<(), Error>
+    ensures { result ≡ specs.runs_fit steps.now scope size }
+{
+    let Some(most) = scope.limits.max_runs else { return Ok(()); };
+    let rows = if size == 0 { 1 } else { size };
+    match rows.checked_mul(waiting_count(steps, scope.waits)) {
+        Some(runs) => if runs > most { fault(place_of(steps), Problem::TooManyRuns) } else { Ok(()) },
+        None => fault(place_of(steps), Problem::TooManyRuns),
+    }
+}
+
 /// An expression's value for every row. Without rows it still runs once, with nulls, to check its names.
 fn late_table(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, rows: &Rows) -> Result<Table, Error>
     ensures { result ≡ specs.late_table (specs.answers job level) steps.now scope rows.now }
 {
+    runs_fit(steps, scope, rows.size)?;
     let mut kind = None;
     let mut cells = Vec::with_capacity(rows.size);
     if rows.size == 0 { kind = late_cell(job, level, steps, scope, &rows.picks, 0, None)?.0; }
@@ -1345,6 +1383,7 @@ fn first_check(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, row
 fn late_passing(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, rows: &Rows) -> Result<Vec<usize>, Error>
     ensures { result ≡ specs.late_passing (specs.answers job level) steps.now scope rows.now }
 {
+    runs_fit(steps, scope, rows.size)?;
     first_check(job, level, steps, scope, rows)?;
     let mut kept = Vec::new();
     for row in 0..rows.size {
@@ -1568,7 +1607,7 @@ fn select_from(job: Job<'_>, level: usize, query: &Query, select: &Select, scope
     let filter = bind(&select.filter, open)?;
     if wait_in(&filter, scope.waits).is_none() { is_condition(&filter, scope)?; }
     let named = outputs(job.sql, &select.items, open)?;
-    let joined = join_all(&select.sources, scope.places, scope, job.max_pairs)?;
+    let joined = join_all(&select.sources, scope.places, scope)?;
     let rows = late_kept(job, level, &filter, scope, joined)?;
     let order = sorting(&query.orders, &named, open)?;
     answer_rows(job, level, query, select, &named, order, scope, &rows)
@@ -1773,6 +1812,7 @@ fn body_answer(job: Job<'_>, level: usize, query: &Query, scope: Scope<'_>) -> R
         Body::Combine(op, left, right) => {
             let first = part_answer(scope, *left, query.at)?;
             let second = part_answer(scope, *right, query.at)?;
+            fitting(scope.limits.max_rows, first.len(), second.len(), query.at)?;
             let table = combine(*op, first, second, query.at)?;
             whole(&table, query, scope)
         }
@@ -1817,22 +1857,23 @@ fn kept_answer(query: &Query, found: Result<Table, Error>) -> Result<(Table, Opt
 }
 
 /// The answer of a query without rows around it.
-fn first_answer(job: Job<'_>, values: &[Cell], query: &Query, done: &[Table], waits: &[Option<Error>]) -> Result<(Table, Option<Error>), Error>
-    ensures { result ≡ specs.first_answer job values.now done.now waits.now query.now }
+fn first_answer(job: Job<'_>, values: &[Cell], query: &Query, done: &[Table], waits: &[Option<Error>], limits: Limits)
+    -> Result<(Table, Option<Error>), Error>
+    ensures { result ≡ specs.first_answer job values.now limits done.now waits.now query.now }
 {
-    let scope = Scope { places: &[], done, values, waits, outer: &[], may_wait: false };
+    let scope = Scope { places: &[], done, values, waits, outer: &[], may_wait: false, limits };
     kept_answer(query, answer(job, job.queries.len(), query, scope))
 }
 
 /// Run every query in order. The last one's answer is the result.
-pub(crate) fn run(sql: &[u8], queries: &[Query], tables: &[Table], values: &[Cell], max_pairs: usize) -> Result<Table, Error>
-    ensures { result ≡ specs.run sql.now queries.now tables.now values.now max_pairs }
+pub(crate) fn run(sql: &[u8], queries: &[Query], tables: &[Table], values: &[Cell], limits: Limits) -> Result<Table, Error>
+    ensures { result ≡ specs.run sql.now queries.now tables.now values.now limits }
 {
-    let job = Job { sql, queries, tables, max_pairs };
+    let job = Job { sql, queries, tables };
     let mut done: Vec<Table> = Vec::with_capacity(queries.len());
     let mut waits: Vec<Option<Error>> = Vec::with_capacity(queries.len());
     for query in queries {
-        let (table, reason) = first_answer(job, values, query, &done, &waits)?;
+        let (table, reason) = first_answer(job, values, query, &done, &waits, limits)?;
         done.push(table);
         waits.push(reason);
     }

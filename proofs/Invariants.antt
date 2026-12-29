@@ -701,8 +701,8 @@ abbrev pub runner-join_all : goal.runner-join_all-given {0}
 runner-join_all = record {
   loop-source = λ now. record {
     size : now.index + length now.source-iterator ≡ length now.sources.now;
-    value : specs.join_from now.places.now now.scope now.max_pairs now.rows now.index now.source-iterator
-      ≡ specs.join_all now.sources.now now.places.now now.scope now.max_pairs;
+    value : specs.join_from now.places.now now.scope now.rows now.index now.source-iterator
+      ≡ specs.join_all now.sources.now now.places.now now.scope;
   };
 }
 
@@ -848,7 +848,7 @@ runner-stacked_under = record {
 
 abbrev pub runner-group_table : goal.runner-group_table-given {0}
 runner-group_table = record {
-  loop-set = λ now. specs.more_sets (specs.set_table now.parts now.keys.now now.summaries.now now.scope now.rows.now) now.at now.columns now.size now.set-iterator
+  loop-set = λ now. specs.more_sets (specs.set_table now.parts now.keys.now now.summaries.now now.scope now.rows.now) now.scope.limits.max_rows now.at now.columns now.size now.set-iterator
     ≡ specs.group_table now.keys.now now.sets.now now.summaries.now now.scope now.rows.now now.at;
 }
 
@@ -1025,6 +1025,14 @@ runner-filled_at = record {
   loop-places = λ now. now.outer ++ now.places-iterator ≡ record { now = now.here } ∷ now.scope.outer.now;
 }
 
+abbrev pub runner-waiting_count : goal.runner-waiting_count-given {0}
+runner-waiting_count = record {
+  loop-step = λ now. record {
+    size : now.count + length now.step-iterator ≤ length now.steps.now;
+    value : now.count + specs.waiting_count now.waits.now now.step-iterator ≡ specs.waiting_count now.waits.now now.steps.now;
+  };
+}
+
 abbrev pub runner-late_table : goal.runner-late_table-given {0}
 runner-late_table = record {
   loop-row = λ now. specs.late_cells (specs.answers now.job now.level) now.steps.now now.scope now.rows.now.picks now.kind now.cells
@@ -1128,8 +1136,8 @@ runner-source_wait = record {
 
 abbrev pub runner-run : goal.runner-run-given {0}
 runner-run = record {
-  loop-query = λ now. specs.answers_from now.job now.values.now now.done now.waits now.query-iterator
-    ≡ specs.answers_from now.job now.values.now [] [] now.queries.now;
+  loop-query = λ now. specs.answers_from now.job now.values.now now.limits now.done now.waits now.query-iterator
+    ≡ specs.answers_from now.job now.values.now now.limits [] [] now.queries.now;
 }
 
 abbrev pub runner-late-size : goal.runner-late-size-type

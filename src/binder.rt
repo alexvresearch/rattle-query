@@ -4,7 +4,7 @@ use crate::functions::{accepts, answer, is_or_null, join_kinds, kind_at, numeric
 use crate::lexer::{after, between, pick, same, same_name, spelling};
 use crate::rows::column_at;
 use crate::syntax::{Binary, Function, Item, Label, Op, Step, Summary, Total, Unary};
-use crate::{Cell, Error, Kind, Problem, Table};
+use crate::{Limits, Cell, Error, Kind, Problem, Table};
 
 ghost { from std.Path use ◌≡◌ };
 ghost { from std.List use ◌++◌ };
@@ -32,27 +32,28 @@ pub(crate) struct Scope<'a> {
     pub outer: &'a [&'a [Place<'a>]],
     /// Whether a query without an answer may stay in an expression.
     pub may_wait: bool,
+    pub limits: Limits,
 }
 
 /// The same scope with other tables.
 pub(crate) fn placed<'a>(places: &'a [Place<'a>], scope: Scope<'a>) -> Scope<'a>
     ensures { result ≡ specs.scope_of places.now scope }
 {
-    Scope { places, done: scope.done, values: scope.values, waits: scope.waits, outer: scope.outer, may_wait: scope.may_wait }
+    Scope { places, done: scope.done, values: scope.values, waits: scope.waits, outer: scope.outer, may_wait: scope.may_wait, limits: scope.limits }
 }
 
 /// The same scope, where a query without an answer may stay in an expression.
 pub(crate) fn opened<'a>(scope: Scope<'a>) -> Scope<'a>
     ensures { result ≡ specs.opened scope }
 {
-    Scope { places: scope.places, done: scope.done, values: scope.values, waits: scope.waits, outer: scope.outer, may_wait: true }
+    Scope { places: scope.places, done: scope.done, values: scope.values, waits: scope.waits, outer: scope.outer, may_wait: true, limits: scope.limits }
 }
 
 /// The same scope without the rows around the query.
 fn local<'a>(scope: Scope<'a>) -> Scope<'a>
     ensures { result ≡ specs.local scope }
 {
-    Scope { places: scope.places, done: scope.done, values: scope.values, waits: scope.waits, outer: &[], may_wait: scope.may_wait }
+    Scope { places: scope.places, done: scope.done, values: scope.values, waits: scope.waits, outer: &[], may_wait: scope.may_wait, limits: scope.limits }
 }
 
 pub(crate) fn waiting(waits: &[Option<Error>], index: usize) -> Option<Error>

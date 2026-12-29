@@ -9,6 +9,7 @@ Import from `query`. The [SQL guide](docs/README.md) covers the language itself.
 | `query(sql, &tables, &values)` | Parse and run one query. Each join may look at 100 million pairs of rows. |
 | `Statement::parse(sql)` | A parsed query, to run any number of times. |
 | `statement.run(&tables, &values, max_pairs)` | The answer as a `Table`. The values replace each `?` in order. |
+| `statement.run_within(&tables, &values, limits)` | The same with a [`Limits`](docs/README.md#limits). On `main`. |
 
 The first table in `FROM` costs one pair per row. Each later join gets its
 own `max_pairs` budget. The engine returns `TooManyRows` before testing a
@@ -89,6 +90,7 @@ Positive and negative infinity remain numbers.
 | `Limit` | A negative or noninteger limit or offset, including offsets in [`LAG` and `LEAD`](docs/README.md#previous-and-next-values). |
 | `Overflow` | An integer result that doesn't fit in 64 bits, or a date outside the years 1 through 9999. |
 | `Cast` | Text or a number that doesn't fit the kind it is cast to, such as `DATE '2023-02-29'`. |
-| `TooManyRows` | A join with more pairs than the query may look at. |
+| `TooManyRows` | More pairs in a join, or rows in an intermediate result, than the [limits](docs/README.md#limits) allow. |
+| `TooManyRuns` | An expression whose subqueries would run more often than the [limits](docs/README.md#limits) allow. |
 | `BadTable` | A table whose columns differ in length, or hold a cell of another kind or a date outside the years 1 through 9999. |
 | `UnknownPart` | A part that [`EXTRACT` or `DATE_TRUNC`](docs/README.md#dates-and-times) doesn't have. |

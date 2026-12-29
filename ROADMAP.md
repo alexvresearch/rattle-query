@@ -25,6 +25,7 @@ what a complete `SELECT` covers.
 | Speed | [Ordering only the rows of a page](docs/README.md#order) | Still builds all sort keys |
 | Speed | [Indexed `IN` and `NOT IN` subqueries](docs/README.md#subqueries) | Integers and text. Floats and booleans scan |
 | Speed | Sorts, `DISTINCT` and filters [borrow the cells](benches/README.md#memory) they compare | An answer in a new order is a copy |
+| Limits | [Pairs, rows and subquery runs](docs/README.md#limits) | Rows, not bytes. Each join and expression has its own |
 | Speed | Joins on equal columns use an index | One thread. See the [benchmarks](benches/README.md) |
 
 ## Next

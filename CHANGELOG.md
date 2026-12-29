@@ -12,6 +12,10 @@
 - [Subqueries can use the row around them](docs/README.md#subqueries), as a
   value and in `IN` and `EXISTS`. Before, these gave `UnknownColumn`.
 
+- [Limits](docs/README.md#limits) for the rows of intermediate results and the
+  runs of subqueries, with `run_within`. `run` works as before. `Problem` has
+  the new variant `TooManyRuns`.
+
 - Subtotals with [`ROLLUP`, `GROUPING SETS` and `GROUPING`](docs/README.md#subtotals).
 
 - [`INTERSECT ALL` and `EXCEPT ALL`](docs/README.md#set-operations) count the

@@ -1,5 +1,5 @@
 -- The public functions.
-from Rattle.query.types use Cell, Column-Type, Kind, Statement, Table
+from Rattle.query.types use Cell, Column-Type, Kind, Limits, Statement, Table
 from Rattle.query.specs.Cells use is_null, show
 from Rattle.query.specs.Dates use dated, day_value, or_none, tick_value
 from Rattle.query.specs.Lexing use Parsed, Text, lex, same_name, then_ok
@@ -17,8 +17,14 @@ from std.List use List, [], ◌∷◌, ◌++◌, map
 abbrev pub parse_text : Text → Parsed Statement
 parse_text sql = then_ok (lex sql) (λ tokens. then_ok (parse tokens) (λ queries. Ok (record { sql = sql; queries = queries })))
 
+abbrev pub new_limits : ℕ → Limits
+new_limits pairs = record { max_pairs = pairs; max_rows = None; max_runs = None }
+
+abbrev pub run_within : Statement → List Table → List Cell → Limits → Parsed Table
+run_within statement tables values limits = run statement.sql statement.queries tables values limits
+
 abbrev pub run_statement : Statement → List Table → List Cell → ℕ → Parsed Table
-run_statement statement tables values limit = run statement.sql statement.queries tables values limit
+run_statement statement tables values limit = run_within statement tables values (new_limits limit)
 
 abbrev pub run_text : Text → List Table → List Cell → Parsed Table
 run_text sql tables values = then_ok (parse_text sql) (λ statement. run_statement statement tables values 100000000)
