@@ -376,16 +376,18 @@ SELECT total FROM (SELECT SUM(cents) AS total FROM invoices GROUP BY shop) AS sh
 
 A subquery runs once, before the query around it, and can't use the outer row.
 
-On `main`, `IN` and `NOT IN` can look up nonnegative integer IDs in an index.
-Each run builds it from the current subquery result. For a result of `n` rows,
-every non-null value must be an integer from zero up to but excluding
-`min(8 × n, 1048576)`. Duplicates set the same flag. A separate flag records
-nulls, so a match wins even when the list contains a null. A miss against a
-list containing a null returns null. An empty list gives false for `IN` and
-true for `NOT IN`, even for a null input.
+`IN` and `NOT IN` look values up in an index that each run builds from the
+subquery's result. Small integers from zero up get a table of flags. On `main`,
+other integers and text get sorted keys and a binary search. Finding 20,000
+values among 5,000 scattered integers takes 1.1 ms instead of 186 ms.
 
-Other subqueries and probes use the original scan, including comparisons
-between integers and floats. For a long list of text keys in a `WHERE`
+A match wins even when the list contains a null. A miss against a list
+containing a null returns null. An empty list gives false for `IN` and true for
+`NOT IN`, even for a null input. The index gives exactly the scan's answers,
+which is proved in [Lookup.antt](../proofs/Lookup.antt).
+
+Lists of floats or booleans, and a float looked up among integers, still use
+the scan. For a long list of floats in a `WHERE`
 filter, consider a join with distinct keys:
 
 ```sql

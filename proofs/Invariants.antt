@@ -6,6 +6,8 @@ from Rattle.core.specs.Traits.Iterator.Counted use IsExact
 from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
 from Rattle.query.types use Cell, binder-Pair, syntax-Order
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌, ◌-◌
+from Rattle.core.specs.Traits.Cmp use int_cmp, text_cmp
+from RattleOwnership.References use RefValue
 from native.List use length, take
 from Rattle.std.specs.Collections.BTree use entries
 from std.Bool use cond, false, true, ◌||◌
@@ -295,9 +297,40 @@ rows-blank_flags = record {
   loop-_place = λ now. now.flags ++ specs.nothing (specs.slots now.args.count - now._place) ≡ specs.nothing (specs.slots now.args.count);
 }
 
-abbrev pub rows-membership : goal.rows-membership-given {0}
-rows-membership = record {
-  loop-choice = λ now. specs.indexed_from now.flags now.open now.choice-iterator ≡ specs.membership now.choices.now;
+abbrev pub rows-flagged : goal.rows-flagged-given {0}
+rows-flagged = record {
+  loop-choice = λ now. specs.indexed_from now.flags now.open now.choice-iterator ≡ specs.flagged now.choices.now;
+}
+
+abbrev pub rows-numbers : goal.rows-numbers-given {0}
+rows-numbers = record {
+  loop-choice = λ now. specs.numbers_from (entries now.seen) now.open now.choice-iterator ≡ specs.number_keys now.choices.now;
+  loop-key = λ now. IsExact now.key-iterator × (now.keys ++ now.key-iterator.left ≡ now.key-iterator-initial.left);
+}
+
+abbrev pub rows-texts : goal.rows-texts-given {0}
+rows-texts = record {
+  loop-choice = λ now. specs.texts_from (entries now.seen) now.open now.choice-iterator ≡ specs.text_keys now.choices.now;
+  loop-key = λ now. IsExact now.key-iterator ×
+    (now.keys ++ map (λ (it : RefValue specs.Text). it.now) now.key-iterator.left ≡ map (λ (it : RefValue specs.Text). it.now) now.key-iterator-initial.left);
+}
+
+abbrev pub rows-has_number : goal.rows-has_number-given {0}
+rows-has_number = record {
+  loop-left-measure = λ now. now.left;
+  loop-left = λ now. record {
+    room : now.low + now.size ≤ length now.keys.now;
+    value : specs.found_from int_cmp now.wanted now.keys.now now.left now.low now.size ≡ specs.found_number now.wanted now.keys.now;
+  };
+}
+
+abbrev pub rows-has_text : goal.rows-has_text-given {0}
+rows-has_text = record {
+  loop-left-measure = λ now. now.left;
+  loop-left = λ now. record {
+    room : now.low + now.size ≤ length now.keys.now;
+    value : specs.found_from text_cmp now.wanted.now now.keys.now now.left now.low now.size ≡ specs.found_text now.wanted.now now.keys.now;
+  };
 }
 
 abbrev pub rows-among_cells : goal.rows-among_cells-given {0}

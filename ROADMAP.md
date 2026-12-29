@@ -22,17 +22,16 @@ what a complete `SELECT` covers.
 | Text | [Find text with `INSTR`](docs/README.md#functions) and trim character sets with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
 | Patterns | [`LIKE` and `ILIKE` with `ESCAPE`](docs/README.md#literal-wildcards) | One Unicode code point as the escape |
 | Speed | [Ordering only the rows of a page](docs/README.md#order) | Still builds all sort keys |
-| Speed | [Indexed `IN` and `NOT IN` subqueries](docs/README.md#subqueries) | Small nonnegative integer IDs |
+| Speed | [Indexed `IN` and `NOT IN` subqueries](docs/README.md#subqueries) | Integers and text. Floats and booleans scan |
 | Speed | Joins on equal columns use an index | One thread. See the [benchmarks](benches/README.md) |
 
 ## Next
 
-1. Extend indexed `IN (SELECT …)` to sparse integer and text keys.
-2. Multiple window keys and incremental running aggregates.
-3. Dates and timestamps.
-4. Subqueries that use the outer row.
-5. More functions and aggregates.
-6. A proof that a join on equal columns gives the same rows as testing every pair.
+1. Multiple window keys and incremental running aggregates.
+2. Dates and timestamps.
+3. Subqueries that use the outer row.
+4. More functions and aggregates.
+5. A proof that a join on equal columns gives the same rows as testing every pair.
 
 ## Not planned
 

@@ -1,0 +1,82 @@
+//! `IN (SELECT …)` with every kind of index against the plain list, which scans.
+use query::{query, Cell, Column, Statement, Table};
+
+fn whole(seed: u64, i: usize, spread: i64, base: i64) -> i64 {
+    let mut x = seed.wrapping_add((i as u64).wrapping_mul(11400714819323198485));
+    x = (x ^ (x >> 30)).wrapping_mul(13787848793156543929);
+    x = x ^ (x >> 27);
+    ((x >> 2) as i64) % spread + base
+}
+
+/// The values of a table's column as a list in SQL.
+fn listed(cells: &[Cell]) -> String {
+    let mut out = String::new();
+    for i in 0..cells.len() {
+        if i > 0 { out.push_str(", "); }
+        match &cells[i] {
+            Cell::Null => out.push_str("NULL"),
+            Cell::Int(n) => { let s = n.to_string(); out.push_str(s.as_str()); }
+            Cell::Text(s) => { out.push_str("'"); out.push_str(s.as_str()); out.push_str("'"); }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn main() {
+    let mut checks = 0usize;
+    for round in 0..60usize {
+        let size = [1usize, 2, 3, 7, 40, 150][round % 6];
+        let spread = [4i64, 50, 100000, 4000000000000000000][round % 4];
+        let base = [0i64, -20, 5000000000][round % 3];
+        let nulls = round % 5 == 0;
+        let mut keys = Vec::new();
+        let mut words = Vec::new();
+        for i in 0..size {
+            let n = whole(round as u64, i, spread, base);
+            let is_null = nulls && i % 4 == 0;
+            keys.push(if is_null { None } else { Some(n) });
+            words.push(if is_null { None } else { Some(n.to_string()) });
+        }
+        let mut wanted = Vec::new();
+        let mut texts = Vec::new();
+        for i in 0..200usize {
+            let n = if i % 3 == 0 { whole(round as u64, i % size, spread, base) } else { whole(99, i, spread, base) };
+            wanted.push(if i % 17 == 0 { None } else { Some(n) });
+            texts.push(if i % 17 == 0 { None } else { Some(n.to_string()) });
+        }
+        let tables = [Table::new("k", vec![Column::ints("n", keys), Column::texts("w", words)]),
+            Table::new("t", vec![Column::ints("n", wanted), Column::texts("w", texts)])];
+        for column in ["n", "w"] {
+            for word in ["IN", "NOT IN"] {
+                let mut sql = String::from("SELECT ");
+                sql.push_str(column);
+                sql.push_str(" ");
+                sql.push_str(word);
+                sql.push_str(" (");
+                let mut plain = sql.clone();
+                sql.push_str("SELECT ");
+                sql.push_str(column);
+                sql.push_str(" FROM k) AS is_in FROM t");
+                let cells = if column == "n" { &tables[0].columns[0].cells } else { &tables[0].columns[1].cells };
+                let list = listed(cells);
+                plain.push_str(list.as_str());
+                plain.push_str(") AS is_in FROM t");
+                assert_eq!(query(sql.as_str(), &tables, &[]).unwrap(), query(plain.as_str(), &tables, &[]).unwrap());
+                checks += 200;
+            }
+        }
+    }
+    // A float probe against whole keys, an empty subquery, and kinds that cannot be compared.
+    let tables = [Table::new("k", vec![Column::ints("n", vec![Some(-3), Some(4000000000), Some(-3)]), Column::texts("w", vec![Some("a".to_string()), Some("".to_string()), Some("é".to_string())])])];
+    let ask = |sql: &str| -> Cell { Statement::parse(sql).unwrap().run(&tables, &[], 1000).unwrap().columns[0].cells[0].clone() };
+    assert_eq!(ask("SELECT -3.0 IN (SELECT n FROM k)"), Cell::Bool(true));
+    assert_eq!(ask("SELECT -3.5 IN (SELECT n FROM k)"), Cell::Bool(false));
+    assert_eq!(ask("SELECT 'é' IN (SELECT w FROM k)"), Cell::Bool(true));
+    assert_eq!(ask("SELECT 'e' NOT IN (SELECT w FROM k)"), Cell::Bool(true));
+    assert_eq!(ask("SELECT '' IN (SELECT w FROM k)"), Cell::Bool(true));
+    assert_eq!(ask("SELECT NULL IN (SELECT n FROM k WHERE n > 5000000000)"), Cell::Bool(false));
+    assert_eq!(ask("SELECT 'a' IN (SELECT w FROM k WHERE n = 7)"), Cell::Bool(false));
+    assert!(query("SELECT 'a' IN (SELECT n FROM k)", &tables, &[]).is_err());
+    println!("{checks} answers agree with a scan");
+}

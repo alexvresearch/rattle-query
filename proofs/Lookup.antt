@@ -1,16 +1,22 @@
 -- An index built while binding an IN subquery answers exactly as a scan.
-from RattleGenerated.Prelude use ThisTarget, Ok, Some, None, Option
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, Result, Some, None, Option
 mod Lookup {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ℕ, suc, zero
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌/◌, ◌≤◌, ◌<◌
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.query.types use Cell, cells-Item
-from Rattle.query.specs use Membership, among_cells, among_from, flag, id_answer, indexed_from, known, membership, nothing, probe, probe_id, slots, view
-from RattleIntegers.Integer use pos, negsuc
-from native.List use set, length
+from Rattle.core.specs.Lemmas.Traits.Cmp use int_total, text_total
+from Rattle.core.specs.Traits.Cmp use IsTotalOrder, Ordering, int_cmp, is_eq, text_cmp
+from Rattle.std.specs.Collections.BTree use Each, altered, pick
+from Rattle.query.types use Cell, Error, cells-Item, syntax-Members
+from Rattle.query.specs use
+  Entries, Flagged, Membership, among_cells, among_from, entered, flag, flagged, found, found_from, id_of, indexed_from, is_member,
+  known, membership, nothing, number_keys, numbers_from, probe, slots, text_keys, texts_from, verdict, view, viewed, Text
+from RattleIntegers.Integer use ℤ, pos, negsuc
+from RattleOwnership.References use RefValue
+from native.List use drop, get_elem?, length, set, take
 from native.Bool use eqb, ltb
-from std.List use List, [], ◌∷◌, map
+from std.List use List, [], ◌∷◌, ◌++◌, map
 from std.Bool use true, false, Bool, cond, ◌||◌
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use subst, ap, refl, sym, ◌∙◌, ◌≡◌
 
 blank : (n i : ℕ) → flag (nothing n) i ≡ false
 blank zero _ = refl
@@ -29,9 +35,9 @@ mark (_ ∷ rest) (suc k) (suc i) valid =
 -- The flags describe the prefix already visited. A hit in that prefix
 -- dominates the suffix, otherwise scan it with the accumulated null bit.
 agrees : (choices : List Cell) (flags : List Bool) (unknown : Bool)
-  (value : cells-Item) (id at : ℕ) (cache : Membership) →
+  (value : cells-Item) (id at : ℕ) (cache : Flagged) →
   known value ≡ Ok (Cell.Int (pos id)) → indexed_from flags unknown choices ≡ Some cache →
-  id_answer id cache ≡ cond (flag flags id) (cells-Item.Own (Cell.Bool true))
+  verdict (flag cache.0 id) cache.1 ≡ cond (flag flags id) (cells-Item.Own (Cell.Bool true))
     (among_from value at unknown (map view choices))
 agrees [] flags unknown value id at cache key built = grind (auto, built)
 agrees (Cell.Null ∷ rest) flags unknown value id at cache key built =
@@ -46,19 +52,317 @@ agrees (Cell.Text _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
 agrees (Cell.Float _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
 agrees (Cell.Bool _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
 
+-- No key equals a negative integer.
+below : (choices : List Cell) (flags : List Bool) (unknown : Bool)
+  (value : cells-Item) (n at : ℕ) (cache : Flagged) →
+  known value ≡ Ok (Cell.Int (negsuc n)) → indexed_from flags unknown choices ≡ Some cache →
+  verdict false cache.1 ≡ among_from value at unknown (map view choices)
+below [] flags unknown value n at cache key built = grind (auto, built)
+below (Cell.Null ∷ rest) flags unknown value n at cache key built =
+  below rest flags true value n at cache key built ∙ grind (auto, key)
+below (Cell.Int (pos m) ∷ rest) flags unknown value n at cache key built =
+  let valid : ltb m (length flags) ≡ true = grind (auto, built) in
+  let next = below rest (set flags m true) unknown value n at cache key (grind (auto, built, valid)) in
+  grind (auto, next, key)
+below (Cell.Int (negsuc _) ∷ _) _ _ _ _ _ _ _ bad = absurd (grind (auto, bad))
+below (Cell.Text _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+below (Cell.Float _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+below (Cell.Bool _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+
+take-take : {A : Type 0} (n m : ℕ) (xs : List A) → n ≤ m → take n (take m xs) ≡ take n xs
+take-take zero _ _ _ = refl
+take-take (suc _) zero _ bad = absurd (omega only bad)
+take-take (suc _) (suc _) [] _ = refl
+take-take (suc n) (suc m) (x ∷ xs) fits = ap (λ ys. x ∷ ys) (take-take n m xs (omega only fits))
+
+drop-take : {A : Type 0} (n m : ℕ) (xs : List A) → drop n (take m xs) ≡ take (m - n) (drop n xs)
+drop-take zero _ _ = grind auto
+drop-take (suc _) zero _ = grind auto
+drop-take (suc n) (suc m) [] = grind auto
+drop-take (suc n) (suc m) (_ ∷ xs) = let rest = drop-take n m xs in grind (auto, rest)
+
+drop-drop : {A : Type 0} (n m : ℕ) (xs : List A) → drop n (drop m xs) ≡ drop (m + n) xs
+drop-drop _ zero _ = grind auto
+drop-drop n (suc m) [] = grind auto
+drop-drop n (suc m) (_ ∷ xs) = let rest = drop-drop n m xs in grind (auto, rest)
+
+there : {A : Type 0} (n m low : ℕ) (xs : List A) → n < m → low + m ≤ length xs →
+  (x : A) × (get_elem? (drop low xs) n ≡ Some x) × (get_elem? (take m (drop low xs)) n ≡ Some x)
+there _ _ _ [] less room = absurd (omega (less, room))
+there {A = A} n (suc m) zero (x ∷ xs) less room =
+  here n less (λ k small. there k m zero xs small (omega only room))
+  where
+    here : (n : ℕ) → n < suc m →
+      ((k : ℕ) → k < m → (y : A) × (get_elem? (drop 0 xs) k ≡ Some y) × (get_elem? (take m (drop 0 xs)) k ≡ Some y)) →
+      (y : A) × (get_elem? (x ∷ xs) n ≡ Some y) × (get_elem? (take (suc m) (x ∷ xs)) n ≡ Some y)
+    here zero _ _ = (x, refl, refl)
+    here (suc k) less next = next k (omega only less)
+there _ zero zero _ less _ = absurd (omega only less)
+there n m (suc low) (_ ∷ xs) less room = there n m low xs less (omega only room)
+
+take-all : {A : Type 0} (xs : List A) → take (length xs) xs ≡ xs
+take-all [] = refl
+take-all (x ∷ xs) = ap (λ ys. x ∷ ys) (take-all xs)
+
+some-is : {T : Type 0} (x y : T) → Some x ≡ Some y → x ≡ y
+some-is {T = T} x y same = ap (λ (it : Option T). elim it [ Some a ↦ a | None ↦ x ]) same
+
+mod _ {A : Type 0} (cmp : A → A → Ordering) (total : IsTotalOrder cmp) where
+  abbrev any-same : A → List A → Bool
+  any-same wanted [] = false
+  any-same wanted (x ∷ xs) = is_eq (cmp wanted x) || any-same wanted xs
+
+  abbrev Rising : List A → Type 0
+  Rising [] = Unit {0}
+  Rising (x ∷ xs) = Each (λ y. cmp x y ≡ Ordering.Less) xs × Rising xs
+
+  any-join : (wanted : A) (xs ys : List A) → any-same wanted (xs ++ ys) ≡ (any-same wanted xs || any-same wanted ys)
+  any-join _ [] _ = refl
+  any-join wanted (x ∷ xs) ys = let rest = any-join wanted xs ys in grind (auto, rest)
+
+  -- Everything after a key above the wanted one is above it too.
+  none-after : (wanted key : A) (xs : List A) → cmp wanted key ≡ Ordering.Less → Each (λ y. cmp key y ≡ Ordering.Less) xs →
+    any-same wanted xs ≡ false
+  none-after _ _ [] _ _ = refl
+  none-after wanted key (x ∷ xs) less all-of =
+    let rest = none-after wanted key xs less all-of.1 in
+    let first = total.trans wanted key x less all-of.0 in
+    grind (auto, rest, first)
+
+  none-before : (wanted : A) (xs : List A) (key : A) (ys : List A) → cmp wanted key ≡ Ordering.Greater → Rising (xs ++ key ∷ ys) →
+    any-same wanted xs ≡ false
+  none-before _ [] _ _ _ _ = refl
+  none-before wanted (x ∷ xs) key ys greater rising =
+    let rest = none-before wanted xs key ys greater rising.1 in
+    let below-key = middle xs rising.0 in
+    let back : cmp key wanted ≡ Ordering.Less = grind (auto, greater, total.antisymm wanted key) in
+    let first = total.trans x key wanted below-key back in
+    let other = total.antisymm wanted x in
+    grind (auto, rest, first, other)
+    where
+      middle : (xs : List A) → Each (λ y. cmp x y ≡ Ordering.Less) (xs ++ key ∷ ys) → cmp x key ≡ Ordering.Less
+      middle [] all-of = all-of.0
+      middle (_ ∷ more) all-of = middle more all-of.1
+
+  rising-tail : (xs ys : List A) → Rising (xs ++ ys) → Rising ys
+  rising-tail [] _ all-of = all-of
+  rising-tail (_ ∷ xs) ys all-of = rising-tail xs ys all-of.1
+
+  each-front : (P : A → Type 0) (xs ys : List A) → Each P (xs ++ ys) → Each P xs
+  each-front _ [] _ _ = tt
+  each-front P (_ ∷ xs) ys all-of = (all-of.0, each-front P xs ys all-of.1)
+
+  rising-front : (xs ys : List A) → Rising (xs ++ ys) → Rising xs
+  rising-front [] _ _ = tt
+  rising-front (x ∷ xs) ys all-of = (each-front (λ y. cmp x y ≡ Ordering.Less) xs ys all-of.0, rising-front xs ys all-of.1)
+
+  split : (n : ℕ) (xs : List A) (x : A) → get_elem? xs n ≡ Some x → xs ≡ take n xs ++ x ∷ drop (n + 1) xs
+  split _ [] _ bad = absurd (grind only bad)
+  split zero (_ ∷ _) _ is = grind (auto, is)
+  split (suc n) (y ∷ xs) x is = let rest = split n xs x (grind (auto, is)) in grind (auto, rest)
+
+  -- Halving a window of ascending keys finds what a scan of it finds.
+  halving : (wanted : A) (keys : List A) (left low size : ℕ) → size ≤ left → low + size ≤ length keys →
+    Rising (take size (drop low keys)) →
+    found_from cmp wanted keys left low size ≡ any-same wanted (take size (drop low keys))
+  halving wanted keys zero low size small _ _ = grind (auto, small)
+  halving _ _ (suc _) _ zero _ _ _ = refl
+  halving wanted keys (suc left) low (suc more) small room rising =
+    let size = suc more in
+    let half = size / 2 in
+    let window = take size (drop low keys) in
+    let less : half < size = omega in
+    let (key, whole-has, window-has) = there half size low keys less room in
+    let left-part = take half (drop low keys) in
+    let right-part = take (size - (half + 1)) (drop (low + (half + 1)) keys) in
+    let front = take-take half size (drop low keys) (omega only less) in
+    let back = drop-take (half + 1) size (drop low keys) ∙ ap (take (size - (half + 1))) (drop-drop (half + 1) low keys) in
+    let parts : window ≡ left-part ++ key ∷ right-part
+          = split half window key window-has ∙ ap (λ xs. xs ++ key ∷ drop (half + 1) window) front ∙ ap (λ ys. left-part ++ key ∷ ys) back in
+    let sorted-parts = subst Rising parts rising in
+    let scan = ap (any-same wanted) parts ∙ any-join wanted left-part (key ∷ right-part) in
+    let lower = halving wanted keys left low half (omega only (small, less)) (omega only (room, less)) (rising-front left-part (key ∷ right-part) sorted-parts) in
+    let upper = halving wanted keys left (low + (half + 1)) (size - (half + 1)) (omega only (small, less)) (omega only (room, less)) (rising-tail left-part (key ∷ right-part) sorted-parts).1 in
+    decide key whole-has scan
+      (λ is. none-after wanted key right-part is (rising-tail left-part (key ∷ right-part) sorted-parts).0)
+      (λ is. none-before wanted left-part key right-part is sorted-parts) lower upper (cmp wanted key) refl
+    where
+      decide : (key : A) → get_elem? (drop low keys) (suc more / 2) ≡ Some key →
+        any-same wanted (take (suc more) (drop low keys)) ≡
+          (any-same wanted (take (suc more / 2) (drop low keys)) || (is_eq (cmp wanted key) || any-same wanted (take (suc more - (suc more / 2 + 1)) (drop (low + (suc more / 2 + 1)) keys)))) →
+        (cmp wanted key ≡ Ordering.Less → any-same wanted (take (suc more - (suc more / 2 + 1)) (drop (low + (suc more / 2 + 1)) keys)) ≡ false) →
+        (cmp wanted key ≡ Ordering.Greater → any-same wanted (take (suc more / 2) (drop low keys)) ≡ false) →
+        found_from cmp wanted keys left low (suc more / 2) ≡ any-same wanted (take (suc more / 2) (drop low keys)) →
+        found_from cmp wanted keys left (low + (suc more / 2 + 1)) (suc more - (suc more / 2 + 1)) ≡
+          any-same wanted (take (suc more - (suc more / 2 + 1)) (drop (low + (suc more / 2 + 1)) keys)) →
+        (it : Ordering) → cmp wanted key ≡ it →
+        found_from cmp wanted keys (suc left) low (suc more) ≡ any-same wanted (take (suc more) (drop low keys))
+      decide key has scan _ _ _ _ Ordering.Equal is = grind (auto, has, scan, is)
+      decide key has scan after _ lower _ Ordering.Less is = let none = after is in grind (auto, has, scan, is, none, lower)
+      decide key has scan _ before _ upper Ordering.Greater is = let none = before is in grind (auto, has, scan, is, none, upper)
+
+  -- Putting a key in keeps the keys ascending, and adds just that key.
+  mod _ {K : Type 0} (look : K → A) where
+    each-entered : (P : A → Type 0) (key : K) (seen : Entries K) → P (look key) → Each P (viewed look seen) →
+      Each P (viewed look (entered look cmp key seen))
+    each-entered P key [] here _ = (here, tt)
+    each-entered P key (first ∷ rest) here all-of = go (cmp (look key) (look first.0)) refl (each-entered P key rest here all-of.1)
+      where
+        go : (it : Ordering) → cmp (look key) (look first.0) ≡ it →
+          Each P (viewed look (entered look cmp key rest)) →
+          Each P (viewed look (entered look cmp key (first ∷ rest)))
+        go Ordering.Less is _ = subst (λ way. Each P (viewed look (pick way ((key, tt) ∷ first ∷ rest) ((first.0, tt) ∷ rest) (first ∷ entered look cmp key rest)))) (sym is) (here, all-of)
+        go Ordering.Equal is _ = subst (λ way. Each P (viewed look (pick way ((key, tt) ∷ first ∷ rest) ((first.0, tt) ∷ rest) (first ∷ entered look cmp key rest)))) (sym is) all-of
+        go Ordering.Greater is next = subst (λ way. Each P (viewed look (pick way ((key, tt) ∷ first ∷ rest) ((first.0, tt) ∷ rest) (first ∷ entered look cmp key rest)))) (sym is) (all-of.0, next)
+
+    each-above : (low first : A) (xs : List A) → cmp low first ≡ Ordering.Less → Each (λ y. cmp first y ≡ Ordering.Less) xs →
+      Each (λ y. cmp low y ≡ Ordering.Less) xs
+    each-above _ _ [] _ _ = tt
+    each-above low first (x ∷ xs) less all-of = (total.trans low first x less all-of.0, each-above low first xs less all-of.1)
+
+    rising-entered : (key : K) (seen : Entries K) → Rising (viewed look seen) → Rising (viewed look (entered look cmp key seen))
+    rising-entered key [] _ = (tt, tt)
+    rising-entered key (first ∷ rest) rising = go (cmp (look key) (look first.0)) refl (rising-entered key rest rising.1)
+      where
+        go : (it : Ordering) → cmp (look key) (look first.0) ≡ it →
+          Rising (viewed look (entered look cmp key rest)) →
+          Rising (viewed look (entered look cmp key (first ∷ rest)))
+        go Ordering.Less is _ = subst (λ way. Rising (viewed look (pick way ((key, tt) ∷ first ∷ rest) ((first.0, tt) ∷ rest) (first ∷ entered look cmp key rest)))) (sym is)
+          ((is, each-above (look key) (look first.0) (viewed look rest) is rising.0), rising)
+        go Ordering.Equal is _ = subst (λ way. Rising (viewed look (pick way ((key, tt) ∷ first ∷ rest) ((first.0, tt) ∷ rest) (first ∷ entered look cmp key rest)))) (sym is) rising
+        go Ordering.Greater is next = subst (λ way. Rising (viewed look (pick way ((key, tt) ∷ first ∷ rest) ((first.0, tt) ∷ rest) (first ∷ entered look cmp key rest)))) (sym is)
+          (each-entered (λ y. cmp (look first.0) y ≡ Ordering.Less) key rest (grind (auto, is, total.antisymm (look key) (look first.0))) rising.0, next)
+
+    any-entered : (wanted : A) (key : K) (seen : Entries K) →
+      any-same wanted (viewed look (entered look cmp key seen)) ≡ (is_eq (cmp wanted (look key)) || any-same wanted (viewed look seen))
+    any-entered wanted key [] = refl
+    any-entered wanted key (first ∷ rest) =
+      go (cmp (look key) (look first.0)) refl (any-entered wanted key rest)
+      where
+        go : (it : Ordering) → cmp (look key) (look first.0) ≡ it →
+          any-same wanted (viewed look (entered look cmp key rest)) ≡ (is_eq (cmp wanted (look key)) || any-same wanted (viewed look rest)) →
+          any-same wanted (viewed look (entered look cmp key (first ∷ rest))) ≡ (is_eq (cmp wanted (look key)) || any-same wanted (viewed look (first ∷ rest)))
+        go Ordering.Less is next = grind (auto, is)
+        go Ordering.Equal is next =
+          let same = total.congr (look key) (look first.0) wanted is in
+          let one = total.antisymm wanted (look key) in
+          let two = total.antisymm wanted (look first.0) in
+          grind (auto, is, same, one, two)
+        go Ordering.Greater is next = grind (auto, is, next)
+
+  whole : (wanted : A) (keys : List A) → Rising keys → found cmp wanted keys ≡ any-same wanted keys
+  whole wanted keys rising =
+    let all-of : take (length keys) (drop 0 keys) ≡ keys = take-all keys in
+    halving wanted keys (length keys) 0 (length keys) (omega) (omega) (subst Rising (sym all-of) rising)
+      ∙ ap (any-same wanted) all-of
+
+numbers-scan : (choices : List Cell) (seen : Entries ℤ) (unknown : Bool) (value : cells-Item) (n : ℤ) (at : ℕ)
+  (cache : List ℤ × Bool) →
+  known value ≡ Ok (Cell.Int n) → Rising int_cmp int_total (viewed (λ m. m) seen) → numbers_from seen unknown choices ≡ Some cache →
+  Rising int_cmp int_total cache.0 ×
+    (verdict (any-same int_cmp int_total n cache.0) cache.1 ≡
+      cond (any-same int_cmp int_total n (viewed (λ m. m) seen)) (cells-Item.Own (Cell.Bool true)) (among_from value at unknown (map view choices)))
+numbers-scan [] seen unknown value n at cache key rising built =
+  subst (λ (it : List ℤ × Bool). Rising int_cmp int_total it.0 ×
+    (verdict (any-same int_cmp int_total n it.0) it.1 ≡
+      cond (any-same int_cmp int_total n (viewed (λ m. m) seen)) (cells-Item.Own (Cell.Bool true)) (among_from value at unknown [])))
+    (some-is (viewed (λ m. m) seen, unknown) cache built) (rising, refl)
+numbers-scan (Cell.Null ∷ rest) seen unknown value n at cache key rising built =
+  let next = numbers-scan rest seen true value n at cache key rising built in
+  (next.0, next.1 ∙ grind (auto, key))
+numbers-scan (Cell.Int m ∷ rest) seen unknown value n at cache key rising built =
+  let next = numbers-scan rest (entered (λ k. k) int_cmp m seen) unknown value n at cache key
+               (rising-entered int_cmp int_total (λ k. k) m seen rising) built in
+  let more = any-entered int_cmp int_total (λ k. k) n m seen in
+  (next.0, next.1 ∙ grind (auto, key, more))
+numbers-scan (Cell.Text _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+numbers-scan (Cell.Float _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+numbers-scan (Cell.Bool _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+
+fused : (seen : Entries (RefValue Text)) → map (λ (it : RefValue Text). it.now) (viewed (λ it. it) seen) ≡ viewed (λ (it : RefValue Text). it.now) seen
+fused [] = refl
+fused (first ∷ rest) = ap (λ xs. first.0.now ∷ xs) (fused rest)
+
+texts-scan : (choices : List Cell) (seen : Entries (RefValue Text)) (unknown : Bool) (value : cells-Item) (n : Text) (at : ℕ)
+  (cache : List Text × Bool) →
+  known value ≡ Ok (Cell.Text n) → Rising text_cmp text_total (viewed (λ (it : RefValue Text). it.now) seen) → texts_from seen unknown choices ≡ Some cache →
+  Rising text_cmp text_total cache.0 ×
+    (verdict (any-same text_cmp text_total n cache.0) cache.1 ≡
+      cond (any-same text_cmp text_total n (viewed (λ (it : RefValue Text). it.now) seen)) (cells-Item.Own (Cell.Bool true)) (among_from value at unknown (map view choices)))
+texts-scan [] seen unknown value n at cache key rising built =
+  subst (λ (it : List Text × Bool). Rising text_cmp text_total it.0 ×
+    (verdict (any-same text_cmp text_total n it.0) it.1 ≡
+      cond (any-same text_cmp text_total n (viewed (λ (it : RefValue Text). it.now) seen)) (cells-Item.Own (Cell.Bool true)) (among_from value at unknown [])))
+    (ap (λ keys. (keys, unknown)) (sym (fused seen)) ∙ some-is (map (λ (it : RefValue Text). it.now) (viewed (λ it. it) seen), unknown) cache built) (rising, refl)
+texts-scan (Cell.Null ∷ rest) seen unknown value n at cache key rising built =
+  let next = texts-scan rest seen true value n at cache key rising built in
+  (next.0, next.1 ∙ grind (auto, key))
+texts-scan (Cell.Text m ∷ rest) seen unknown value n at cache key rising built =
+  let next = texts-scan rest (entered (λ (it : RefValue Text). it.now) text_cmp (record { now = m }) seen) unknown value n at cache key
+               (rising-entered text_cmp text_total (λ (it : RefValue Text). it.now) (record { now = m }) seen rising) built in
+  let more = any-entered text_cmp text_total (λ (it : RefValue Text). it.now) n (record { now = m }) seen in
+  (next.0, next.1 ∙ grind (auto, key, more))
+texts-scan (Cell.Int _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+texts-scan (Cell.Float _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+texts-scan (Cell.Bool _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+
+-- With each kind of index, and any value, the answer is the scan's.
+by-flags : (value : cells-Item) (cell : Cell) (choices : List Cell) (at : ℕ) (cache : Flagged) →
+  known value ≡ Ok cell → flagged choices ≡ Some cache →
+  probe value choices at (Some (syntax-Members.Ids cache.0, cache.1)) ≡ among_cells value choices at
+by-flags value (Cell.Int (pos id)) choices at cache key built =
+  let size = slots (length choices) in
+  let proof = agrees choices (nothing size) false value id at cache key built in
+  let empty = blank size id in grind (auto, proof, key, empty)
+by-flags value (Cell.Int (negsuc n)) choices at cache key built =
+  let proof = below choices (nothing (slots (length choices))) false value n at cache key built in grind (auto, proof, key)
+by-flags value (Cell.Text _) choices at cache key _ = grind (auto, key)
+by-flags value (Cell.Float _) choices at cache key _ = grind (auto, key)
+by-flags value (Cell.Bool _) choices at cache key _ = grind (auto, key)
+by-flags value Cell.Null choices at cache key _ = grind (auto, key)
+
+by-numbers : (value : cells-Item) (cell : Cell) (choices : List Cell) (at : ℕ) (cache : List ℤ × Bool) →
+  known value ≡ Ok cell → number_keys choices ≡ Some cache →
+  probe value choices at (Some (syntax-Members.Numbers cache.0, cache.1)) ≡ among_cells value choices at
+by-numbers value (Cell.Int n) choices at cache key built =
+  let scan = numbers-scan choices [] false value n at cache key tt built in
+  let same = whole int_cmp int_total n cache.0 scan.0 in
+  let answer = ap (λ hit. verdict hit cache.1) same ∙ scan.1 in
+  grind (auto, key, answer)
+by-numbers value (Cell.Text _) choices at cache key _ = grind (auto, key)
+by-numbers value (Cell.Float _) choices at cache key _ = grind (auto, key)
+by-numbers value (Cell.Bool _) choices at cache key _ = grind (auto, key)
+by-numbers value Cell.Null choices at cache key _ = grind (auto, key)
+
+by-texts : (value : cells-Item) (cell : Cell) (choices : List Cell) (at : ℕ) (cache : List Text × Bool) →
+  known value ≡ Ok cell → text_keys choices ≡ Some cache →
+  probe value choices at (Some (syntax-Members.Texts cache.0, cache.1)) ≡ among_cells value choices at
+by-texts value (Cell.Text n) choices at cache key built =
+  let scan = texts-scan choices [] false value n at cache key tt built in
+  let same = whole text_cmp text_total n cache.0 scan.0 in
+  let answer = ap (λ hit. verdict hit cache.1) same ∙ scan.1 in
+  grind (auto, key, answer)
+by-texts value (Cell.Int _) choices at cache key _ = grind (auto, key)
+by-texts value (Cell.Float _) choices at cache key _ = grind (auto, key)
+by-texts value (Cell.Bool _) choices at cache key _ = grind (auto, key)
+by-texts value Cell.Null choices at cache key _ = grind (auto, key)
+
 pub membership-agrees : (value : cells-Item) (choices : List Cell) (at : ℕ) →
   probe value choices at (membership choices) ≡ among_cells value choices at
-membership-agrees value choices at = check (membership choices) refl
+membership-agrees value choices at = go (known value) refl
   where
-    lookup : (cache : Membership) → membership choices ≡ Some cache →
-      (key : Option ℕ) → probe_id value ≡ key →
-      probe value choices at (Some cache) ≡ among_cells value choices at
-    lookup cache built None key = grind (auto, key)
-    lookup cache built (Some id) key =
-      let size = slots (length choices) in
-      let proof = agrees choices (nothing size) false value id at cache (grind (auto, key)) built in
-      let empty = blank size id in grind (auto, proof, key, empty)
-    check : (cache : Option Membership) → membership choices ≡ cache →
-      probe value choices at cache ≡ among_cells value choices at
-    check None _ = refl
-    check (Some cache) built = lookup cache built (probe_id value) refl
+    pick-index : (cell : Cell) → known value ≡ Ok cell →
+      (a : Option Flagged) → flagged choices ≡ a →
+      (b : Option (List ℤ × Bool)) → number_keys choices ≡ b →
+      (c : Option (List Text × Bool)) → text_keys choices ≡ c →
+      probe value choices at (membership choices) ≡ among_cells value choices at
+    pick-index cell key (Some it) a _ _ _ _ = let proof = by-flags value cell choices at it key a in grind (auto, a, proof)
+    pick-index cell key None a (Some it) b _ _ = let proof = by-numbers value cell choices at it key b in grind (auto, a, b, proof)
+    pick-index cell key None a None b (Some it) c = let proof = by-texts value cell choices at it key c in grind (auto, a, b, c, proof)
+    pick-index cell key None a None b None c = grind (auto, a, b, c)
+    broken : (error : Error) → known value ≡ Err error → (cache : Option Membership) → probe value choices at cache ≡ among_cells value choices at
+    broken error key None = refl
+    broken error key (Some _) = grind (auto, key)
+    go : (it : Result Cell Error) → known value ≡ it → probe value choices at (membership choices) ≡ among_cells value choices at
+    go (Err error) key = broken error key (membership choices)
+    go (Ok cell) key = pick-index cell key (flagged choices) refl (number_keys choices) refl (text_keys choices) refl

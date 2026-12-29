@@ -5,6 +5,9 @@
 - `ORDER BY` with any `LIMIT` sorts [only the rows of the page](docs/README.md#order).
   0.2.0 did so for up to 16 positions.
 
+- `IN` and `NOT IN` subqueries [use an index](docs/README.md#subqueries) for all
+  integers and text. 0.2.0 had one for small integers from zero up.
+
 ## 0.2.0
 
 - **Fixed.** NaN in float columns, parameters and casts is now SQL `NULL`,

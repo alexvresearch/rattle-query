@@ -4,8 +4,10 @@ use crate::binder::{Place, takes};
 use crate::cells::{Item, Truth, binary, casted, is_null, known, owned, ranged, truth, unary};
 use crate::functions::call;
 use crate::lexer::{after, pick};
-use crate::syntax::{Binary, Op, Step};
+use crate::syntax::{Binary, Members, Op, Step};
 use crate::{Cell, Error, Table};
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 ghost { from std.Path use ◌≡◌ };
 
@@ -128,10 +130,9 @@ fn id_of(n: i64) -> Option<usize>
     if n >= 0 { Some(n as usize) } else { None }
 }
 
-/// Build once when the subquery is bound, discarding the entire index if
-/// even one non-null key does not fit. Duplicates set the same flag.
-pub(crate) fn membership(choices: &[Cell]) -> Option<(Vec<bool>, bool)>
-    ensures { result ≡ specs.membership choices.now }
+/// Flags for the values if every one is a small integer or null.
+fn flagged(choices: &[Cell]) -> Option<(Vec<bool>, bool)>
+    ensures { result ≡ specs.flagged choices.now }
 {
     let mut flags = blank_flags(choices.len());
     let mut open = false;
@@ -149,19 +150,125 @@ pub(crate) fn membership(choices: &[Cell]) -> Option<(Vec<bool>, bool)>
     Some((flags, open))
 }
 
-fn probe_id(item: &Item<'_>) -> Option<usize>
-    ensures { result ≡ specs.probe_id item.now }
+/// The distinct integers in ascending order, if there is nothing but
+/// integers and nulls.
+fn numbers(choices: &[Cell]) -> Option<(Vec<i64>, bool)>
+    ensures { result ≡ specs.number_keys choices.now }
 {
-    match known(item) { Ok(Cell::Int(n)) => id_of(*n), _ => None }
+    let mut seen: BTreeSet<i64> = BTreeSet::new();
+    let mut open = false;
+    for choice in choices {
+        match choice {
+            Cell::Null => open = true,
+            Cell::Int(n) => { seen.insert(*n); }
+            _ => return None,
+        }
+    }
+    let mut keys = Vec::new();
+    for key in seen { keys.push(key); }
+    Some((keys, open))
 }
 
-fn probe<'a>(value: &Item<'_>, choices: &[Cell], at: usize, cache: &Option<(Vec<bool>, bool)>) -> Item<'a>
+fn texts(choices: &[Cell]) -> Option<(Vec<String>, bool)>
+    ensures { result ≡ specs.text_keys choices.now }
+{
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut open = false;
+    for choice in choices {
+        match choice {
+            Cell::Null => open = true,
+            Cell::Text(it) => { seen.insert(it.as_str()); }
+            _ => return None,
+        }
+    }
+    let mut keys = Vec::new();
+    for key in seen { keys.push(String::from(key)); }
+    Some((keys, open))
+}
+
+/// Build once when the subquery is bound. Mixed values, floats and booleans
+/// have no index.
+pub(crate) fn membership(choices: &[Cell]) -> Option<(Members, bool)>
+    ensures { result ≡ specs.membership choices.now }
+{
+    if let Some((flags, open)) = flagged(choices) { return Some((Members::Ids(flags), open)); }
+    if let Some((keys, open)) = numbers(choices) { return Some((Members::Numbers(keys), open)); }
+    if let Some((keys, open)) = texts(choices) { return Some((Members::Texts(keys), open)); }
+    None
+}
+
+/// Whether ascending keys hold this one, by halving.
+fn has_number(keys: &[i64], wanted: i64) -> bool
+    ensures { result ≡ specs.found_number wanted keys.now }
+{
+    let mut low = 0usize;
+    let mut size = keys.len();
+    let mut left = size;
+    while left > 0 {
+        if size == 0 { return false; }
+        let half = size / 2;
+        let Some(key) = pick(after(keys, low), half) else { return false; };
+        match wanted.cmp(key) {
+            Ordering::Equal => return true,
+            Ordering::Less => size = half,
+            Ordering::Greater => {
+                low += half + 1;
+                size -= half + 1;
+            }
+        }
+        left -= 1;
+    }
+    false
+}
+
+fn has_text(keys: &[String], wanted: &str) -> bool
+    ensures { result ≡ specs.found_text wanted.now keys.now }
+{
+    let mut low = 0usize;
+    let mut size = keys.len();
+    let mut left = size;
+    while left > 0 {
+        if size == 0 { return false; }
+        let half = size / 2;
+        let Some(key) = pick(after(keys, low), half) else { return false; };
+        match wanted.cmp(key.as_str()) {
+            Ordering::Equal => return true,
+            Ordering::Less => size = half,
+            Ordering::Greater => {
+                low += half + 1;
+                size -= half + 1;
+            }
+        }
+        left -= 1;
+    }
+    false
+}
+
+/// Whether the members hold a value, or None where only a scan can tell.
+fn is_member(value: &Cell, members: &Members) -> Option<bool>
+    ensures { result ≡ specs.is_member value.now members.now }
+{
+    match (value, members) {
+        (Cell::Int(n), Members::Ids(flags)) => match id_of(*n) {
+            Some(id) => Some(crate::cells::flag(flags, id)),
+            None => Some(false),
+        },
+        (Cell::Int(n), Members::Numbers(keys)) => Some(has_number(keys, *n)),
+        (Cell::Text(it), Members::Texts(keys)) => Some(has_text(keys, it.as_str())),
+        _ => None,
+    }
+}
+
+fn probe<'a>(value: &Item<'_>, choices: &[Cell], at: usize, cache: &Option<(Members, bool)>) -> Item<'a>
     ensures { result ≡ specs.probe value.now choices.now at cache.now }
 {
-    let Some((flags, open)) = cache else { return among_cells(value, choices, at); };
-    let Some(id) = probe_id(value) else { return among_cells(value, choices, at); };
-    if crate::cells::flag(flags, id) { return Item::Own(Cell::Bool(true)); }
-    Item::Own(if *open { Cell::Null } else { Cell::Bool(false) })
+    let Some((members, open)) = cache else { return among_cells(value, choices, at); };
+    let Ok(cell) = known(value) else { return among_cells(value, choices, at); };
+    match is_member(cell, members) {
+        Some(true) => Item::Own(Cell::Bool(true)),
+        Some(false) => Item::Own(if *open { Cell::Null } else { Cell::Bool(false) }),
+        None => among_cells(value, choices, at),
+    }
 }
 
 pub(crate) fn first_cells(done: &[Table], index: usize) -> &[Cell]

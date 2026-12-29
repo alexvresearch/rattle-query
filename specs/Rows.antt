@@ -1,12 +1,14 @@
 -- An expression's value for one row.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌
+from Rattle.core.specs.Traits.Cmp use Ordering, int_cmp, text_cmp
+from Rattle.std.specs.Collections.BTree use altered
 from Rattle.query.types use Cell, Error, Kind, Table
-from Rattle.query.types use binder-Place, cells-Item, cells-Truth, rows-Env, syntax-Binary, syntax-Op, syntax-Step
+from Rattle.query.types use binder-Place, cells-Item, cells-Truth, rows-Env, syntax-Binary, syntax-Members, syntax-Op, syntax-Step
 from Rattle.query.specs.Cells use binary, casted, flag, is_null, known, nan, nothing, ranged, settle, truth, unary
 from Rattle.query.specs.Functions use call
 from Rattle.query.specs.Keys use count_from
-from Rattle.query.specs.Lexing use then_ok
-from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
+from Rattle.query.specs.Lexing use Text, then_ok
+from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIntegers.Integer use ℤ, pos, positive_part, leb_ℤ
 from RattleOwnership.References use RefValue
 from native.Bool use eqb, leb, ltb
@@ -81,17 +83,17 @@ among_cells value choices at = among_from value at false (map view choices)
 abbrev pub first_cells : List Table → ℕ → List Cell
 first_cells done index = elim (get_elem? done index) [ Some table ↦ column_at table 0 | None ↦ [] ]
 
--- A direct-address set for small nonnegative IDs and a separate null flag.
-abbrev pub Membership : Type 0
-Membership = List Bool × Bool
-
 abbrev pub slots : ℕ → ℕ
 slots n = cond (leb n 131072) (n * 8) 1048576
 
 abbrev pub id_of : ℤ → Option ℕ
 id_of n = cond (leb_ℤ (pos 0) n) (Some (positive_part n)) None
 
-abbrev pub indexed_from : List Bool → Bool → List Cell → Option Membership
+abbrev pub Flagged : Type 0
+Flagged = List Bool × Bool
+
+-- A direct-address set for small nonnegative IDs and a separate null flag.
+abbrev pub indexed_from : List Bool → Bool → List Cell → Option Flagged
 indexed_from flags unknown [] = Some (flags, unknown)
 indexed_from flags unknown (Cell.Null ∷ rest) = indexed_from flags true rest
 indexed_from flags unknown (Cell.Int n ∷ rest) = elim (id_of n) [
@@ -99,21 +101,87 @@ indexed_from flags unknown (Cell.Int n ∷ rest) = elim (id_of n) [
   | Some id ↦ cond (ltb id (length flags)) (indexed_from (set flags id true) unknown rest) None ]
 indexed_from _ _ (_ ∷ _) = None
 
+abbrev pub flagged : List Cell → Option Flagged
+flagged choices = indexed_from (nothing (slots (length choices))) false choices
+
+abbrev pub Entries : Type 0 → Type 0
+Entries K = List (K × ⊤)
+
+abbrev pub entered : {K A : Type 0} → (K → A) → (A → A → Ordering) → K → Entries K → Entries K
+entered view cmp key = altered (λ other. cmp (view key) (view other)) (Some (key, tt)) (Some tt)
+
+abbrev pub viewed : {K A : Type 0} → (K → A) → Entries K → List A
+viewed {K} view = map (λ (entry : K × ⊤). view entry.0)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) where
+  -- Look in the middle of `size` ascending keys from number `low` on.
+  abbrev pub found_from : K → List K → (left low size : ℕ) → Bool
+  found_from _ _ zero _ _ = false
+  found_from _ _ (suc _) _ zero = false
+  found_from wanted keys (suc left) low (suc more) =
+    let half = suc more / 2 in
+    elim (get_elem? (drop low keys) half) [
+        None ↦ false
+      | Some key ↦ elim (cmp wanted key) [
+            Ordering.Equal ↦ true
+          | Ordering.Less ↦ found_from wanted keys left low half
+          | Ordering.Greater ↦ found_from wanted keys left (low + (half + 1)) (suc more - (half + 1)) ] ]
+
+  abbrev pub found : K → List K → Bool
+  found wanted keys = found_from wanted keys (length keys) 0 (length keys)
+
+abbrev pub found_number : ℤ → List ℤ → Bool
+found_number = found int_cmp
+
+abbrev pub found_text : Text → List Text → Bool
+found_text = found text_cmp
+
+abbrev pub numbers_from : Entries ℤ → Bool → List Cell → Option (List ℤ × Bool)
+numbers_from seen unknown [] = Some (viewed (λ n. n) seen, unknown)
+numbers_from seen unknown (Cell.Null ∷ rest) = numbers_from seen true rest
+numbers_from seen unknown (Cell.Int n ∷ rest) = numbers_from (entered (λ m. m) int_cmp n seen) unknown rest
+numbers_from _ _ (_ ∷ _) = None
+
+abbrev pub number_keys : List Cell → Option (List ℤ × Bool)
+number_keys = numbers_from [] false
+
+abbrev pub texts_from : Entries (RefValue Text) → Bool → List Cell → Option (List Text × Bool)
+texts_from seen unknown [] = Some (map (λ (it : RefValue Text). it.now) (viewed (λ it. it) seen), unknown)
+texts_from seen unknown (Cell.Null ∷ rest) = texts_from seen true rest
+texts_from seen unknown (Cell.Text it ∷ rest) = texts_from (entered (λ other. other.now) text_cmp (record { now = it }) seen) unknown rest
+texts_from _ _ (_ ∷ _) = None
+
+abbrev pub text_keys : List Cell → Option (List Text × Bool)
+text_keys = texts_from [] false
+
+abbrev pub Membership : Type 0
+Membership = syntax-Members × Bool
+
 abbrev pub membership : List Cell → Option Membership
-membership choices = indexed_from (nothing (slots (length choices))) false choices
+membership choices = elim (flagged choices) [
+    Some it ↦ Some (syntax-Members.Ids it.0, it.1)
+  | None ↦ elim (number_keys choices) [
+        Some it ↦ Some (syntax-Members.Numbers it.0, it.1)
+      | None ↦ elim (text_keys choices) [
+            Some it ↦ Some (syntax-Members.Texts it.0, it.1)
+          | None ↦ None ] ] ]
 
-abbrev pub id_answer : ℕ → Membership → cells-Item
-id_answer id index = cond (flag index.0 id) (cells-Item.Own (Cell.Bool true))
-  (cells-Item.Own (cond index.1 Cell.Null (Cell.Bool false)))
+abbrev pub is_member : Cell → syntax-Members → Option Bool
+is_member (Cell.Int n) (syntax-Members.Ids flags) = Some (elim (id_of n) [ Some id ↦ flag flags id | None ↦ false ])
+is_member (Cell.Int n) (syntax-Members.Numbers keys) = Some (found_number n keys)
+is_member (Cell.Text it) (syntax-Members.Texts keys) = Some (found_text it keys)
+is_member _ _ = None
 
-abbrev pub probe_id : cells-Item → Option ℕ
-probe_id item = elim (known item) [ Err _ ↦ None | Ok cell ↦ elim cell [ Cell.Int n ↦ id_of n | _ ↦ None ] ]
+abbrev pub verdict : Bool → Bool → cells-Item
+verdict hit unknown = cond hit (cells-Item.Own (Cell.Bool true)) (cells-Item.Own (cond unknown Cell.Null (Cell.Bool false)))
 
 abbrev pub probe : cells-Item → List Cell → ℕ → Option Membership → cells-Item
 probe value choices at None = among_cells value choices at
-probe value choices at (Some index) = elim (probe_id value) [
-    None ↦ among_cells value choices at
-  | Some id ↦ id_answer id index ]
+probe value choices at (Some index) = elim (known value) [
+    Err _ ↦ among_cells value choices at
+  | Ok cell ↦ elim (is_member cell index.0) [
+        None ↦ among_cells value choices at
+      | Some hit ↦ verdict hit index.1 ] ]
 
 abbrev pub applies : Option (RefValue cells-Item) → cells-Item → ℕ → cells-Truth
 applies None item _ = truth item
