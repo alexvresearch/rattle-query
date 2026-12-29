@@ -1,0 +1,102 @@
+# Dialect
+
+What each query gives, the version that first gave it, and SQLite 3.46.1's answer if it differs.
+SQLite writes true and false as 1 and 0, which counts as the same here. `Overflow at 27`
+is the problem and the byte in the query where it shows. Rows are separated by semicolons.
+
+[dialect.rt](../tests/dialect.rt) checks these answers. The queries read this table `t`.
+
+| id | n | s |
+| --- | --- | --- |
+| 1 | 5 | Ada |
+| 2 | NULL | ada |
+| 3 | 5 | NULL |
+| 4 | 7 | Zoë |
+
+## Values
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT 7 / 2, -7 / 2, -7 % 2` | `3, -3, -1` | 0.1.0 | Same |
+| `SELECT 7 / 2.0` | `3.5` | 0.1.0 | Same |
+| `SELECT 1 / 0, 1.0 / 0` | `NULL, NULL` | 0.1.0 | Same |
+| `SELECT 9223372036854775807 + 1` | `Overflow at 27` | 0.1.0 | `9.223372036854776e+18` |
+| `SELECT 1 + '1'` | `WrongKind at 9` | 0.1.0 | `2` |
+| `SELECT 1 = '1'` | `WrongKind at 9` | 0.1.0 | `0` |
+| `SELECT 1 = 1.0` | `true` | 0.1.0 | Same |
+| `SELECT CAST('12' AS INTEGER), CAST(2.7 AS INTEGER)` | `12, 2` | 0.1.0 | Same |
+| `SELECT CAST('12x' AS INTEGER)` | `Cast at 7` | 0.1.0 | `12` |
+
+## Nulls
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT NULL = NULL, NULL IS NULL` | `NULL, true` | 0.1.0 | Same |
+| `SELECT NULL AND FALSE, NULL OR TRUE` | `false, true` | 0.1.0 | Same |
+| `SELECT 1 NOT IN (2, NULL), 1 IN (1, NULL)` | `NULL, true` | 0.1.0 | Same |
+| `SELECT n FROM t ORDER BY n` | `NULL; 5; 5; 7` | 0.1.0 | Same |
+| `SELECT n FROM t ORDER BY n DESC NULLS FIRST` | `NULL; 7; 5; 5` | 0.1.0 | Same |
+
+## Text
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT s FROM t WHERE s LIKE 'a%'` | `ada` | 0.1.0 | `Ada; ada` |
+| `SELECT s FROM t WHERE s ILIKE 'a%'` | `Ada; ada` | 0.1.0 | Error |
+| `SELECT '10%' LIKE '10!%' ESCAPE '!'` | `true` | 0.2.0 | Same |
+| `SELECT LENGTH('Zoë'), UPPER('Zoë')` | `3, ZOë` | 0.1.0 | Same |
+| `SELECT SUBSTR('Zoë', 2), SUBSTR('Zoë', -1)` | `oë, ë` | 0.1.0 | Same |
+| `SELECT INSTR('Zoë', 'ë'), TRIM('ëaë', 'ë')` | `3, a` | 0.2.0 | Same |
+
+## Aggregates
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT COUNT(*), COUNT(n), SUM(n), AVG(n) FROM t` | `4, 3, 17, 5.666666666666667` | 0.1.0 | Same |
+| `SELECT COUNT(DISTINCT n) FROM t` | `2` | 0.1.0 | Same |
+| `SELECT SUM(n) FROM t WHERE id > 9` | `NULL` | 0.1.0 | Same |
+| `SELECT COUNT(*) FILTER (WHERE n = 5) FROM t` | `2` | 0.1.0 | Same |
+| `SELECT BOOL_AND(id > 0), BOOL_OR(n > 6) FROM t` | `true, true` | 0.2.0 | Error |
+| `SELECT s, COUNT(*) FROM t GROUP BY n` | `NotGrouped at 7` | 0.1.0 | `ada, 1; Ada, 2; Zoë, 1` |
+| `SELECT n, COUNT(*) FROM t GROUP BY ROLLUP (n)` | `NULL, 1; 5, 2; 7, 1; NULL, 4` | main | Error |
+
+## Windows
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT id, RANK() OVER (ORDER BY n) FROM t` | `1, 2; 2, 1; 3, 2; 4, 4` | 0.2.0 | Same rows, other order |
+| `SELECT id, LAG(id) OVER (ORDER BY id) FROM t` | `1, NULL; 2, 1; 3, 2; 4, 3` | 0.2.0 | Same |
+| `SELECT id, SUM(id) OVER (ORDER BY id ROWS 1 PRECEDING) FROM t` | `1, 1; 2, 3; 3, 5; 4, 7` | 0.2.0 | Same |
+
+## Sets
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT n FROM t UNION SELECT 5` | `5; NULL; 7` | 0.1.0 | Same rows, other order |
+| `SELECT n FROM t EXCEPT SELECT 7` | `5; NULL` | 0.1.0 | Same rows, other order |
+| `SELECT n FROM t EXCEPT ALL SELECT 5` | `NULL; 5; 7` | main | Error |
+| `SELECT n FROM t INTERSECT ALL SELECT 5` | `5` | main | Error |
+| `SELECT n FROM t UNION SELECT s FROM t` | `WrongKind at 0` | 0.1.0 | `NULL; 5; 7; Ada; Zoë; ada` |
+
+## Joins
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT a.id, b.id FROM t AS a LEFT JOIN t AS b ON a.n = b.n AND a.id < b.id` | `1, 3; 2, NULL; 3, NULL; 4, NULL` | 0.1.0 | Same |
+| `SELECT id FROM t AS a JOIN t AS b USING (id) WHERE a.n = 5` | `1; 3` | 0.1.0 | Same |
+
+## Subqueries
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT (SELECT MAX(n) FROM t), EXISTS (SELECT 1 FROM t WHERE n = 6)` | `7, false` | 0.1.0 | Same |
+| `SELECT (SELECT n FROM t)` | `RowCount at 7` | 0.1.0 | `5` |
+| `WITH big AS (SELECT * FROM t WHERE n > 5) SELECT id FROM big` | `4` | 0.1.0 | Same |
+| `WITH v(a, b) AS (VALUES (1, 'x'), (2, 'y')) SELECT b FROM v` | `x; y` | 0.2.0 | Same |
+
+## Pages
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT id FROM t ORDER BY id DESC LIMIT 2 OFFSET 1` | `3; 2` | 0.1.0 | Same |
+| `SELECT id FROM t LIMIT -1` | `Limit at 23` | 0.1.0 | `1; 2; 3; 4` |

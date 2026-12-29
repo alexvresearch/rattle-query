@@ -466,6 +466,9 @@ proved in [Pages.antt](../proofs/Pages.antt).
 
 ## Differences from SQLite
 
+[Dialect](dialect.md) lists answers next to SQLite's, with the version that
+first gave each.
+
 - `LAG` and `LEAD` reject negative offsets and text offsets such as `'1'`.
 - Values of different kinds are an error. SQLite compares and adds them anyway.
 - `LIKE` tells capitals apart. Use `ILIKE` for ASCII case-insensitive matching.
