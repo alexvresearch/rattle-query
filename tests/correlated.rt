@@ -1,0 +1,105 @@
+//! Subqueries that use the row around them.
+
+use query::{Cell, Column, Error, Problem, Statement, Table, query};
+
+fn tables() -> Vec<Table> {
+    vec![
+        Table::new("staff", vec![
+            Column::ints("id", vec![Some(1), Some(2), Some(3), Some(4)]),
+            Column::ints("team", vec![Some(10), Some(10), Some(20), None]),
+            Column::ints("pay", vec![Some(5), Some(9), Some(7), Some(3)]),
+        ]),
+        Table::new("team", vec![
+            Column::ints("id", vec![Some(10), Some(20), Some(30)]),
+            Column::texts("name", vec![Some("red".to_string()), Some("blue".to_string()), None]),
+        ]),
+        Table::new("none", vec![Column::ints("id", vec![]), Column::ints("x", vec![])]),
+    ]
+}
+
+fn int(it: i64) -> Cell { Cell::Int(it) }
+fn text(it: &str) -> Cell { Cell::Text(it.to_string()) }
+
+/// Check every column of an answer.
+fn gives(sql: &str, columns: Vec<Vec<Cell>>) {
+    match query(sql, &tables(), &[]) {
+        Ok(table) => {
+            assert_eq!(table.columns.len(), columns.len());
+            for place in 0..columns.len() {
+                if table.columns[place].cells != columns[place] { println!("{}\n{:?}", sql, table); panic!("wrong answer"); }
+            }
+        }
+        Err(error) => { println!("{}\n{:?}", sql, error); panic!("no answer"); }
+    }
+}
+
+fn fails(sql: &str, part: &str, problem: Problem) {
+    let at = sql.find(part).unwrap();
+    match query(sql, &tables(), &[]) {
+        Ok(table) => { println!("{}\n{:?}", sql, table); panic!("expected an error"); }
+        Err(error) => if error != (Error { at, problem }) { println!("{}\n{:?}, expected at {}", sql, error, at); panic!("wrong error"); },
+    }
+}
+
+fn main() {
+    // One value for each row. No match gives a null.
+    gives("SELECT id, (SELECT name FROM team WHERE team.id = staff.team) FROM staff",
+        vec![vec![int(1), int(2), int(3), int(4)], vec![text("red"), text("red"), text("blue"), Cell::Null]]);
+    gives("SELECT id FROM staff AS s WHERE pay = (SELECT MAX(pay) FROM staff AS t WHERE t.team = s.team)", vec![vec![int(2), int(3)]]);
+    gives("SELECT name FROM team WHERE EXISTS (SELECT 1 FROM staff WHERE staff.team = team.id)", vec![vec![text("red"), text("blue")]]);
+    gives("SELECT id FROM team WHERE NOT EXISTS (SELECT 1 FROM staff WHERE staff.team = team.id)", vec![vec![int(30)]]);
+    // The left side of IN is null for the last row, and an empty list has nothing in it.
+    gives("SELECT id FROM staff AS s WHERE team IN (SELECT t.id FROM team AS t WHERE t.id > s.pay * 2)", vec![vec![int(3)]]);
+    gives("SELECT id FROM staff AS s WHERE team NOT IN (SELECT t.id FROM team AS t WHERE t.id > 100 + s.pay)",
+        vec![vec![int(1), int(2), int(3), int(4)]]);
+
+    // A name belongs to the nearest query that has it.
+    gives("SELECT id FROM team WHERE EXISTS (SELECT 1 FROM staff WHERE id = 30)", vec![vec![]]);
+    gives("SELECT t.id FROM team AS t WHERE EXISTS (SELECT 1 FROM staff WHERE name = 'red' AND pay = 9)", vec![vec![int(10)]]);
+    // Two levels out, and one table under three names.
+    gives("SELECT a.id FROM staff AS a WHERE EXISTS (SELECT 1 FROM staff AS b WHERE b.team = a.team AND EXISTS
+        (SELECT 1 FROM staff AS c WHERE c.id = b.id AND c.pay > a.pay))", vec![vec![int(1)]]);
+
+    // In joins, sort keys, CASE, groups, aggregates and HAVING.
+    gives("SELECT s.id FROM staff AS s JOIN team AS t ON t.id = s.team WHERE (SELECT COUNT(*) FROM staff AS o WHERE o.team = t.id AND o.id <> s.id) = 0",
+        vec![vec![int(3)]]);
+    gives("SELECT id FROM staff AS s ORDER BY (SELECT COUNT(*) FROM staff AS o WHERE o.pay > s.pay)", vec![vec![int(2), int(3), int(1), int(4)]]);
+    gives("SELECT CASE WHEN EXISTS (SELECT 1 FROM team WHERE id = s.team) THEN 1 ELSE 0 END FROM staff AS s", vec![vec![int(1), int(1), int(1), int(0)]]);
+    gives("SELECT team, (SELECT name FROM team AS t WHERE t.id = staff.team), COUNT(*) FROM staff WHERE team IS NOT NULL GROUP BY team",
+        vec![vec![int(10), int(20)], vec![text("red"), text("blue")], vec![int(2), int(1)]]);
+    gives("SELECT team FROM staff GROUP BY team HAVING EXISTS (SELECT 1 FROM team AS t WHERE t.id = staff.team AND t.name = 'red')", vec![vec![int(10)]]);
+    gives("SELECT SUM((SELECT COUNT(*) FROM team AS t WHERE t.id = s.team)) FROM staff AS s", vec![vec![int(3)]]);
+    gives("SELECT (SELECT name FROM team AS t WHERE t.id = s.team) AS n, COUNT(*) FROM staff AS s GROUP BY n ORDER BY n DESC",
+        vec![vec![text("red"), text("blue"), Cell::Null], vec![int(2), int(1), int(1)]]);
+
+    // DISTINCT, LIMIT and set operations inside.
+    gives("SELECT id, (SELECT pay FROM staff AS o WHERE o.team = s.team ORDER BY pay DESC LIMIT 1) FROM staff AS s",
+        vec![vec![int(1), int(2), int(3), int(4)], vec![int(9), int(9), int(7), Cell::Null]]);
+
+    // Without rows the inner query still has to make sense.
+    gives("SELECT (SELECT name FROM team WHERE team.id = none.id) FROM none", vec![vec![]]);
+    fails("SELECT (SELECT name FROM team WHERE team.id = none.nope) FROM none", "none.nope", Problem::UnknownColumn);
+    fails("SELECT id FROM none WHERE EXISTS (SELECT 1 FROM team WHERE nope = none.id)", "nope", Problem::UnknownColumn);
+
+    // Errors.
+    fails("SELECT id FROM team WHERE id = (SELECT id FROM staff WHERE staff.team = team.id)", "(SELECT", Problem::RowCount);
+    fails("SELECT id FROM team WHERE 1 = (SELECT id, pay FROM staff WHERE staff.team = team.id)", "(SELECT", Problem::ColumnCount);
+    fails("SELECT a.id FROM staff AS a JOIN staff AS b ON a.id = b.id WHERE EXISTS (SELECT 1 FROM team WHERE pay > 1)", "pay > 1", Problem::AmbiguousColumn);
+    fails("SELECT id FROM team WHERE (SELECT SUM(team.id) FROM staff) > 1", "SUM", Problem::MisplacedAggregate);
+    fails("SELECT team FROM staff GROUP BY team HAVING EXISTS (SELECT 1 FROM team AS t WHERE t.id = staff.pay)", "staff.pay", Problem::UnknownColumn);
+    // Not in FROM, ON or LIMIT.
+    fails("SELECT id FROM team, (SELECT pay FROM staff WHERE staff.team = team.id) AS p", "team.id) AS", Problem::UnknownColumn);
+    fails("SELECT s.id FROM staff AS s JOIN team AS t ON EXISTS (SELECT 1 FROM staff AS o WHERE o.team = t.name2)", "t.name2", Problem::UnknownColumn);
+
+    // Each run of an inner join has the whole limit.
+    let sql = "SELECT id FROM team WHERE EXISTS (SELECT 1 FROM staff AS a, staff AS b WHERE a.id < b.id AND a.team = team.id)";
+    match Statement::parse(sql).unwrap().run(&tables(), &[], 16) { Ok(it) => assert!(it.columns[0].cells == vec![int(10), int(20)]), Err(_) => panic!("fits") }
+    match Statement::parse(sql).unwrap().run(&tables(), &[], 15) { Ok(_) => panic!("too many"), Err(error) => assert!(error.problem == Problem::TooManyRows) }
+
+    // Parameters reach every level.
+    match query("SELECT id FROM team WHERE EXISTS (SELECT 1 FROM staff WHERE staff.team = team.id AND pay > ?)", &tables(), &[int(8)]) {
+        Ok(it) => assert!(it.columns[0].cells == vec![int(10)]),
+        Err(_) => panic!("no answer"),
+    }
+    println!("correlated subqueries hold");
+}

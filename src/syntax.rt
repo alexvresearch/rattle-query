@@ -175,4 +175,6 @@ pub(crate) struct Query {
     pub limit: Vec<Step>,
     pub offset: Vec<Step>,
     pub at: usize,
+    /// An expression asks for this query's answer, so it may use the row around it.
+    pub inner: bool,
 }

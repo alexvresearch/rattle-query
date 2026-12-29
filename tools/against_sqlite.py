@@ -19,8 +19,27 @@ tables = {
 }
 fixed = [q.strip() for q in (root / "tools" / "queries.sql").read_text().split(";") if q.strip()]
 
+# Subqueries that use the row around them. A group's key has to repeat exactly, so those have none.
+correlated = True
+def inner(d, cols):
+    name = rng.choice(["b", "a"])
+    alias = f"q{rng.randint(0, 999)}"
+    own = {"b": {"i": ["id", "v"], "t": ["t"]}, "a": {"i": ["id", "k"], "t": ["s"]}}[name]
+    own = {kind: [f"{alias}.{c}" for c in names] for kind, names in own.items()}
+    link = rng.choice([
+        f"{rng.choice(own['i'])} {rng.choice(['=', '=', '<', '>='])} {rng.choice(cols['i'])}",
+        f"{rng.choice(own['t'])} = {rng.choice(cols['t'])}",
+        f"{rng.choice(own['i'])} = {rng.choice(cols['i'])} AND {test(max(d - 1, 0), {k: own[k] + cols[k] for k in own})}"])
+    return own, f"FROM {name} AS {alias} WHERE {link}"
+def asked(d, cols):
+    own, rest = inner(d, cols)
+    r = rng.random()
+    if r < .4: return f"(SELECT COUNT(*) {rest})"
+    if r < .8: return f"(SELECT {rng.choice(['MIN', 'MAX', 'SUM'])}({rng.choice(own['i'] + [own['i'][0] + ' + ' + cols['i'][0]])}) {rest})"
+    return f"(SELECT {rng.choice(own['i'])} {rest} ORDER BY {', '.join(own['i'] + own['t'])} LIMIT 1)"
 def number(d, cols):
     r = rng.random()
+    if correlated and d > 0 and r > .93: return asked(d - 1, cols)
     if d == 0 or r < .45: return rng.choice(cols["i"]) if rng.random() < .75 else str(rng.randint(-4, 9))
     if r < .75: return f"({number(d-1, cols)} {rng.choice('+-*/%')} {number(d-1, cols)})"
     if r < .8: return f"(- {number(d-1, cols)})"
@@ -38,6 +57,10 @@ def text(d, cols):
     return f"TRIM({text(d-1, cols)})"
 def test(d, cols):
     r = rng.random()
+    if correlated and d > 0 and rng.random() < .12:
+        own, rest = inner(d - 1, cols)
+        if r < .5: return f"{rng.choice(['', 'NOT '])}EXISTS (SELECT 1 {rest})"
+        return f"{number(d - 1, cols)} {rng.choice(['', 'NOT '])}IN (SELECT {rng.choice(own['i'])} {rest})"
     if d == 0 or r < .4: return f"{number(max(d-1,0), cols)} {rng.choice(['=','<>','<','<=','>','>='])} {number(max(d-1,0), cols)}"
     if r < .5: return f"{text(d-1, cols)} {rng.choice(['=','<>','<','>='])} {text(d-1, cols)}"
     if r < .6: return f"({test(d-1, cols)} {rng.choice(['AND','OR'])} {test(d-1, cols)})"
@@ -51,13 +74,18 @@ def test(d, cols):
 one = {"i": ["a.id", "a.k"], "t": ["a.s"]}
 two = {"i": ["a.id", "a.k", "b.v", "b.id"], "t": ["a.s", "b.t"]}
 def random_query():
+    global correlated
+    correlated = False
     joined = rng.random() < .5
     cols = two if joined else one
     source = "a" + (f" {rng.choice(['JOIN','LEFT JOIN','RIGHT JOIN','FULL JOIN'])} b ON {rng.choice(['a.id = b.id', 'a.id = b.id AND a.k < b.v', 'b.id = a.k AND a.s = b.t', test(1, two)])}" if joined else "")
+    correlated = True
     where = f" WHERE {test(2, cols)}" if rng.random() < .6 else ""
     if rng.random() < .5:
+        correlated = False
         keys = [rng.choice([number(1, cols), text(1, cols)]) for _ in range(rng.randint(0, 2))]
         keys = [k for k in keys if ("." in k) and not k.lstrip("-").isdigit() and not k.startswith("'")]
+        correlated = True
         sums = [f"{rng.choice(['COUNT','SUM','MIN','MAX','AVG','COUNT(DISTINCT','SUM(DISTINCT'])}" for _ in range(rng.randint(1, 3))]
         sums = [(s if "(" in s else s + "(") + (" " + number(1, cols)) + ")" for s in sums] + ["COUNT(*)"]
         having = f" HAVING COUNT(*) > {rng.randint(0, 2)}" if rng.random() < .4 else ""
@@ -127,6 +155,13 @@ def parse(c):
     except (ValueError, OverflowError):
         pass
     sys.exit(f"invalid query cell: {c!r}")
+def outside(q):
+    """The text outside all parentheses."""
+    depth, kept = 0, []
+    for c in q:
+        depth += (c == "(") - (c == ")")
+        if depth == 0: kept.append(c)
+    return "".join(kept)
 wrong = errors = 0
 for i, q in enumerate(queries):
     mine = ours[i]
@@ -137,7 +172,7 @@ for i, q in enumerate(queries):
         if isinstance(theirs, str) or i >= len(fixed) and "Overflow" in mine[0][1]: continue
         print(f"#{i} {q}\n  here   {mine[0][1:]}\n  sqlite {theirs[:4]}"); wrong += 1; continue
     got = [tuple(map(parse, r[1:])) for r in mine[1:]]
-    same = got == theirs if " ORDER BY " in q.upper() else sorted(got) == sorted(theirs) if not isinstance(theirs, str) else False
+    same = got == theirs if " ORDER BY " in outside(q.upper()) else sorted(got) == sorted(theirs) if not isinstance(theirs, str) else False
     if not same:
         wrong += 1
         if isinstance(theirs, str): print(f"#{i} {q}\n  here   {got[:3]}\n  sqlite {theirs}"); continue

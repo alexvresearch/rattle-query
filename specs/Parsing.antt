@@ -353,6 +353,21 @@ abbrev pub parse_nested : Tokens → Readers → Draft → Counted
 parse_nested tokens read draft = then_ok (read.1 draft []) (λ inside.
   then_ok (want_close tokens inside.0.at) (λ end. Ok (moved inside.0 end, inside.1)))
 
+-- Note that an expression uses this query.
+abbrev pub marked_from : ℕ → ℕ → List syntax-Query → List syntax-Query
+marked_from _ _ [] = []
+marked_from index place (query ∷ rest) =
+  record { aliases = query.aliases; body = query.body; summaries = query.summaries; orders = query.orders; limit = query.limit;
+    offset = query.offset; at = query.at; inner = query.inner || eqb place index } ∷ marked_from index (place + 1) rest
+
+abbrev pub marked_draft : Draft → ℕ → Draft
+marked_draft draft index = record { at = draft.at; steps = draft.steps; summaries = draft.summaries;
+  queries = marked_from index 0 draft.queries; names = draft.names; parameters = draft.parameters }
+
+-- A query in an expression.
+abbrev pub parse_asked : Tokens → Readers → Draft → Counted
+parse_asked tokens read draft = then_ok (parse_nested tokens read draft) (λ inside. Ok (marked_draft inside.0 inside.1, inside.1))
+
 abbrev pub list_from : Tokens → Readers → Tokens → Draft → ℕ → Counted
 list_from _ _ [] draft count = Ok (draft, count)
 list_from tokens read (_ ∷ fuel) draft count = cond (is_mark tokens draft.at lexer-Mark.Comma)
@@ -366,7 +381,7 @@ parse_list tokens read draft = then_ok (read.0 0 draft) (λ first. list_from tok
 abbrev pub parse_among : Tokens → Readers → ℕ → Draft → Parsed Draft
 parse_among tokens read at draft = then_ok (want_open tokens draft.at) (λ start.
   cond (starts_query tokens start)
-    (then_ok (parse_nested tokens read (moved draft start)) (λ inside. Ok (pushed inside.0 (syntax-Op.Within inside.1 None) at)))
+    (then_ok (parse_asked tokens read (moved draft start)) (λ inside. Ok (pushed inside.0 (syntax-Op.Within inside.1 None) at)))
     (then_ok (parse_list tokens read (moved draft start)) (λ inside.
       then_ok (want_close tokens inside.0.at) (λ end. Ok (moved (pushed inside.0 (syntax-Op.In inside.1) at) end)))))
 
@@ -561,14 +576,14 @@ parse_worded tokens read key draft =
     | lexer-Key.False ↦ Ok (taken tokens draft (syntax-Op.Literal (Cell.Bool false)))
     | lexer-Key.Not ↦ then_ok (read.0 2 (moved draft one)) (λ value. Ok (pushed value (syntax-Op.Unary syntax-Unary.Not) at))
     | lexer-Key.Exists ↦ then_ok (want_open tokens one) (λ start.
-        then_ok (parse_nested tokens read (moved draft start)) (λ inside. Ok (pushed inside.0 (syntax-Op.Exists inside.1) at)))
+        then_ok (parse_asked tokens read (moved draft start)) (λ inside. Ok (pushed inside.0 (syntax-Op.Exists inside.1) at)))
     | lexer-Key.Case ↦ parse_cases tokens read at (moved draft one)
     | lexer-Key.Cast ↦ then_ok (want_open tokens one) (λ start. parse_cast tokens read at (moved draft start))
     | other ↦ parse_free tokens read other draft ]
 
 abbrev pub parse_parens : Tokens → Readers → ℕ → Draft → Parsed Draft
 parse_parens tokens read at draft = cond (starts_query tokens draft.at)
-  (then_ok (parse_nested tokens read draft) (λ inside. Ok (pushed inside.0 (syntax-Op.Scalar inside.1) at)))
+  (then_ok (parse_asked tokens read draft) (λ inside. Ok (pushed inside.0 (syntax-Op.Scalar inside.1) at)))
   (then_ok (read.0 0 draft) (λ inside. then_ok (want_close tokens inside.at) (λ end. Ok (moved inside end))))
 
 -- An expression that starts with a sign.
@@ -994,7 +1009,7 @@ parse_core tokens read draft = cond (is_mark tokens draft.at lexer-Mark.Open)
 abbrev pub sealed : Draft → syntax-Body → List syntax-Order → Steps → Steps → ℕ → List Text → Draft × ℕ
 sealed draft body orders limit offset at aliases =
   (given_queries (given_summaries draft [])
-    (draft.queries ++ [ record { body = body; summaries = draft.summaries; orders = orders; limit = limit; offset = offset; at = at; aliases = aliases } ]),
+    (draft.queries ++ [ record { body = body; summaries = draft.summaries; orders = orders; limit = limit; offset = offset; at = at; aliases = aliases; inner = false } ]),
    length draft.queries)
 
 abbrev pub set_at : Tokens → ℕ → Option syntax-SetOp

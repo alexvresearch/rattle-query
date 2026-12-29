@@ -1,8 +1,8 @@
 //! Queries over tables: sources, joins, filters, groups and the final order.
 
 use crate::binder::{
-    Output, Pair, Place, Scope, bind, bind_groups, bind_order, condition, copied, equal_columns, fault, infer, is_condition, key_place,
-    or_text, outputs, place_of, regroup, total_kind, using_condition,
+    Output, Pair, Place, Scope, asks, bind, bind_groups, bind_input, bind_order, condition, copied, equal_columns, fault, infer, is_condition, is_unknown,
+    key_place, opened, or_text, outputs, place_of, placed, regroup, sole, total_kind, typed, using_condition, wait, waiting,
 };
 use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, keys_at, rank, row_keys, sorted, leading, paired};
 use crate::lexer::{after, before, pick, same_name};
@@ -389,7 +389,7 @@ fn bucket<'b, 'a>(index: &'b BTreeMap<&'b Vec<Rank<'a>>, Vec<usize>>, key: &'b O
 fn join_condition(source: &Source, places: &[Place<'_>], index: usize, scope: Scope<'_>) -> Result<Vec<Step>, Error>
     ensures { result ≡ specs.join_condition source.now places.now index scope }
 {
-    let part = Scope { places, done: scope.done, values: scope.values };
+    let part = placed(places, scope);
     if source.using.is_empty() { return condition(&source.on, part); }
     let Some(place) = pick(places, index) else { return fault(source.at, Problem::UnknownTable); };
     let steps = using_condition(&source.using, before(places, index), place, source.at)?;
@@ -477,7 +477,7 @@ fn cell(cells: &[Cell], row: usize) -> Cell
 fn bound_summary(summary: &Summary, scope: Scope<'_>) -> Result<Summary, Error>
     ensures { result ≡ specs.bound_summary summary.now scope }
 {
-    let input = bind(&summary.input, scope)?;
+    let input = bind_input(&summary.input, scope, summary.at)?;
     let filter = condition(&summary.filter, scope)?;
     Ok(Summary { total: summary.total, distinct: summary.distinct, input, filter, at: summary.at })
 }
@@ -699,7 +699,7 @@ fn count(steps: &[Step], scope: Scope<'_>) -> Result<Option<usize>, Error>
     ensures { result ≡ specs.row_limit steps.now scope }
 {
     if steps.is_empty() { return Ok(None); }
-    let part = Scope { places: &[], done: scope.done, values: scope.values };
+    let part = placed(&[], scope);
     let bound = bind(steps, part)?;
     let _ = infer(&bound, part)?;
     let env = Env { places: &[], picks: &[], right: None, done: scope.done };
@@ -1127,48 +1127,481 @@ fn one_source(size: usize) -> Rows
     Rows { picks: vec![some_rows(size)], size }
 }
 
-fn select_groups(query: &Query, select: &Select, named: &[Output], order: Sorting, scope: Scope<'_>, rows: &Rows)
-    -> Result<Table, Error>
-    ensures { result ≡ specs.select_groups query.now select.now named.now order scope rows.now }
+// ---- Queries that need a row of the query around them
+
+/// What stays the same for every query of a statement.
+#[derive(Clone, Copy, Drop)]
+struct Job<'a> {
+    sql: &'a [u8],
+    queries: &'a [Query],
+    tables: &'a [Table],
+    max_pairs: usize,
+}
+
+/// Why an expression has to wait for a row, if it does.
+fn wait_in(steps: &[Step], waits: &[Option<Error>]) -> Option<Error>
+    ensures { result ≡ specs.wait_in waits.now steps.now }
 {
-    let keys = bind_groups(&select.groups, named, scope)?;
-    let having = regroup(&bind(&select.having, scope)?, &keys)?;
+    for step in steps {
+        if let Some(error) = wait(&step.op, waits) { return Some(error); }
+    }
+    None
+}
+
+fn any_waits(list: &[Vec<Step>], waits: &[Option<Error>]) -> bool
+    ensures { result ≡ specs.any_waits list.now waits.now }
+{
+    for steps in list {
+        if wait_in(steps, waits).is_some() { return true; }
+    }
+    false
+}
+
+/// One row of a source, as a table.
+fn row_columns(columns: &[Column], row: Option<usize>) -> Vec<Column>
+    ensures { result ≡ specs.row_columns columns.now row }
+{
+    let mut output = Vec::with_capacity(columns.len());
+    for column in columns {
+        let found = match row { Some(it) => cell(&column.cells, it), None => Cell::Null };
+        output.push(Column { name: column.name.clone(), kind: column.kind, cells: vec![found] });
+    }
+    output
+}
+
+fn row_tables(places: &[Place<'_>], picks: &[Vec<Option<usize>>], row: usize) -> Vec<Table>
+    ensures { result ≡ specs.row_tables places.now picks.now row }
+{
+    let mut output = Vec::with_capacity(places.len());
+    let mut source = 0usize;
+    for place in places {
+        let taken = match pick(picks, source) { Some(rows) => held(rows, row), None => None };
+        output.push(Table { name: String::new(), columns: row_columns(&place.table.columns, taken) });
+        source += 1;
+    }
+    output
+}
+
+/// The same names for other tables.
+fn renamed_places<'a>(places: &[Place<'a>], tables: &'a [Table]) -> Vec<Place<'a>>
+    ensures { result ≡ specs.renamed_places places.now tables.now }
+{
+    let mut output = Vec::with_capacity(places.len());
+    let mut source = 0usize;
+    for place in places {
+        if let Some(table) = pick(tables, source) { output.push(Place { alias: place.alias, table, using: place.using }); }
+        source += 1;
+    }
+    output
+}
+
+/// The answer of an inner query for the rows around it.
+fn late(job: Job<'_>, level: usize, scope: Scope<'_>, index: usize, at: usize) -> Result<Table, Error>
+    ensures { result ≡ specs.answers job level scope index at }
+{
+    if level == 0 { return fault(at, Problem::TooDeep); }
+    let Some(query) = pick(job.queries, index) else { return fault(at, Problem::UnknownTable); };
+    answer(job, level - 1, query, scope)
+}
+
+fn literals(cells: &[Cell], at: usize) -> Vec<Step>
+    ensures { result ≡ specs.literals cells.now at }
+{
+    let mut steps = Vec::with_capacity(cells.len());
+    for cell in cells { steps.push(Step { op: Op::Literal(cell.clone()), at }); }
+    steps
+}
+
+/// An answer in the place of the operator that asked for it.
+fn settled_step(op: &Op, table: &Table, at: usize) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.settled_step op.now table.now at }
+{
+    if let Op::Exists(_) = op { return Ok(vec![Step { op: Op::Literal(Cell::Bool(table.len() > 0)), at }]); }
+    if table.columns.len() != 1 { return fault(at, Problem::ColumnCount); }
+    let Some(column) = pick(&table.columns, 0) else { return fault(at, Problem::ColumnCount); };
+    if let Op::Within(_, _) = op {
+        let mut steps = literals(&column.cells, at);
+        steps.push(Step { op: Op::In(column.cells.len()), at });
+        return Ok(steps);
+    }
+    if column.cells.len() > 1 { return fault(at, Problem::RowCount); }
+    Ok(typed(&cell(&column.cells, 0), column.kind, at))
+}
+
+/// An expression with the answers for one row in it.
+fn filled(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.answered (specs.answers job level) scope steps.now }
+{
+    let mut output = Vec::with_capacity(steps.len());
+    for step in steps {
+        match asks(&step.op) {
+            Some(index) if waiting(scope.waits, index).is_some() => {
+                let table = late(job, level, scope, index, step.at)?;
+                let mut more = settled_step(&step.op, &table, step.at)?;
+                output.append(&mut more);
+            }
+            _ => output.push(step.clone()),
+        }
+    }
+    Ok(output)
+}
+
+/// Fill an expression for one of the joined rows.
+fn filled_at(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, picks: &[Vec<Option<usize>>], row: usize)
+    -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.filled_at (specs.answers job level) steps.now scope picks.now row }
+{
+    let tables = row_tables(scope.places, picks, row);
+    let here = renamed_places(scope.places, &tables);
+    let mut outer: Vec<&[Place<'_>]> = Vec::new();
+    outer.push(&here);
+    for places in scope.outer { outer.push(*places); }
+    let around = Scope { places: &[], done: scope.done, values: scope.values, waits: scope.waits, outer: &outer, may_wait: false };
+    filled(job, level, steps, around)
+}
+
+/// An expression's value for one row, with the kind so far.
+fn late_cell(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, picks: &[Vec<Option<usize>>], row: usize, kind: Option<Kind>)
+    -> Result<(Option<Kind>, Cell), Error>
+    ensures { result ≡ specs.late_cell (specs.answers job level) steps.now scope picks.now row kind }
+{
+    let ready = filled_at(job, level, steps, scope, picks, row)?;
+    let found = infer(&ready, scope)?;
+    let wide = match crate::functions::join_kinds(kind, found) {
+        Err(problem) => return fault(place_of(steps), problem),
+        Ok(it) => it,
+    };
+    let env = Env { places: scope.places, picks, right: None, done: scope.done };
+    let cell = crate::cells::owned(value(&ready, env, row))?;
+    Ok((wide, cell))
+}
+
+/// An expression's value for every row. Without rows it still runs once, with nulls, to check its names.
+fn late_table(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, rows: &Rows) -> Result<Table, Error>
+    ensures { result ≡ specs.late_table (specs.answers job level) steps.now scope rows.now }
+{
+    let mut kind = None;
+    let mut cells = Vec::with_capacity(rows.size);
+    if rows.size == 0 { kind = late_cell(job, level, steps, scope, &rows.picks, 0, None)?.0; }
+    for row in 0..rows.size {
+        let (wide, cell) = late_cell(job, level, steps, scope, &rows.picks, row, kind)?;
+        kind = wide;
+        cells.push(cell);
+    }
+    let kind = or_text(kind);
+    Ok(Table { name: String::new(), columns: vec![unnamed(kind, settled_cells(&cells, kind))] })
+}
+
+fn has_window(steps: &[Step]) -> bool
+    ensures { result ≡ specs.has_window steps.now }
+{
+    for step in steps {
+        if let Op::Window(_, _, _) = &step.op { return true; }
+    }
+    false
+}
+
+/// Expressions without waiting queries. Each that had one now reads a table of its own.
+fn late_list(job: Job<'_>, level: usize, list: &[Vec<Step>], scope: Scope<'_>, rows: &Rows) -> Result<(Vec<Vec<Step>>, Vec<Table>), Error>
+    ensures { result ≡ specs.late_list (specs.answers job level) list.now scope rows.now }
+{
+    let mut output = Vec::with_capacity(list.len());
+    let mut tables = Vec::new();
+    // One entry for each table, so its length is where the next one goes.
+    let mut filled = numbers(scope.places.len());
+    for steps in list {
+        match wait_in(steps, scope.waits) {
+            None => output.push(copied(steps)),
+            Some(error) => {
+                if has_window(steps) { return Err(error); }
+                tables.push(late_table(job, level, steps, scope, rows)?);
+                let place = filled.len();
+                filled.push(place);
+                output.push(vec![Step { op: Op::Column(place, 0), at: place_of(steps) }]);
+            }
+        }
+    }
+    Ok((output, tables))
+}
+
+/// Whether a row passes a condition with a waiting query.
+fn late_passes(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, picks: &[Vec<Option<usize>>], row: usize) -> Result<bool, Error>
+    ensures { result ≡ specs.late_passes (specs.answers job level) steps.now scope picks.now row }
+{
+    let ready = filled_at(job, level, steps, scope, picks, row)?;
+    is_condition(&ready, scope)?;
+    holds(&ready, Env { places: scope.places, picks, right: None, done: scope.done }, row)
+}
+
+/// Without rows a condition still runs once, with nulls, to check its names.
+fn first_check(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, rows: &Rows) -> Result<(), Error>
+    ensures { result ≡ specs.first_check (specs.answers job level) steps.now scope rows.now }
+{
+    if rows.size > 0 { return Ok(()); }
+    is_condition(&filled_at(job, level, steps, scope, &rows.picks, 0)?, scope)
+}
+
+/// The rows that pass a condition with a waiting query.
+fn late_passing(job: Job<'_>, level: usize, steps: &[Step], scope: Scope<'_>, rows: &Rows) -> Result<Vec<usize>, Error>
+    ensures { result ≡ specs.late_passing (specs.answers job level) steps.now scope rows.now }
+{
+    first_check(job, level, steps, scope, rows)?;
+    let mut kept = Vec::new();
+    for row in 0..rows.size {
+        if late_passes(job, level, steps, scope, &rows.picks, row)? { kept.push(row); }
+    }
+    Ok(kept)
+}
+
+fn late_kept(job: Job<'_>, level: usize, filter: &[Step], scope: Scope<'_>, rows: Rows) -> Result<Rows, Error>
+    ensures { result ≡ specs.late_kept (specs.answers job level) filter.now scope rows }
+{
+    if wait_in(filter, scope.waits).is_none() { return kept_by(filter, scope, rows); }
+    let kept = late_passing(job, level, filter, scope, &rows)?;
+    Ok(keep(rows, &kept))
+}
+
+/// The tables of a query, then those of its waiting expressions.
+fn more_places<'a>(places: &[Place<'a>], tables: &'a [Table]) -> Vec<Place<'a>>
+    ensures { result ≡ specs.more_places places.now tables.now }
+{
+    let mut output = Vec::with_capacity(places.len());
+    for place in places { output.push(*place); }
+    for table in tables { output.push(Place { alias: "", table, using: &[] }); }
+    output
+}
+
+fn more_rows(rows: &Rows, tables: &[Table]) -> Rows
+    ensures { result ≡ specs.more_rows rows.now tables.now }
+{
+    let mut picks = Vec::with_capacity(rows.picks.len());
+    for source in &rows.picks { picks.push(copied_picks(source)); }
+    for _table in tables { picks.push(some_rows(rows.size)); }
+    Rows { picks, size: rows.size }
+}
+
+fn copied_picks(rows: &[Option<usize>]) -> Vec<Option<usize>>
+    ensures { result ≡ rows.now }
+{
+    let mut output = Vec::with_capacity(rows.len());
+    for row in rows { output.push(*row); }
+    output
+}
+
+/// Outputs with other steps.
+fn restepped(found: &[Output], list: &[Vec<Step>]) -> Vec<Output>
+    ensures { result ≡ specs.restepped list.now 0 found.now }
+{
+    let mut output = Vec::with_capacity(found.len());
+    let mut index = 0usize;
+    for it in found {
+        let steps = match pick(list, index) { Some(steps) => copied(steps), None => Vec::new() };
+        output.push(Output { steps, name: it.name.clone() });
+        index += 1;
+    }
+    output
+}
+
+fn copied_list(list: &[Vec<Step>]) -> Vec<Vec<Step>>
+    ensures { result ≡ list.now }
+{
+    let mut output = Vec::with_capacity(list.len());
+    for steps in list { output.push(copied(steps)); }
+    output
+}
+
+/// Finish a query, first settling the outputs and sort keys that wait for a row.
+fn late_finish(job: Job<'_>, level: usize, named: &[Output], order: Sorting, distinct: bool, query: &Query, scope: Scope<'_>, rows: &Rows)
+    -> Result<Table, Error>
+    ensures { result ≡ specs.late_finish (specs.answers job level) named.now order distinct query.now scope rows.now }
+{
+    let steps = steps_of(named);
+    if !any_waits(&steps, scope.waits) && !any_waits(&order.steps, scope.waits) {
+        return finish(named, &order, distinct, query, scope, rows);
+    }
+    let count = steps.len();
+    let mut all = steps;
+    let mut keys = order.steps;
+    all.append(&mut keys);
+    let (list, tables) = late_list(job, level, &all, scope, rows)?;
+    let places = more_places(scope.places, &tables);
+    let found = restepped(named, before(&list, count));
+    let order = Sorting { steps: copied_list(after(&list, count)), directions: order.directions };
+    finish(&found, &order, distinct, query, placed(&places, scope), &more_rows(rows, &tables))
+}
+
+/// The steps of each aggregate: all inputs, then all filters.
+fn summary_steps(summaries: &[Summary], scope: Scope<'_>) -> Result<Vec<Vec<Step>>, Error>
+    ensures { result ≡ specs.summary_steps summaries.now scope }
+{
+    let mut inputs = Vec::with_capacity(summaries.len());
+    let mut filters = Vec::with_capacity(summaries.len());
+    for summary in summaries {
+        inputs.push(bind_input(&summary.input, scope, summary.at)?);
+        filters.push(bind(&summary.filter, scope)?);
+    }
+    inputs.append(&mut filters);
+    Ok(inputs)
+}
+
+/// Aggregates with other steps.
+fn resummed(summaries: &[Summary], list: &[Vec<Step>]) -> Vec<Summary>
+    ensures { result ≡ specs.resummed list.now (length summaries.now) 0 summaries.now }
+{
+    let count = summaries.len();
+    let mut output = Vec::with_capacity(count);
+    let mut index = 0usize;
+    for summary in summaries {
+        let input = match pick(list, index) { Some(steps) => copied(steps), None => Vec::new() };
+        let filter = match pick(after(list, count), index) { Some(steps) => copied(steps), None => Vec::new() };
+        output.push(Summary { total: summary.total, distinct: summary.distinct, input, filter, at: summary.at });
+        index += 1;
+    }
+    output
+}
+
+/// Group the rows, first settling the keys and aggregates that wait for a row.
+fn late_groups(job: Job<'_>, level: usize, keys: &[Vec<Step>], sets: &[Vec<usize>], query: &Query, scope: Scope<'_>, rows: &Rows)
+    -> Result<(Table, usize), Error>
+    ensures { result ≡ specs.late_groups (specs.answers job level) keys.now sets.now query.now scope rows.now }
+{
+    let mut more = summary_steps(&query.summaries, opened(scope))?;
+    if !any_waits(keys, scope.waits) && !any_waits(&more, scope.waits) {
+        return group_table(keys, sets, &query.summaries, scope, rows, query.at);
+    }
+    let mut all = copied_list(keys);
+    all.append(&mut more);
+    let (list, tables) = late_list(job, level, &all, scope, rows)?;
+    let places = more_places(scope.places, &tables);
+    let summaries = resummed(&query.summaries, after(&list, keys.len()));
+    group_table(before(&list, keys.len()), sets, &summaries, placed(&places, scope), &more_rows(rows, &tables), query.at)
+}
+
+/// The keys that are columns of one source, by their own names.
+fn own_columns(keys: &[Vec<Step>], columns: &[Column], source: usize, groups: &Table) -> Vec<Column>
+    ensures { result ≡ specs.own_columns columns.now source groups.now 0 keys.now }
+{
+    let mut output = Vec::new();
+    let mut index = 0usize;
+    for steps in keys {
+        if let Some(Op::Column(from, column)) = sole(steps) {
+            if *from == source {
+                if let (Some(it), Some(key)) = (pick(columns, *column), pick(&groups.columns, index)) {
+                    output.push(Column { name: it.name.clone(), kind: key.kind, cells: copied_cells(&key.cells) });
+                }
+            }
+        }
+        index += 1;
+    }
+    output
+}
+
+/// For a subquery after GROUP BY, each source has only the columns that are keys.
+fn key_tables(keys: &[Vec<Step>], places: &[Place<'_>], groups: &Table) -> Vec<Table>
+    ensures { result ≡ specs.key_tables keys.now groups.now 0 places.now }
+{
+    let mut output = Vec::with_capacity(places.len());
+    let mut source = 0usize;
+    for place in places {
+        output.push(Table { name: String::new(), columns: own_columns(keys, &place.table.columns, source, groups) });
+        source += 1;
+    }
+    output
+}
+
+/// The keys by the names of their sources, if anything after GROUP BY waits for a row.
+fn named_keys(keys: &[Vec<Step>], having: &[Step], found: &[Output], order: &[Vec<Step>], scope: Scope<'_>, groups: &Table) -> Vec<Table>
+    ensures { result ≡ specs.named_keys keys.now having.now found.now order.now scope groups.now }
+{
+    let is_late = wait_in(having, scope.waits).is_some() || any_waits(&steps_of(found), scope.waits) || any_waits(order, scope.waits);
+    if is_late { key_tables(keys, scope.places, groups) } else { Vec::new() }
+}
+
+/// The table of groups, then its keys by the names of their sources.
+fn group_places<'a>(groups: &'a Table, places: &[Place<'a>], tables: &'a [Table]) -> Vec<Place<'a>>
+    ensures { result ≡ specs.group_places groups.now places.now tables.now }
+{
+    let mut output = vec![Place { alias: "", table: groups, using: &[] }];
+    let mut more = renamed_places(places, tables);
+    output.append(&mut more);
+    output
+}
+
+/// Rows that take the same row from every source.
+fn same_rows(sources: usize, size: usize) -> Rows
+    ensures { result ≡ specs.same_rows sources size }
+{
+    let mut picks = Vec::with_capacity(sources);
+    for _source in 0..sources { picks.push(some_rows(size)); }
+    Rows { picks, size }
+}
+
+fn select_groups(job: Job<'_>, level: usize, query: &Query, select: &Select, named: &[Output], order: Sorting, scope: Scope<'_>, rows: &Rows)
+    -> Result<Table, Error>
+    ensures { result ≡ specs.select_groups (specs.answers job level) query.now select.now named.now order scope rows.now }
+{
+    let open = opened(scope);
+    let keys = bind_groups(&select.groups, named, open)?;
+    let having = regroup(&bind(&select.having, open)?, &keys)?;
     let found = regroup_outputs(named, &keys)?;
     let order = Sorting { steps: regroup_all(&order.steps, &keys)?, directions: order.directions };
-    let (table, size) = group_table(&keys, &select.sets, &query.summaries, scope, rows, query.at)?;
-    let one = [Place { alias: "", table: &table, using: &[] }];
-    let after = Scope { places: &one, done: scope.done, values: scope.values };
-    is_condition(&having, after)?;
-    let kept = kept_by(&having, after, one_source(size))?;
-    finish(&found, &order, select.distinct, query, after, &kept)
+    let (table, size) = late_groups(job, level, &keys, &select.sets, query, scope, rows)?;
+    let own = named_keys(&keys, &having, &found, &order.steps, scope, &table);
+    let all = group_places(&table, scope.places, &own);
+    group_rows(job, level, query, select, &having, &found, order, placed(&all, scope), size)
 }
 
-fn select_from(sql: &[u8], query: &Query, select: &Select, scope: Scope<'_>, max_pairs: usize) -> Result<Table, Error>
-    ensures { result ≡ specs.select_from sql.now query.now select.now scope max_pairs }
+/// Filter and finish the groups.
+fn group_rows(job: Job<'_>, level: usize, query: &Query, select: &Select, having: &[Step], found: &[Output], order: Sorting, scope: Scope<'_>, size: usize)
+    -> Result<Table, Error>
+    ensures { result ≡ specs.group_rows (specs.answers job level) query.now select.now having.now found.now order scope size }
 {
-    let filter = condition(&select.filter, scope)?;
-    let named = outputs(sql, &select.items, scope)?;
-    let joined = join_all(&select.sources, scope.places, scope, max_pairs)?;
-    let rows = kept_by(&filter, scope, joined)?;
-    let order = sorting(&query.orders, &named, scope)?;
-    answer_rows(query, select, &named, order, scope, &rows)
+    if wait_in(having, scope.waits).is_none() { is_condition(having, scope)?; }
+    let kept = late_kept(job, level, having, scope, same_rows(scope.places.len(), size))?;
+    late_finish(job, level, found, order, select.distinct, query, scope, &kept)
 }
 
-fn answer_rows(query: &Query, select: &Select, named: &[Output], order: Sorting, scope: Scope<'_>, rows: &Rows) -> Result<Table, Error>
-    ensures { result ≡ specs.answer_rows query.now select.now named.now order scope rows.now }
+fn select_from(job: Job<'_>, level: usize, query: &Query, select: &Select, scope: Scope<'_>) -> Result<Table, Error>
+    ensures { result ≡ specs.select_from (specs.answers job level) job query.now select.now scope }
+{
+    let open = opened(scope);
+    let filter = bind(&select.filter, open)?;
+    if wait_in(&filter, scope.waits).is_none() { is_condition(&filter, scope)?; }
+    let named = outputs(job.sql, &select.items, open)?;
+    let joined = join_all(&select.sources, scope.places, scope, job.max_pairs)?;
+    let rows = late_kept(job, level, &filter, scope, joined)?;
+    let order = sorting(&query.orders, &named, open)?;
+    answer_rows(job, level, query, select, &named, order, scope, &rows)
+}
+
+fn answer_rows(job: Job<'_>, level: usize, query: &Query, select: &Select, named: &[Output], order: Sorting, scope: Scope<'_>, rows: &Rows)
+    -> Result<Table, Error>
+    ensures { result ≡ specs.answer_rows (specs.answers job level) query.now select.now named.now order scope rows.now }
 {
     if is_grouped(&select.having, &query.summaries, &select.groups) || !select.sets.is_empty() {
-        return select_groups(query, select, named, order, scope, rows);
+        return select_groups(job, level, query, select, named, order, scope, rows);
     }
-    finish(named, &order, select.distinct, query, scope, rows)
+    late_finish(job, level, named, order, select.distinct, query, scope, rows)
 }
 
-fn select(sql: &[u8], query: &Query, select: &Select, scope: Scope<'_>, tables: &[Table], max_pairs: usize) -> Result<Table, Error>
-    ensures { result ≡ specs.select_rows sql.now query.now select.now scope tables.now max_pairs }
+fn select(job: Job<'_>, level: usize, query: &Query, select: &Select, scope: Scope<'_>) -> Result<Table, Error>
+    ensures { result ≡ specs.select_rows (specs.answers job level) job query.now select.now scope }
 {
-    let found = places(&select.sources, tables, scope.done)?;
-    let scope = Scope { places: &found, done: scope.done, values: scope.values };
-    select_from(sql, query, select, scope, max_pairs)
+    if let Some(error) = source_wait(&select.sources, scope.waits) { return Err(error); }
+    let found = places(&select.sources, job.tables, scope.done)?;
+    select_from(job, level, query, select, placed(&found, scope))
+}
+
+/// A table in FROM can't wait for a row.
+fn source_wait(sources: &[Source], waits: &[Option<Error>]) -> Option<Error>
+    ensures { result ≡ specs.source_wait waits.now sources.now }
+{
+    for source in sources {
+        if let Origin::Query(index) = &source.origin {
+            if let Some(error) = waiting(waits, *index) { return Some(error); }
+        }
+    }
+    None
 }
 
 // ---- Set operations
@@ -1304,7 +1737,7 @@ fn whole(table: &Table, query: &Query, scope: Scope<'_>) -> Result<Table, Error>
     ensures { result ≡ specs.whole_table table.now query.now scope }
 {
     let one = [Place { alias: "", table, using: &[] }];
-    let scope = Scope { places: &one, done: scope.done, values: scope.values };
+    let scope = placed(&one, scope);
     if !query.summaries.is_empty() { return fault(query.at, Problem::MisplacedAggregate); }
     let found = whole_outputs(&table.columns, query.at);
     let order = sorting(&query.orders, &found, scope)?;
@@ -1320,16 +1753,26 @@ fn table_at(done: &[Table], index: usize, at: usize) -> Result<&Table, Error>
     }
 }
 
-fn body_answer(sql: &[u8], query: &Query, scope: Scope<'_>, tables: &[Table], max_pairs: usize) -> Result<Table, Error>
-    ensures { result ≡ specs.body_answer sql.now query.now scope tables.now max_pairs }
+/// The answer of a query that this one takes whole.
+fn part_answer<'a>(scope: Scope<'a>, index: usize, at: usize) -> Result<&'a Table, Error>
+    ensures { specs.seen_ok result ≡ specs.part_answer scope index at }
+{
+    match waiting(scope.waits, index) {
+        Some(error) => Err(error),
+        None => table_at(scope.done, index, at),
+    }
+}
+
+fn body_answer(job: Job<'_>, level: usize, query: &Query, scope: Scope<'_>) -> Result<Table, Error>
+    ensures { result ≡ specs.body_answer (specs.answers job level) job query.now scope }
 {
     match &query.body {
-        Body::Select(it) => select(sql, query, it, scope, tables, max_pairs),
+        Body::Select(it) => select(job, level, query, it, scope),
         Body::Values(rows) => whole(&inline_table(rows, scope, query.at)?, query, scope),
-        Body::Whole(index) => whole(table_at(scope.done, *index, query.at)?, query, scope),
+        Body::Whole(index) => whole(part_answer(scope, *index, query.at)?, query, scope),
         Body::Combine(op, left, right) => {
-            let first = table_at(scope.done, *left, query.at)?;
-            let second = table_at(scope.done, *right, query.at)?;
+            let first = part_answer(scope, *left, query.at)?;
+            let second = part_answer(scope, *right, query.at)?;
             let table = combine(*op, first, second, query.at)?;
             whole(&table, query, scope)
         }
@@ -1351,23 +1794,47 @@ fn relabeled(columns: Vec<Column>, names: &[String]) -> Vec<Column>
 }
 
 /// Apply names after evaluating the inner query, including its ORDER BY.
-fn answer(sql: &[u8], query: &Query, scope: Scope<'_>, tables: &[Table], max_pairs: usize) -> Result<Table, Error>
-    ensures { result ≡ specs.query_answer sql.now query.now scope tables.now max_pairs }
+fn answer(job: Job<'_>, level: usize, query: &Query, scope: Scope<'_>) -> Result<Table, Error>
+    ensures { result ≡ specs.query_answer (specs.answers job level) job query.now scope }
 {
-    let table = body_answer(sql, query, scope, tables, max_pairs)?;
+    let table = body_answer(job, level, query, scope)?;
     if query.aliases.is_empty() { return Ok(table); }
     if table.columns.len() != query.aliases.len() { return fault(query.at, Problem::ColumnCount); }
     Ok(Table { name: String::new(), columns: relabeled(table.columns, &query.aliases) })
+}
+
+/// An inner query that doesn't know a column waits for the rows around it.
+fn kept_answer(query: &Query, found: Result<Table, Error>) -> Result<(Table, Option<Error>), Error>
+    ensures { result ≡ specs.kept_answer query.now found }
+{
+    match found {
+        Ok(table) => Ok((table, None)),
+        Err(error) => {
+            if query.inner && is_unknown(&error) { return Ok((Table { name: String::new(), columns: Vec::new() }, Some(error))); }
+            Err(error)
+        }
+    }
+}
+
+/// The answer of a query without rows around it.
+fn first_answer(job: Job<'_>, values: &[Cell], query: &Query, done: &[Table], waits: &[Option<Error>]) -> Result<(Table, Option<Error>), Error>
+    ensures { result ≡ specs.first_answer job values.now done.now waits.now query.now }
+{
+    let scope = Scope { places: &[], done, values, waits, outer: &[], may_wait: false };
+    kept_answer(query, answer(job, job.queries.len(), query, scope))
 }
 
 /// Run every query in order. The last one's answer is the result.
 pub(crate) fn run(sql: &[u8], queries: &[Query], tables: &[Table], values: &[Cell], max_pairs: usize) -> Result<Table, Error>
     ensures { result ≡ specs.run sql.now queries.now tables.now values.now max_pairs }
 {
+    let job = Job { sql, queries, tables, max_pairs };
     let mut done: Vec<Table> = Vec::with_capacity(queries.len());
+    let mut waits: Vec<Option<Error>> = Vec::with_capacity(queries.len());
     for query in queries {
-        let table = answer(sql, query, Scope { places: &[], done: &done, values }, tables, max_pairs)?;
+        let (table, reason) = first_answer(job, values, query, &done, &waits)?;
         done.push(table);
+        waits.push(reason);
     }
     match done.pop() {
         Some(table) => Ok(table),

@@ -1,0 +1,99 @@
+-- An inner query is answered with one level less.
+from RattleGenerated.Prelude use ThisTarget
+mod Around {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, suc, zero, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.query.crate.needs use
+    runner-late-returns-goal, runner-late-returns-then-level-eq0-goal, runner-late-returns-else-pick-goal,
+    runner-late_list-loop-steps-init-goal,
+    runner-late_passes-returns-in_err-ready-goal, runner-late_passes-returns-in_err-is_condition-goal, runner-late_passes-returns-goal, runner-first_check-returns-then-size-gt0-goal, runner-first_check-returns-in_err-filled_at-goal, runner-first_check-returns-goal, runner-group_rows-returns-in_err-is_condition-goal, runner-group_rows-returns-in_err-kept-goal, runner-group_rows-returns-goal, runner-first_answer-returns-goal
+from Rattle.query.crate.proofs.Partitions {𝓁} use counted
+from Rattle.query.specs.Lexing use fault
+from Rattle.query.specs.Runner use answers, first_answer, first_check, group_rows, late_passes, query_answer
+from Rattle.query.types use Problem, binder-Scope, runner-Job, syntax-Query
+from RattleGenerated.Prelude use None, Option, Some
+from native.List use get_elem?, length
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+one_less : (level : ℕ) → level ≡ suc level - 1
+one_less level = omega only
+
+too_deep : (job : runner-Job) (level : ℕ) (scope : binder-Scope) (index at : ℕ) → level ≡ 0
+  → answers job level scope index at ≡ fault at Problem.TooDeep
+unfolding answers
+too_deep job zero scope index at _ = refl
+too_deep job (suc level) scope index at none = absurd (omega only none)
+
+no_query : (job : runner-Job) (level : ℕ) (scope : binder-Scope) (index at : ℕ) → ¬ (level ≡ 0)
+  → get_elem? job.queries.now index ≡ None → answers job level scope index at ≡ fault at Problem.UnknownTable
+unfolding answers
+no_query job zero scope index at some _ = absurd (some refl)
+no_query job (suc level) scope index at _ is = grind (auto, is)
+
+one_query : (job : runner-Job) (level : ℕ) (scope : binder-Scope) (index at : ℕ) (query : syntax-Query) → ¬ (level ≡ 0)
+  → get_elem? job.queries.now index ≡ Some query
+  → answers job level scope index at ≡ query_answer (answers job (level - 1)) job query scope
+unfolding answers
+one_query job zero scope index at query some _ = absurd (some refl)
+one_query job (suc level) scope index at query _ is =
+  (let first : answers job (suc level) scope index at ≡ query_answer (answers job level) job query scope = grind (auto, is) in
+   first ∙ ap (λ below. query_answer (answers job below) job query scope) (one_less level))
+
+pub runner-late-returns-then-level-eq0 : runner-late-returns-then-level-eq0-goal {𝓁}
+runner-late-returns-then-level-eq0 known =
+  known.fault.ensures.value ∙ sym (too_deep known.args.job known.args.level known.args.scope known.args.index known.args.at known.if-level-eq0.is)
+
+pub runner-late-returns-else-pick : runner-late-returns-else-pick-goal {𝓁}
+runner-late-returns-else-pick known =
+  let none : get_elem? known.args.job.queries.now known.args.index ≡ None = grind (auto, known.pick-query.ensures.value, known.in-None.is) in
+  known.fault-else-pick.ensures.value
+    ∙ sym (no_query known.args.job known.args.level known.args.scope known.args.index known.args.at known.if-level-eq0.is none)
+
+pub runner-late-returns : runner-late-returns-goal {𝓁}
+runner-late-returns known =
+  let some : get_elem? known.args.job.queries.now known.args.index ≡ Some known.in-Some.field-0.now = grind (auto, known.pick-query.ensures.value, known.in-Some.is) in
+  known.answer.ensures.value
+    ∙ sym (one_query known.args.job known.args.level known.args.scope known.args.index known.args.at known.in-Some.field-0.now known.if-level-eq0.is some)
+
+pub runner-late_list-loop-steps-init : runner-late_list-loop-steps-init-goal {𝓁}
+runner-late_list-loop-steps-init known = grind (auto, counted 0 (length known.args.scope.places.now))
+
+pub runner-late_passes-returns-in_err-ready : runner-late_passes-returns-in_err-ready-goal {𝓁}
+unfolding late_passes
+runner-late_passes-returns-in_err-ready known = grind auto
+
+pub runner-late_passes-returns-in_err-is_condition : runner-late_passes-returns-in_err-is_condition-goal {𝓁}
+unfolding late_passes
+runner-late_passes-returns-in_err-is_condition known = grind auto
+
+pub runner-late_passes-returns : runner-late_passes-returns-goal {𝓁}
+unfolding late_passes
+runner-late_passes-returns known = grind auto
+
+pub runner-first_check-returns-then-size-gt0 : runner-first_check-returns-then-size-gt0-goal {𝓁}
+unfolding first_check
+runner-first_check-returns-then-size-gt0 known = grind auto
+
+pub runner-first_check-returns-in_err-filled_at : runner-first_check-returns-in_err-filled_at-goal {𝓁}
+unfolding first_check
+runner-first_check-returns-in_err-filled_at known = grind auto
+
+pub runner-first_check-returns : runner-first_check-returns-goal {𝓁}
+unfolding first_check
+runner-first_check-returns known = grind auto
+
+pub runner-group_rows-returns-in_err-is_condition : runner-group_rows-returns-in_err-is_condition-goal {𝓁}
+unfolding group_rows
+runner-group_rows-returns-in_err-is_condition known = grind auto
+
+pub runner-group_rows-returns-in_err-kept : runner-group_rows-returns-in_err-kept-goal {𝓁}
+unfolding group_rows
+runner-group_rows-returns-in_err-kept known = grind auto
+
+pub runner-group_rows-returns : runner-group_rows-returns-goal {𝓁}
+unfolding group_rows
+runner-group_rows-returns known = grind auto
+
+pub runner-first_answer-returns : runner-first_answer-returns-goal {𝓁}
+unfolding first_answer
+runner-first_answer-returns known = grind auto

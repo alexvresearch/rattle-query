@@ -100,16 +100,103 @@ abbrev pub written : Option Text → Written
 written None = None
 written (Some it) = Some (record { now = it })
 
+-- The same scope with other tables.
+abbrev pub scope_of : List binder-Place → binder-Scope → binder-Scope
+scope_of places scope = record { places = record { now = places }; done = scope.done; values = scope.values;
+  waits = scope.waits; outer = scope.outer; may_wait = scope.may_wait }
+
+abbrev pub opened : binder-Scope → binder-Scope
+opened scope = record { places = scope.places; done = scope.done; values = scope.values;
+  waits = scope.waits; outer = scope.outer; may_wait = true }
+
+abbrev pub local : binder-Scope → binder-Scope
+local scope = record { places = scope.places; done = scope.done; values = scope.values;
+  waits = scope.waits; outer = record { now = [] }; may_wait = scope.may_wait }
+
+abbrev pub Waits : Type 0
+Waits = List (Option Error)
+
+abbrev pub waiting : Waits → ℕ → Option Error
+waiting waits index = elim (get_elem? waits index) [ Some it ↦ it | None ↦ None ]
+
+abbrev pub is_null_cell : Cell → Bool
+is_null_cell Cell.Null = true
+is_null_cell _ = false
+
+abbrev pub is_text_kind : Kind → Bool
+is_text_kind Kind.Text = true
+is_text_kind _ = false
+
+-- A known value. A null keeps the kind of its column, except for text.
+abbrev pub typed : Cell → Kind → ℕ → Steps
+typed cell kind at = only (syntax-Op.Literal cell) at
+  ++ cond (is_null_cell cell && not (is_text_kind kind)) [ step (syntax-Op.Cast kind) at ] []
+
+-- The only cell of a column in a table with one row.
+abbrev pub outer_cell : List binder-Place → ℕ → ℕ × ℕ → Steps
+outer_cell places at it = elim (get_elem? places it.0) [
+    None ↦ only (syntax-Op.Literal Cell.Null) at
+  | Some place ↦ elim (get_elem? place.table.now.columns it.1) [
+      None ↦ only (syntax-Op.Literal Cell.Null) at
+    | Some column ↦ elim (get_elem? column.cells 0) [
+        None ↦ only (syntax-Op.Literal Cell.Null) at
+      | Some cell ↦ typed cell column.kind at ] ] ]
+
+abbrev pub outer_from : List binder-Place → ℕ → List (ℕ × ℕ) → Steps
+outer_from _ _ [] = []
+outer_from places at (it ∷ rest) = outer_cell places at it ++ outer_from places at rest
+
+abbrev pub outer_cells : List binder-Place → List (ℕ × ℕ) → ℕ → Steps
+outer_cells places found at = outer_from places at found
+  ++ cond (ltb 1 (length found)) [ step (syntax-Op.Call syntax-Function.Coalesce (length found)) at ] []
+
+abbrev pub is_unknown : Error → Bool
+is_unknown error = elim error.problem [ Problem.UnknownColumn ↦ true | _ ↦ false ]
+
+abbrev pub seen_places : List (RefValue (List binder-Place)) → List (List binder-Place)
+seen_places outer = map (λ (places : RefValue (List binder-Place)). places.now) outer
+
+-- The value of a name in the nearest query around this one that has it.
+abbrev pub outer_name : List (List binder-Place) → Written → Text → ℕ → Parsed Steps
+outer_name [] _ _ at = fault at Problem.UnknownColumn
+outer_name (places ∷ rest) table name at = elim (resolve places table name at) [
+    Ok found ↦ Ok (outer_cells places found at)
+  | Err error ↦ cond (is_unknown error) (outer_name rest table name at) (Err error) ]
+
+abbrev pub name_steps : binder-Scope → Written → Text → ℕ → Parsed Steps
+name_steps scope table name at = elim (resolve scope.places.now table name at) [
+    Ok found ↦ Ok (columns_of found at)
+  | Err error ↦ cond (is_unknown error) (outer_name (seen_places scope.outer.now) table name at) (Err error) ]
+
+-- Whether all names here belong to queries around this one, and there are some.
+abbrev pub only_outer : List binder-Place → Bool → Steps → Bool
+only_outer _ any [] = any
+only_outer places any (it ∷ rest) = elim it.op [
+    syntax-Op.Name table name ↦ elim (resolve places (written table) name it.at) [ Ok _ ↦ false | Err _ ↦ only_outer places true rest ]
+  | _ ↦ only_outer places any rest ]
+
+-- The query that an operator needs an answer from.
+abbrev pub asks : syntax-Op → Option ℕ
+asks (syntax-Op.Scalar index) = Some index
+asks (syntax-Op.Exists index) = Some index
+asks (syntax-Op.Within index _) = Some index
+asks _ = None
+
+abbrev pub wait : syntax-Op → Waits → Option Error
+wait op waits = elim (asks op) [ Some index ↦ waiting waits index | None ↦ None ]
+
 abbrev pub bind_step : syntax-Step → binder-Scope → Parsed Steps
-bind_step it scope = elim it.op [
-    syntax-Op.Name table name ↦ then_ok (resolve scope.places.now (written table) name it.at) (λ found. Ok (columns_of found it.at))
+bind_step it scope = elim (wait it.op scope.waits.now) [
+    Some error ↦ cond scope.may_wait (Ok [ it ]) (Err error)
+  | None ↦ elim it.op [
+    syntax-Op.Name table name ↦ name_steps scope (written table) name it.at
   | syntax-Op.Parameter index ↦ elim (get_elem? scope.values.now index) [
         Some cell ↦ cond (in_range cell) (Ok (only (syntax-Op.Literal cell) it.at)) (fault it.at Problem.Overflow)
       | None ↦ fault it.at Problem.MissingParameter ]
   | syntax-Op.Scalar index ↦ then_ok (scalar scope.done.now index it.at) (λ cell. Ok (only (syntax-Op.Literal cell) it.at))
   | syntax-Op.Within index _ ↦ Ok (only (syntax-Op.Within index (membership (first_cells scope.done.now index))) it.at)
   | syntax-Op.Exists index ↦ Ok (only (syntax-Op.Literal (Cell.Bool (has_rows scope.done.now index))) it.at)
-  | _ ↦ Ok [ it ] ]
+  | _ ↦ Ok [ it ] ] ]
 
 -- One list for each item, joined in order.
 abbrev pub joined_each : {A B : Type 0} → (A → Parsed (List B)) → List A → Parsed (List B)
@@ -123,6 +210,11 @@ each make (it ∷ rest) = then_ok (make it) (λ first. then_ok (each make rest) 
 
 abbrev pub bind : Steps → binder-Scope → Parsed Steps
 bind steps scope = joined_each (λ it. bind_step it scope) steps
+
+-- In SQL, an aggregate that uses only outer columns belongs to the outer query.
+abbrev pub bind_input : Steps → binder-Scope → ℕ → Parsed Steps
+bind_input steps scope at = then_ok (bind steps scope) (λ bound.
+  cond (only_outer scope.places.now false steps) (fault at Problem.MisplacedAggregate) (Ok bound))
 
 -- Kinds
 
@@ -357,9 +449,9 @@ bind_order steps outputs scope = elim (target_of (sole steps)) [
 abbrev pub bind_group : Steps → List binder-Output → binder-Scope → Parsed Steps
 bind_group steps outputs scope = elim (target_of (sole steps)) [
     Position position ↦ output_at outputs position (place_of steps)
-  | Bare name ↦ elim (bind steps scope) [
+  | Bare name ↦ elim (bind steps (local scope)) [
         Ok bound ↦ Ok bound
-      | Err error ↦ elim (output_named outputs name) [ Some found ↦ Ok found | None ↦ Err error ] ]
+      | Err _ ↦ elim (output_named outputs name) [ Some found ↦ Ok found | None ↦ bind steps scope ] ]
   | Other ↦ bind steps scope ]
 
 abbrev pub group_key : Steps → List binder-Output → binder-Scope → Parsed Steps

@@ -954,11 +954,240 @@ runner-whole_outputs = record {
   };
 }
 
+abbrev pub binder-outer_cells : goal.binder-outer_cells-given {0}
+binder-outer_cells = record {
+  loop-column = λ now. now.steps ++ specs.outer_from now.places.now now.at now.column-iterator ≡ specs.outer_from now.places.now now.at now.found.now;
+}
+
+abbrev pub binder-outer_name : goal.binder-outer_name-given {0}
+binder-outer_name = record {
+  loop-places = λ now. specs.outer_name (specs.seen_places now.places-iterator) now.table now.name.now now.at
+    ≡ specs.outer_name (specs.seen_places now.outer.now) now.table now.name.now now.at;
+}
+
+abbrev pub binder-only_outer : goal.binder-only_outer-given {0}
+binder-only_outer = record {
+  loop-step = λ now. specs.only_outer now.places.now now.any now.step-iterator ≡ specs.only_outer now.places.now false now.steps.now;
+}
+
+abbrev pub parser-marked : goal.parser-marked-given {0}
+parser-marked = record {
+  loop-query = λ now. record {
+    size : now.place + length now.query-iterator ≡ length now.args.queries;
+    value : now.output ++ specs.marked_from now.index now.place now.query-iterator ≡ specs.marked_from now.index 0 now.args.queries;
+  };
+}
+
+abbrev pub runner-wait_in : goal.runner-wait_in-given {0}
+runner-wait_in = record {
+  loop-step = λ now. specs.wait_in now.waits.now now.step-iterator ≡ specs.wait_in now.waits.now now.steps.now;
+}
+
+abbrev pub runner-any_waits : goal.runner-any_waits-given {0}
+runner-any_waits = record {
+  loop-steps = λ now. specs.any_waits now.steps-iterator now.waits.now ≡ specs.any_waits now.list.now now.waits.now;
+}
+
+abbrev pub runner-row_columns : goal.runner-row_columns-given {0}
+runner-row_columns = record {
+  loop-column = λ now. now.output ++ specs.row_columns now.column-iterator now.row ≡ specs.row_columns now.columns.now now.row;
+}
+
+abbrev pub runner-row_tables : goal.runner-row_tables-given {0}
+runner-row_tables = record {
+  loop-place = λ now. record {
+    size : now.source + length now.place-iterator ≡ length now.places.now;
+    value : now.output ++ specs.row_tables_from now.picks.now now.row now.source now.place-iterator ≡ specs.row_tables now.places.now now.picks.now now.row;
+  };
+}
+
+abbrev pub runner-renamed_places : goal.runner-renamed_places-given {0}
+runner-renamed_places = record {
+  loop-place = λ now. record {
+    size : now.source + length now.place-iterator ≡ length now.places.now;
+    value : now.output ++ specs.renamed_from now.tables.now now.source now.place-iterator ≡ specs.renamed_places now.places.now now.tables.now;
+  };
+}
+
+abbrev pub runner-literals : goal.runner-literals-given {0}
+runner-literals = record {
+  loop-cell = λ now. now.steps ++ specs.literals now.cell-iterator now.at ≡ specs.literals now.cells.now now.at;
+}
+
+abbrev pub runner-filled : goal.runner-filled-given {0}
+runner-filled = record {
+  loop-step = λ now. specs.then_ok (specs.answered (specs.answers now.job now.level) now.scope now.step-iterator) (λ rest. Ok (now.output ++ rest))
+    ≡ specs.answered (specs.answers now.job now.level) now.scope now.steps.now;
+}
+
+abbrev pub runner-filled_at : goal.runner-filled_at-given {0}
+runner-filled_at = record {
+  loop-places = λ now. now.outer ++ now.places-iterator ≡ record { now = now.here } ∷ now.scope.outer.now;
+}
+
+abbrev pub runner-late_table : goal.runner-late_table-given {0}
+runner-late_table = record {
+  loop-row = λ now. specs.late_cells (specs.answers now.job now.level) now.steps.now now.scope now.rows.now.picks now.kind now.cells
+      (specs.count_from now.row (now.rows.now.size - now.row))
+    ≡ specs.late_cells (specs.answers now.job now.level) now.steps.now now.scope now.rows.now.picks now.kind-initial [] (specs.count_from 0 now.rows.now.size);
+}
+
+abbrev pub runner-has_window : goal.runner-has_window-given {0}
+runner-has_window = record {
+  loop-step = λ now. specs.has_window now.step-iterator ≡ specs.has_window now.steps.now;
+}
+
+abbrev pub runner-late_list : goal.runner-late_list-given {0}
+runner-late_list = record {
+  loop-steps = λ now. record {
+    size : length now.filled ≡ length now.scope.places.now + length now.tables;
+    value : specs.late_from (specs.answers now.job now.level) now.scope now.rows.now now.output now.tables now.steps-iterator
+      ≡ specs.late_list (specs.answers now.job now.level) now.list.now now.scope now.rows.now;
+  };
+}
+
+abbrev pub runner-late_passing : goal.runner-late_passing-given {0}
+runner-late_passing = record {
+  loop-row = λ now. specs.then_ok (specs.late_passing_from (specs.answers now.job now.level) now.steps.now now.scope now.rows.now.picks
+      (specs.count_from now.row (now.rows.now.size - now.row))) (λ rest. Ok (now.kept ++ rest))
+    ≡ specs.late_passing_from (specs.answers now.job now.level) now.steps.now now.scope now.rows.now.picks (specs.count_from 0 now.rows.now.size);
+}
+
+abbrev pub runner-more_places : goal.runner-more_places-given {0}
+runner-more_places = record {
+  loop-place = λ now. now.output ++ now.place-iterator ≡ now.places.now;
+  loop-table = λ now. now.output ++ specs.more_places [] now.table-iterator ≡ specs.more_places now.places.now now.tables.now;
+}
+
+abbrev pub runner-more_rows : goal.runner-more_rows-given {0}
+runner-more_rows = record {
+  loop-source = λ now. now.picks ++ now.source-iterator ≡ now.rows.now.picks;
+  loop-_table = λ now. now.picks ++ specs.late_picks now.rows.now.size now._table-iterator ≡ (specs.more_rows now.rows.now now.tables.now).picks;
+}
+
+abbrev pub runner-copied_picks : goal.runner-copied_picks-given {0}
+runner-copied_picks = record {
+  loop-row = λ now. now.output ++ now.row-iterator ≡ now.rows.now;
+}
+
+abbrev pub runner-restepped : goal.runner-restepped-given {0}
+runner-restepped = record {
+  loop-it = λ now. record {
+    size : now.index + length now.it-iterator ≡ length now.found.now;
+    value : now.output ++ specs.restepped now.list.now now.index now.it-iterator ≡ specs.restepped now.list.now 0 now.found.now;
+  };
+}
+
+abbrev pub runner-copied_list : goal.runner-copied_list-given {0}
+runner-copied_list = record {
+  loop-steps = λ now. now.output ++ now.steps-iterator ≡ now.list.now;
+}
+
+abbrev pub runner-summary_steps : goal.runner-summary_steps-given {0}
+runner-summary_steps = record {
+  loop-summary = λ now. specs.then_ok (specs.summary_parts now.summary-iterator now.scope) (λ more. Ok (now.inputs ++ more.0, now.filters ++ more.1))
+    ≡ specs.summary_parts now.summaries.now now.scope;
+}
+
+abbrev pub runner-resummed : goal.runner-resummed-given {0}
+runner-resummed = record {
+  loop-summary = λ now. record {
+    size : now.index + length now.summary-iterator ≡ length now.summaries.now;
+    value : now.output ++ specs.resummed now.list.now now.count now.index now.summary-iterator ≡ specs.resummed now.list.now now.count 0 now.summaries.now;
+  };
+}
+
+abbrev pub runner-own_columns : goal.runner-own_columns-given {0}
+runner-own_columns = record {
+  loop-steps = λ now. record {
+    size : now.index + length now.steps-iterator ≡ length now.keys.now;
+    value : now.output ++ specs.own_columns now.columns.now now.source now.groups.now now.index now.steps-iterator
+      ≡ specs.own_columns now.columns.now now.source now.groups.now 0 now.keys.now;
+  };
+}
+
+abbrev pub runner-key_tables : goal.runner-key_tables-given {0}
+runner-key_tables = record {
+  loop-place = λ now. record {
+    size : now.source + length now.place-iterator ≡ length now.places.now;
+    value : now.output ++ specs.key_tables now.keys.now now.groups.now now.source now.place-iterator
+      ≡ specs.key_tables now.keys.now now.groups.now 0 now.places.now;
+  };
+}
+
+abbrev pub runner-same_rows : goal.runner-same_rows-given {0}
+runner-same_rows = record {
+  loop-_source = λ now. now.picks ++ map (λ _. specs.some_rows now.size) (specs.count_from now._source (now.args.sources - now._source))
+    ≡ map (λ _. specs.some_rows now.size) (specs.count_from 0 now.args.sources);
+}
+
+abbrev pub runner-source_wait : goal.runner-source_wait-given {0}
+runner-source_wait = record {
+  loop-source = λ now. specs.source_wait now.waits.now now.source-iterator ≡ specs.source_wait now.waits.now now.sources.now;
+}
+
 abbrev pub runner-run : goal.runner-run-given {0}
 runner-run = record {
-  loop-query = λ now. specs.answers_from now.sql.now now.tables.now now.values.now now.max_pairs now.done now.query-iterator
-    ≡ specs.answers_from now.sql.now now.tables.now now.values.now now.max_pairs [] now.queries.now;
+  loop-query = λ now. specs.answers_from now.job now.values.now now.done now.waits now.query-iterator
+    ≡ specs.answers_from now.job now.values.now [] [] now.queries.now;
 }
+
+abbrev pub runner-late-size : goal.runner-late-size-type
+runner-late-size = λ _ level _ _ _. level * 14 + 0
+
+abbrev pub runner-filled-size : goal.runner-filled-size-type
+runner-filled-size = λ _ level _ _. level * 14 + 1
+
+abbrev pub runner-filled_at-size : goal.runner-filled_at-size-type
+runner-filled_at-size = λ _ level _ _ _ _. level * 14 + 2
+
+abbrev pub runner-late_cell-size : goal.runner-late_cell-size-type
+runner-late_cell-size = λ _ level _ _ _ _ _. level * 14 + 3
+
+abbrev pub runner-late_table-size : goal.runner-late_table-size-type
+runner-late_table-size = λ _ level _ _ _. level * 14 + 4
+
+abbrev pub runner-late_list-size : goal.runner-late_list-size-type
+runner-late_list-size = λ _ level _ _ _. level * 14 + 5
+
+abbrev pub runner-first_check-size : goal.runner-first_check-size-type
+runner-first_check-size = λ _ level _ _ _. level * 14 + 3
+
+abbrev pub runner-late_passes-size : goal.runner-late_passes-size-type
+runner-late_passes-size = λ _ level _ _ _ _. level * 14 + 3
+
+abbrev pub runner-late_passing-size : goal.runner-late_passing-size-type
+runner-late_passing-size = λ _ level _ _ _. level * 14 + 4
+
+abbrev pub runner-late_kept-size : goal.runner-late_kept-size-type
+runner-late_kept-size = λ _ level _ _ _. level * 14 + 5
+
+abbrev pub runner-late_finish-size : goal.runner-late_finish-size-type
+runner-late_finish-size = λ _ level _ _ _ _ _ _. level * 14 + 6
+
+abbrev pub runner-late_groups-size : goal.runner-late_groups-size-type
+runner-late_groups-size = λ _ level _ _ _ _ _. level * 14 + 6
+
+abbrev pub runner-select_groups-size : goal.runner-select_groups-size-type
+runner-select_groups-size = λ _ level _ _ _ _ _ _. level * 14 + 8
+
+abbrev pub runner-group_rows-size : goal.runner-group_rows-size-type
+runner-group_rows-size = λ _ level _ _ _ _ _ _ _. level * 14 + 7
+
+abbrev pub runner-answer_rows-size : goal.runner-answer_rows-size-type
+runner-answer_rows-size = λ _ level _ _ _ _ _ _. level * 14 + 9
+
+abbrev pub runner-select_from-size : goal.runner-select_from-size-type
+runner-select_from-size = λ _ level _ _ _. level * 14 + 10
+
+abbrev pub runner-select-size : goal.runner-select-size-type
+runner-select-size = λ _ level _ _ _. level * 14 + 11
+
+abbrev pub runner-body_answer-size : goal.runner-body_answer-size-type
+runner-body_answer-size = λ _ level _ _. level * 14 + 12
+
+abbrev pub runner-answer-size : goal.runner-answer-size-type
+runner-answer-size = λ _ level _ _. level * 14 + 13
 
 abbrev pub parser-operators : goal.parser-operators-given {0}
 parser-operators = record {
@@ -1065,6 +1294,9 @@ parser-query-size = λ _ depth _ _. depth * 14 + 0
 abbrev pub parser-nested-size : goal.parser-nested-size-type
 parser-nested-size = λ _ depth _. depth * 14 + 1
 
+abbrev pub parser-asked-size : goal.parser-asked-size-type
+parser-asked-size = λ _ depth _. depth * 14 + 2
+
 abbrev pub parser-compared-size : goal.parser-compared-size-type
 parser-compared-size = λ _ depth _ _ _ _ _. depth * 14 + 1
 
@@ -1099,10 +1331,10 @@ abbrev pub parser-is_test-size : goal.parser-is_test-size-type
 parser-is_test-size = λ _ depth _ _. depth * 14 + 2
 
 abbrev pub parser-among-size : goal.parser-among-size-type
-parser-among-size = λ _ depth _ _. depth * 14 + 2
+parser-among-size = λ _ depth _ _. depth * 14 + 3
 
 abbrev pub parser-signed-size : goal.parser-signed-size-type
-parser-signed-size = λ _ depth _ _. depth * 14 + 2
+parser-signed-size = λ _ depth _ _. depth * 14 + 3
 
 abbrev pub parser-arms-size : goal.parser-arms-size-type
 parser-arms-size = λ _ depth _. depth * 14 + 2
@@ -1138,7 +1370,7 @@ abbrev pub parser-having-size : goal.parser-having-size-type
 parser-having-size = λ _ depth _. depth * 14 + 2
 
 abbrev pub parser-follow-size : goal.parser-follow-size-type
-parser-follow-size = λ _ depth _ _. depth * 14 + 3
+parser-follow-size = λ _ depth _ _. depth * 14 + 4
 
 abbrev pub parser-cases-size : goal.parser-cases-size-type
 parser-cases-size = λ _ depth _ _. depth * 14 + 3

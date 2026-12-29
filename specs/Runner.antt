@@ -3,11 +3,12 @@ from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
 from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table, Wanted
 from Rattle.query.types use
     binder-Output, binder-Pair, binder-Place, binder-Scope, cells-Item, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
-    runner-Shift, runner-Sorting, runner-WindowValue, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
-    syntax-SetOp, syntax-Source, syntax-Summary, syntax-Total, syntax-Bound, syntax-WindowFn
+    runner-Job, runner-Shift, runner-Sorting, runner-WindowValue, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
+    syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Bound, syntax-WindowFn
 from Rattle.query.specs.Binder use
-    Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, key_place, only, or_text,
-    output, outputs, place_of, regroup, table_size, total_kind, using_condition
+    Pairs, Waits, asks, bind, bind_groups, bind_input, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, is_unknown,
+    joined_each, key_place, only, opened, or_text, output, outputs, place_of, regroup, scope_of, sole, step, table_size, total_kind, typed,
+    using_condition, wait, waiting
 from Rattle.core.specs.Numbers.Decimal use of_integer
 from Rattle.query.specs.Cells use joined, known, rounded, settle
 from Rattle.query.specs.Functions use join_kinds
@@ -247,9 +248,6 @@ join rows places done on source limit =
   then_ok (all_matches on (env_of places done rows) rows.size (equal_columns on places (length rows.picks)) source limit) (λ found.
     Ok (rows_of_matches rows found))
 
-abbrev pub scope_of : List binder-Place → binder-Scope → binder-Scope
-scope_of places scope = record { places = record { now = places }; done = scope.done; values = scope.values }
-
 abbrev pub join_condition : syntax-Source → List binder-Place → ℕ → binder-Scope → Parsed Steps
 join_condition source places index scope =
   cond (is_empty source.using) (condition source.on (scope_of places scope))
@@ -297,7 +295,7 @@ cell_or_null cells row = elim (get_elem? cells row) [ Some cell ↦ cell | None 
 
 abbrev pub bound_summary : syntax-Summary → binder-Scope → Parsed syntax-Summary
 bound_summary summary scope =
-  then_ok (bind summary.input scope) (λ input. then_ok (condition summary.filter scope) (λ filter.
+  then_ok (bind_input summary.input scope summary.at) (λ input. then_ok (condition summary.filter scope) (λ filter.
     Ok (record { total = summary.total; distinct = summary.distinct; input = input; filter = filter; at = summary.at })))
 
 abbrev pub totals : syntax-Summary → rows-Env → Groups → Kind → Parsed (List Cell)
@@ -689,41 +687,300 @@ abbrev pub kept_by : Steps → binder-Scope → runner-Rows → Parsed runner-Ro
 kept_by filter scope rows =
   then_ok (passing filter (env_of scope.places.now scope.done.now rows) rows.size) (λ kept. Ok (keep rows kept))
 
-abbrev pub select_groups : syntax-Query → syntax-Select → List binder-Output → runner-Sorting → binder-Scope → runner-Rows → Parsed Table
-select_groups query select named order scope rows =
-  then_ok (bind_groups select.groups named scope) (λ keys.
-  then_ok (bind select.having scope) (λ bound.
+abbrev pub settled_cells : List Cell → Kind → List Cell
+settled_cells cells kind = map (λ cell. settle cell kind) cells
+
+-- ---- Queries that need a row of the query around them
+
+-- Reads the answer of an inner query for the rows around it.
+abbrev pub Reader : Type 0
+Reader = binder-Scope → ℕ → ℕ → Parsed Table
+
+-- Why an expression has to wait for a row, if it does.
+abbrev pub wait_in : Waits → Steps → Option Error
+wait_in _ [] = None
+wait_in waits (it ∷ rest) = elim (wait it.op waits) [ Some error ↦ Some error | None ↦ wait_in waits rest ]
+
+abbrev pub is_some : {T : Type 0} → Option T → Bool
+is_some (Some _) = true
+is_some None = false
+
+abbrev pub any_waits : List Steps → Waits → Bool
+any_waits [] _ = false
+any_waits (steps ∷ rest) waits = is_some (wait_in waits steps) || any_waits rest waits
+
+-- One row of a source, as a table.
+abbrev pub cell_for : List Cell → Option ℕ → Cell
+cell_for cells row = elim row [ Some it ↦ cell_or_null cells it | None ↦ Cell.Null ]
+
+abbrev pub row_columns : Columns → Option ℕ → Columns
+row_columns [] _ = []
+row_columns (column ∷ rest) row =
+  record { name = column.name; kind = column.kind; cells = [ cell_for column.cells row ] } ∷ row_columns rest row
+
+abbrev pub taken_row : List (List (Option ℕ)) → ℕ → ℕ → Option ℕ
+taken_row picks source row = elim (get_elem? picks source) [ Some rows ↦ held rows row | None ↦ None ]
+
+abbrev pub row_tables_from : List (List (Option ℕ)) → ℕ → ℕ → List binder-Place → List Table
+row_tables_from _ _ _ [] = []
+row_tables_from picks row source (place ∷ rest) =
+  table_of (row_columns place.table.now.columns (taken_row picks source row)) ∷ row_tables_from picks row (source + 1) rest
+
+abbrev pub row_tables : List binder-Place → List (List (Option ℕ)) → ℕ → List Table
+row_tables places picks row = row_tables_from picks row 0 places
+
+-- The same names for other tables.
+abbrev pub renamed_from : List Table → ℕ → List binder-Place → List binder-Place
+renamed_from _ _ [] = []
+renamed_from tables source (place ∷ rest) =
+  elim (get_elem? tables source) [
+      Some table ↦ [ record { alias = place.alias; table = record { now = table }; using = place.using } ]
+    | None ↦ [] ] ++ renamed_from tables (source + 1) rest
+
+abbrev pub renamed_places : List binder-Place → List Table → List binder-Place
+renamed_places places tables = renamed_from tables 0 places
+
+abbrev pub literals : List Cell → ℕ → Steps
+literals cells at = map (λ cell. step (syntax-Op.Literal cell) at) cells
+
+-- An answer in the place of the operator that asked for it.
+abbrev pub settled_step : syntax-Op → Table → ℕ → Parsed Steps
+settled_step op table at = elim op [
+    syntax-Op.Exists _ ↦ Ok [ step (syntax-Op.Literal (Cell.Bool (ltb 0 (table_size table)))) at ]
+  | other ↦ cond (eqb (length table.columns) 1) (elim (get_elem? table.columns 0) [
+        None ↦ fault at Problem.ColumnCount
+      | Some column ↦ elim other [
+          syntax-Op.Within _ _ ↦ Ok (literals column.cells at ++ [ step (syntax-Op.In (length column.cells)) at ])
+        | _ ↦ cond (ltb 1 (length column.cells)) (fault at Problem.RowCount) (Ok (typed (cell_or_null column.cells 0) column.kind at)) ] ])
+      (fault at Problem.ColumnCount) ]
+
+abbrev pub filled_step : Reader → binder-Scope → syntax-Step → Parsed Steps
+filled_step read scope it = elim (asks it.op) [
+    None ↦ Ok [ it ]
+  | Some index ↦ elim (waiting scope.waits.now index) [
+      None ↦ Ok [ it ]
+    | Some _ ↦ then_ok (read scope index it.at) (λ table. settled_step it.op table it.at) ] ]
+
+-- An expression with the answers for one row in it.
+abbrev pub answered : Reader → binder-Scope → Steps → Parsed Steps
+answered read scope steps = joined_each (filled_step read scope) steps
+
+-- The scope of an inner query: no tables yet, and one more row around it.
+abbrev pub around : binder-Scope → List (List (Option ℕ)) → ℕ → binder-Scope
+around scope picks row = record {
+  places = record { now = [] }; done = scope.done; values = scope.values; waits = scope.waits;
+  outer = record { now = record { now = renamed_places scope.places.now (row_tables scope.places.now picks row) } ∷ scope.outer.now };
+  may_wait = false }
+
+abbrev pub filled_at : Reader → Steps → binder-Scope → List (List (Option ℕ)) → ℕ → Parsed Steps
+filled_at read steps scope picks row = answered read (around scope picks row) steps
+
+-- An expression's value for one row, with the kind so far.
+abbrev pub late_cell : Reader → Steps → binder-Scope → List (List (Option ℕ)) → ℕ → Option Kind → Parsed (Option Kind × Cell)
+late_cell read steps scope picks row kind = then_ok (filled_at read steps scope picks row) (λ ready.
+  then_ok (infer ready scope) (λ found.
+    elim (join_kinds kind found) [
+        Err problem ↦ fault (place_of steps) problem
+      | Ok wide ↦ then_ok (known (value_of ready (env_of scope.places.now scope.done.now (record { picks = picks; size = 0 })) row))
+          (λ cell. Ok (wide, cell)) ]))
+
+abbrev pub late_cells : Reader → Steps → binder-Scope → List (List (Option ℕ)) → Option Kind → List Cell → List ℕ → Parsed (Option Kind × List Cell)
+late_cells _ _ _ _ kind cells [] = Ok (kind, cells)
+late_cells read steps scope picks kind cells (row ∷ rest) = then_ok (late_cell read steps scope picks row kind) (λ found.
+  late_cells read steps scope picks found.0 (cells ++ [ found.1 ]) rest)
+
+-- Without rows an expression still runs once, with nulls, to check its names.
+abbrev pub first_kind : Reader → Steps → binder-Scope → runner-Rows → Parsed (Option Kind)
+first_kind read steps scope rows = cond (eqb rows.size 0)
+  (then_ok (late_cell read steps scope rows.picks 0 None) (λ found. Ok found.0)) (Ok None)
+
+abbrev pub late_table : Reader → Steps → binder-Scope → runner-Rows → Parsed Table
+late_table read steps scope rows = then_ok (first_kind read steps scope rows) (λ first.
+  then_ok (late_cells read steps scope rows.picks first [] (count_from 0 rows.size)) (λ found.
+    Ok (table_of [ unnamed (or_text found.0) (settled_cells found.1 (or_text found.0)) ])))
+
+abbrev pub is_window : syntax-Op → Bool
+is_window (syntax-Op.Window _ _ _) = true
+is_window _ = false
+
+abbrev pub has_window : Steps → Bool
+has_window [] = false
+has_window (it ∷ rest) = is_window it.op || has_window rest
+
+-- Expressions without waiting queries. Each that had one now reads a table of its own.
+abbrev pub late_from : Reader → binder-Scope → runner-Rows → List Steps → List Table → List Steps → Parsed (List Steps × List Table)
+late_from _ _ _ output tables [] = Ok (output, tables)
+late_from read scope rows output tables (steps ∷ rest) = elim (wait_in scope.waits.now steps) [
+    None ↦ late_from read scope rows (output ++ [ steps ]) tables rest
+  | Some error ↦ cond (has_window steps) (Err error) (then_ok (late_table read steps scope rows) (λ table.
+      late_from read scope rows (output ++ [ [ step (syntax-Op.Column (length scope.places.now + length tables) 0) (place_of steps) ] ])
+        (tables ++ [ table ]) rest)) ]
+
+abbrev pub late_list : Reader → List Steps → binder-Scope → runner-Rows → Parsed (List Steps × List Table)
+late_list read list scope rows = late_from read scope rows [] [] list
+
+unfoldable pub late_passes : Reader → Steps → binder-Scope → List (List (Option ℕ)) → ℕ → Parsed Bool
+late_passes read steps scope picks row = then_ok (filled_at read steps scope picks row) (λ ready.
+  then_ok (is_condition ready scope) (λ _.
+    holds ready (env_of scope.places.now scope.done.now (record { picks = picks; size = 0 })) row))
+
+abbrev pub late_passing_from : Reader → Steps → binder-Scope → List (List (Option ℕ)) → List ℕ → Parsed (List ℕ)
+late_passing_from _ _ _ _ [] = Ok []
+late_passing_from read steps scope picks (row ∷ rest) = then_ok (late_passes read steps scope picks row) (λ is.
+  then_ok (late_passing_from read steps scope picks rest) (λ rows. Ok (cond is (row ∷ rows) rows)))
+
+unfoldable pub first_check : Reader → Steps → binder-Scope → runner-Rows → Parsed ⊤
+first_check read steps scope rows = cond (eqb rows.size 0)
+  (then_ok (filled_at read steps scope rows.picks 0) (λ ready. is_condition ready scope)) (Ok tt)
+
+-- The rows that pass a condition with a waiting query.
+abbrev pub late_passing : Reader → Steps → binder-Scope → runner-Rows → Parsed (List ℕ)
+late_passing read steps scope rows = then_ok (first_check read steps scope rows) (λ _.
+  late_passing_from read steps scope rows.picks (count_from 0 rows.size))
+
+abbrev pub late_kept : Reader → Steps → binder-Scope → runner-Rows → Parsed runner-Rows
+late_kept read filter scope rows = cond (is_some (wait_in scope.waits.now filter))
+  (then_ok (late_passing read filter scope rows) (λ kept. Ok (keep rows kept)))
+  (kept_by filter scope rows)
+
+-- The tables of a query, then those of its waiting expressions.
+abbrev pub more_places : List binder-Place → List Table → List binder-Place
+more_places places tables = places
+  ++ map (λ table. record { alias = record { now = [] }; table = record { now = table }; using = record { now = [] } }) tables
+
+abbrev pub late_picks : ℕ → List Table → List (List (Option ℕ))
+late_picks size tables = map (λ (_ : Table). some_rows size) tables
+
+abbrev pub more_rows : runner-Rows → List Table → runner-Rows
+more_rows rows tables = record { picks = rows.picks ++ late_picks rows.size tables; size = rows.size }
+
+-- Outputs with other steps.
+abbrev pub steps_at : List Steps → ℕ → Steps
+steps_at list index = elim (get_elem? list index) [ Some steps ↦ steps | None ↦ [] ]
+
+abbrev pub restepped : List Steps → ℕ → List binder-Output → List binder-Output
+restepped _ _ [] = []
+restepped list index (it ∷ rest) = record { steps = steps_at list index; name = it.name } ∷ restepped list (index + 1) rest
+
+-- Settle the outputs and sort keys that wait for a row, then finish.
+abbrev pub late_finish : Reader → List binder-Output → runner-Sorting → Bool → syntax-Query → binder-Scope → runner-Rows → Parsed Table
+late_finish read named order distinct query scope rows =
+  let steps = steps_of named in
+  cond (any_waits steps scope.waits.now || any_waits order.steps scope.waits.now)
+    (then_ok (late_list read (steps ++ order.steps) scope rows) (λ found.
+      finish (restepped (take (length steps) found.0) 0 named)
+        (record { steps = drop (length steps) found.0; directions = order.directions })
+        distinct query (scope_of (more_places scope.places.now found.1) scope) (more_rows rows found.1)))
+    (finish named order distinct query scope rows)
+
+abbrev pub summary_parts : List syntax-Summary → binder-Scope → Parsed (List Steps × List Steps)
+summary_parts [] _ = Ok ([], [])
+summary_parts (summary ∷ rest) scope =
+  then_ok (bind_input summary.input scope summary.at) (λ input. then_ok (bind summary.filter scope) (λ filter.
+  then_ok (summary_parts rest scope) (λ more. Ok (input ∷ more.0, filter ∷ more.1))))
+
+-- The steps of each aggregate: all inputs, then all filters.
+abbrev pub summary_steps : List syntax-Summary → binder-Scope → Parsed (List Steps)
+summary_steps summaries scope = then_ok (summary_parts summaries scope) (λ parts. Ok (parts.0 ++ parts.1))
+
+abbrev pub resummed : List Steps → ℕ → ℕ → List syntax-Summary → List syntax-Summary
+resummed _ _ _ [] = []
+resummed list count index (summary ∷ rest) =
+  record { total = summary.total; distinct = summary.distinct; input = steps_at list index; filter = steps_at (drop count list) index; at = summary.at }
+    ∷ resummed list count (index + 1) rest
+
+-- Settle the keys and aggregates that wait for a row, then group.
+abbrev pub late_groups : Reader → List Steps → List (List ℕ) → syntax-Query → binder-Scope → runner-Rows → Parsed (Table × ℕ)
+late_groups read keys sets query scope rows = then_ok (summary_steps query.summaries (opened scope)) (λ more.
+  cond (any_waits keys scope.waits.now || any_waits more scope.waits.now)
+    (then_ok (late_list read (keys ++ more) scope rows) (λ found.
+      group_table (take (length keys) found.0) sets (resummed (drop (length keys) found.0) (length query.summaries) 0 query.summaries)
+        (scope_of (more_places scope.places.now found.1) scope) (more_rows rows found.1) query.at))
+    (group_table keys sets query.summaries scope rows query.at))
+
+-- The keys that are columns of one source, by their own names.
+abbrev pub own_column : Columns → ℕ → Table → ℕ → Steps → Columns
+own_column columns source groups index steps = elim (sole steps) [
+    Some op ↦ elim op.now [
+        syntax-Op.Column from column ↦ cond (eqb from source)
+          (elim (get_elem? columns column) [
+              None ↦ []
+            | Some it ↦ elim (get_elem? groups.columns index) [
+                None ↦ []
+              | Some key ↦ [ record { name = it.name; kind = key.kind; cells = key.cells } ] ] ]) []
+      | _ ↦ [] ]
+  | None ↦ [] ]
+
+abbrev pub own_columns : Columns → ℕ → Table → ℕ → List Steps → Columns
+own_columns _ _ _ _ [] = []
+own_columns columns source groups index (steps ∷ rest) =
+  own_column columns source groups index steps ++ own_columns columns source groups (index + 1) rest
+
+-- For a subquery after GROUP BY, each source has only the columns that are keys.
+abbrev pub key_tables : List Steps → Table → ℕ → List binder-Place → List Table
+key_tables _ _ _ [] = []
+key_tables keys groups source (place ∷ rest) =
+  table_of (own_columns place.table.now.columns source groups 0 keys) ∷ key_tables keys groups (source + 1) rest
+
+abbrev pub group_places : Table → List binder-Place → List Table → List binder-Place
+group_places groups places tables =
+  record { alias = record { now = [] }; table = record { now = groups }; using = record { now = [] } } ∷ renamed_places places tables
+
+abbrev pub same_rows : ℕ → ℕ → runner-Rows
+same_rows sources size = record { picks = map (λ _. some_rows size) (count_from 0 sources); size = size }
+
+-- The keys by the names of their sources, if anything after GROUP BY waits for a row.
+abbrev pub named_keys : List Steps → Steps → List binder-Output → List Steps → binder-Scope → Table → List Table
+named_keys keys having found order scope groups =
+  cond (is_some (wait_in scope.waits.now having) || any_waits (steps_of found) scope.waits.now || any_waits order scope.waits.now)
+    (key_tables keys groups 0 scope.places.now) []
+
+-- Filter and finish the groups.
+unfoldable pub group_rows : Reader → syntax-Query → syntax-Select → Steps → List binder-Output → runner-Sorting → binder-Scope → ℕ → Parsed Table
+group_rows read query select having found order scope size =
+  then_ok (cond (is_some (wait_in scope.waits.now having)) (Ok tt) (is_condition having scope)) (λ _.
+  then_ok (late_kept read having scope (same_rows (length scope.places.now) size)) (λ kept.
+    late_finish read found order select.distinct query scope kept))
+
+abbrev pub select_groups : Reader → syntax-Query → syntax-Select → List binder-Output → runner-Sorting → binder-Scope → runner-Rows → Parsed Table
+select_groups read query select named order scope rows =
+  then_ok (bind_groups select.groups named (opened scope)) (λ keys.
+  then_ok (bind select.having (opened scope)) (λ bound.
   then_ok (regroup bound keys) (λ having.
   then_ok (regroup_outputs named keys) (λ found.
   then_ok (regroup_all order.steps keys) (λ steps.
-  then_ok (group_table keys select.sets query.summaries scope rows query.at) (λ groups.
-    let after = scope_of (one_place groups.0) scope in
-    then_ok (is_condition having after) (λ _.
-    then_ok (kept_by having after (one_source groups.1)) (λ kept.
-      finish found (record { steps = steps; directions = order.directions }) select.distinct query after kept))))))))
+  then_ok (late_groups read keys select.sets query scope rows) (λ groups.
+    group_rows read query select having found (record { steps = steps; directions = order.directions })
+      (scope_of (group_places groups.0 scope.places.now (named_keys keys having found steps scope groups.0)) scope) groups.1))))))
 
-abbrev pub answer_rows : syntax-Query → syntax-Select → List binder-Output → runner-Sorting → binder-Scope → runner-Rows → Parsed Table
-answer_rows query select named order scope rows =
+abbrev pub answer_rows : Reader → syntax-Query → syntax-Select → List binder-Output → runner-Sorting → binder-Scope → runner-Rows → Parsed Table
+answer_rows read query select named order scope rows =
   cond (is_grouped select.having query.summaries select.groups || not (is_empty select.sets))
-    (select_groups query select named order scope rows)
-    (finish named order select.distinct query scope rows)
+    (select_groups read query select named order scope rows)
+    (late_finish read named order select.distinct query scope rows)
 
-abbrev pub select_from : Text → syntax-Query → syntax-Select → binder-Scope → ℕ → Parsed Table
-select_from sql query select scope limit =
-  then_ok (condition select.filter scope) (λ filter.
-  then_ok (outputs sql select.items scope) (λ named.
-  then_ok (join_all select.sources scope.places.now scope limit) (λ joined.
-  then_ok (kept_by filter scope joined) (λ rows.
-  then_ok (sorting query.orders named scope) (λ order. answer_rows query select named order scope rows)))))
+abbrev pub select_from : Reader → runner-Job → syntax-Query → syntax-Select → binder-Scope → Parsed Table
+select_from read job query select scope =
+  then_ok (bind select.filter (opened scope)) (λ filter.
+  then_ok (cond (is_some (wait_in scope.waits.now filter)) (Ok tt) (is_condition filter scope)) (λ _.
+  then_ok (outputs job.sql.now select.items (opened scope)) (λ named.
+  then_ok (join_all select.sources scope.places.now scope job.max_pairs) (λ joined.
+  then_ok (late_kept read filter scope joined) (λ rows.
+  then_ok (sorting query.orders named (opened scope)) (λ order. answer_rows read query select named order scope rows))))))
 
-abbrev pub select_rows : Text → syntax-Query → syntax-Select → binder-Scope → List Table → ℕ → Parsed Table
-select_rows sql query select given tables limit =
-  then_ok (places select.sources tables given.done.now) (λ found. select_from sql query select (scope_of found given) limit)
+-- A table in FROM can't wait for a row.
+abbrev pub source_wait : Waits → List syntax-Source → Option Error
+source_wait _ [] = None
+source_wait waits (source ∷ rest) = elim source.origin [
+    syntax-Origin.Named _ ↦ source_wait waits rest
+  | syntax-Origin.Query index ↦ elim (waiting waits index) [ Some error ↦ Some error | None ↦ source_wait waits rest ] ]
+
+abbrev pub select_rows : Reader → runner-Job → syntax-Query → syntax-Select → binder-Scope → Parsed Table
+select_rows read job query select given = elim (source_wait given.waits.now select.sources) [
+    Some error ↦ Err error
+  | None ↦ then_ok (places select.sources job.tables.now given.done.now) (λ found. select_from read job query select (scope_of found given)) ]
 
 -- Set operations
-
-abbrev pub settled_cells : List Cell → Kind → List Cell
-settled_cells cells kind = map (λ cell. settle cell kind) cells
 
 -- Keep a column's kind open until the first typed value. An integer may
 -- widen to a float when a later row requires it.
@@ -805,14 +1062,18 @@ whole_table table query given =
     (then_ok (sorting query.orders found scope) (λ order. finish found order false query scope (one_source (table_size table))))
     (fault query.at Problem.MisplacedAggregate)
 
-abbrev pub body_answer : Text → syntax-Query → binder-Scope → List Table → ℕ → Parsed Table
-body_answer sql query scope tables limit = elim query.body [
-    syntax-Body.Select it ↦ select_rows sql query it scope tables limit
+-- The answer of a query that this one takes whole.
+abbrev pub part_answer : binder-Scope → ℕ → ℕ → Parsed Table
+part_answer scope index at = elim (waiting scope.waits.now index) [ Some error ↦ Err error | None ↦ table_at scope.done.now index at ]
+
+abbrev pub body_answer : Reader → runner-Job → syntax-Query → binder-Scope → Parsed Table
+body_answer read job query scope = elim query.body [
+    syntax-Body.Select it ↦ select_rows read job query it scope
   | syntax-Body.Values rows ↦ then_ok (inline_table rows scope query.at) (λ table. whole_table table query scope)
-  | syntax-Body.Whole index ↦ then_ok (table_at scope.done.now index query.at) (λ table. whole_table table query scope)
+  | syntax-Body.Whole index ↦ then_ok (part_answer scope index query.at) (λ table. whole_table table query scope)
   | syntax-Body.Combine op left right ↦
-      then_ok (table_at scope.done.now left query.at) (λ first.
-      then_ok (table_at scope.done.now right query.at) (λ second.
+      then_ok (part_answer scope left query.at) (λ first.
+      then_ok (part_answer scope right query.at) (λ second.
       then_ok (combine op first second query.at) (λ table. whole_table table query scope))) ]
 
 -- CTE aliases replace only the result names, after ORDER BY and LIMIT.
@@ -830,17 +1091,41 @@ cte_result table query = cond (is_empty query.aliases) (Ok table)
     (Ok (table_of (relabeled_from query.aliases 0 table.columns)))
     (fault query.at Problem.ColumnCount))
 
-abbrev pub query_answer : Text → syntax-Query → binder-Scope → List Table → ℕ → Parsed Table
-query_answer sql query scope tables limit = then_ok (body_answer sql query scope tables limit) (λ table. cte_result table query)
+abbrev pub query_answer : Reader → runner-Job → syntax-Query → binder-Scope → Parsed Table
+query_answer read job query scope = then_ok (body_answer read job query scope) (λ table. cte_result table query)
 
--- Every query's answer, in order.
-abbrev pub answers_from : Text → List Table → List Cell → ℕ → List Table → List syntax-Query → Parsed (List Table)
-answers_from _ _ _ _ done [] = Ok done
-answers_from sql tables values limit done (query ∷ rest) =
-  then_ok (query_answer sql query (record { places = record { now = [] }; done = record { now = done }; values = record { now = values } }) tables limit) (λ table.
-    answers_from sql tables values limit (done ++ [ table ]) rest)
+-- Inner queries that nest at most this deeply.
+unfoldable pub answers : runner-Job → ℕ → Reader
+answers _ zero _ _ at = fault at Problem.TooDeep
+answers job (suc level) scope index at = elim (get_elem? job.queries.now index) [
+    None ↦ fault at Problem.UnknownTable
+  | Some query ↦ query_answer (answers job level) job query scope ]
+
+-- An inner query that doesn't know a column waits for the rows around it.
+abbrev pub kept_answer : syntax-Query → Parsed Table → Parsed (Table × Option Error)
+kept_answer _ (Ok table) = Ok (table, None)
+kept_answer query (Err error) = cond (query.inner && is_unknown error) (Ok (table_of [], Some error)) (Err error)
+
+abbrev pub first_scope : List Table → Waits → List Cell → binder-Scope
+first_scope done waits values = record { places = record { now = [] }; done = record { now = done }; values = record { now = values };
+  waits = record { now = waits }; outer = record { now = [] }; may_wait = false }
+
+-- The answer of a query without rows around it.
+unfoldable pub first_answer : runner-Job → List Cell → List Table → Waits → syntax-Query → Parsed (Table × Option Error)
+first_answer job values done waits query =
+  kept_answer query (query_answer (answers job (length job.queries.now)) job query (first_scope done waits values))
+
+-- Every query's answer, in order, and why some have none yet.
+abbrev pub answers_from : runner-Job → List Cell → List Table → Waits → List syntax-Query → Parsed (List Table)
+answers_from _ _ done _ [] = Ok done
+answers_from job values done waits (query ∷ rest) =
+  then_ok (first_answer job values done waits query) (λ found.
+    answers_from job values (done ++ [ found.0 ]) (waits ++ [ found.1 ]) rest)
+
+abbrev pub job_of : Text → List syntax-Query → List Table → ℕ → runner-Job
+job_of sql queries tables limit = record { sql = record { now = sql }; queries = record { now = queries }; tables = record { now = tables }; max_pairs = limit }
 
 -- The last query's answer is the result.
 abbrev pub run : Text → List syntax-Query → List Table → List Cell → ℕ → Parsed Table
-run sql queries tables values limit = then_ok (answers_from sql tables values limit [] queries) (λ done.
+run sql queries tables values limit = then_ok (answers_from (job_of sql queries tables limit) values [] [] queries) (λ done.
   elim (get_elem? done (length done - 1)) [ Some table ↦ Ok table | None ↦ fault 0 (Problem.Expected Wanted.Select) ])

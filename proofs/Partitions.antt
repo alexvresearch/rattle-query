@@ -338,7 +338,7 @@ weigh-in-order f (row ∷ rest) =
     ∙ weigh-same (λ i. weight-at f (row ∷ rest) (i + 1)) (weight-at f rest) (λ i. grind auto) (count_from 0 (length rest))
     ∙ weigh-in-order f rest)
 
-counted : (start size : ℕ) → length (count_from start size) ≡ size
+pub counted : (start size : ℕ) → length (count_from start size) ≡ size
 counted _ zero = refl
 counted start (suc size) = let rest = counted (start + 1) size in grind (auto, rest)
 

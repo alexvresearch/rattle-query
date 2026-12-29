@@ -17,7 +17,7 @@ what a complete `SELECT` covers.
 | Windows | [`LAG` and `LEAD`](docs/README.md#previous-and-next-values) with per-row offsets and defaults | Same window clauses as rankings. No negative offsets |
 | Rankings | [`ROW_NUMBER`, `RANK` and `DENSE_RANK`](docs/README.md#window-rankings) | Standalone `SELECT` items. One partition expression and one order expression |
 | Common table expressions | [`WITH name(columns) AS (query)`](docs/README.md#name-the-columns-of-a-common-table-expression) | One distinct name per output column |
-| Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value | An inner query can't use the outer row. No `WITH RECURSIVE` |
+| Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value, and [with the outer row](docs/README.md#subqueries) | Not with the outer row in `FROM`, `ON` or a set operation. No `WITH RECURSIVE` |
 | Sets | [`UNION`, `INTERSECT` and `EXCEPT`](docs/README.md#set-operations), each with or without `ALL` | Both sides need the same number of columns |
 | Types | 64-bit integers and floats, text, booleans, [dates and UTC times](docs/README.md#dates-and-times) | No decimals or intervals |
 | Text | [Find text with `INSTR`](docs/README.md#functions) and trim character sets with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
@@ -30,8 +30,8 @@ what a complete `SELECT` covers.
 ## Next
 
 1. Multiple window keys and incremental running aggregates.
-2. Subqueries that use the outer row.
-3. More functions and aggregates.
+2. More functions and aggregates.
+3. Fixed-scale decimals.
 
 ## Not planned
 

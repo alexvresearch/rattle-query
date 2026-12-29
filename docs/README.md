@@ -441,7 +441,29 @@ SELECT name, score - (SELECT AVG(score) FROM people) FROM people
 SELECT total FROM (SELECT SUM(cents) AS total FROM invoices GROUP BY shop) AS shops
 ```
 
-A subquery runs once, before the query around it, and can't use the outer row.
+A subquery that uses only its own tables runs once, before the query around it.
+
+On `main`, a subquery used as a value or in `IN` or `EXISTS` can also use the
+row around it:
+
+```sql
+SELECT name FROM people AS p WHERE score = (SELECT MAX(score) FROM people WHERE team = p.team)
+SELECT id FROM teams WHERE NOT EXISTS (SELECT 1 FROM people WHERE people.team = teams.id)
+```
+
+- It then runs once for every row that reaches it, so its cost grows with the
+  rows on both sides. A join or an `IN` that runs once is faster on large tables.
+- A name belongs to the nearest query that has it. Use an alias when an inner
+  table has a column of the same name.
+- It works in `WHERE`, `SELECT`, `GROUP BY`, `HAVING`, `ORDER BY` and inside
+  aggregates. After `GROUP BY` it can use the columns that are keys.
+- It can't use an outer row from `FROM`, `ON`, `LIMIT` or a window function, or
+  as one side of a set operation. The name is then an `UnknownColumn`.
+- More than one row as a value is a `RowCount` error, where SQLite takes the first.
+- Without outer rows it runs once with nulls, so a wrong name is still an error.
+- An aggregate whose input has only outer columns is a `MisplacedAggregate`
+  error. In SQL it would belong to the outer query.
+- The pair limit counts for each run of an inner join, not for all runs together.
 
 `IN` and `NOT IN` look values up in an index that each run builds from the
 subquery's result. Small integers from zero up get a table of flags. On `main`,

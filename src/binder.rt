@@ -26,6 +26,42 @@ pub(crate) struct Scope<'a> {
     /// The answers of the queries before this one.
     pub done: &'a [Table],
     pub values: &'a [Cell],
+    /// Why each of those queries has no answer yet: it needs a row of a query around it.
+    pub waits: &'a [Option<Error>],
+    /// The rows around this query, one row in each table, from the nearest query out.
+    pub outer: &'a [&'a [Place<'a>]],
+    /// Whether a query without an answer may stay in an expression.
+    pub may_wait: bool,
+}
+
+/// The same scope with other tables.
+pub(crate) fn placed<'a>(places: &'a [Place<'a>], scope: Scope<'a>) -> Scope<'a>
+    ensures { result ≡ specs.scope_of places.now scope }
+{
+    Scope { places, done: scope.done, values: scope.values, waits: scope.waits, outer: scope.outer, may_wait: scope.may_wait }
+}
+
+/// The same scope, where a query without an answer may stay in an expression.
+pub(crate) fn opened<'a>(scope: Scope<'a>) -> Scope<'a>
+    ensures { result ≡ specs.opened scope }
+{
+    Scope { places: scope.places, done: scope.done, values: scope.values, waits: scope.waits, outer: scope.outer, may_wait: true }
+}
+
+/// The same scope without the rows around the query.
+fn local<'a>(scope: Scope<'a>) -> Scope<'a>
+    ensures { result ≡ specs.local scope }
+{
+    Scope { places: scope.places, done: scope.done, values: scope.values, waits: scope.waits, outer: &[], may_wait: scope.may_wait }
+}
+
+pub(crate) fn waiting(waits: &[Option<Error>], index: usize) -> Option<Error>
+    ensures { result ≡ specs.waiting waits.now index }
+{
+    match pick(waits, index) {
+        Some(it) => it.clone(),
+        None => None,
+    }
 }
 
 pub(crate) fn fault<T>(at: usize, problem: Problem) -> Result<T, Error>
@@ -156,13 +192,123 @@ fn only(op: Op, at: usize) -> Vec<Step>
     vec![Step { op, at }]
 }
 
+/// A known value. A null keeps the kind of its column, except for text.
+pub(crate) fn typed(cell: &Cell, kind: Kind, at: usize) -> Vec<Step>
+    ensures { result ≡ specs.typed cell.now kind at }
+{
+    let bare = match kind { Kind::Text => true, _ => false };
+    let mut steps = only(Op::Literal(cell.clone()), at);
+    if kind_of(cell).is_none() && !bare { steps.push(Step { op: Op::Cast(kind), at }); }
+    steps
+}
+
+/// The only cell of a column in a table with one row.
+fn outer_cell(places: &[Place<'_>], source: usize, column: usize, at: usize) -> Vec<Step>
+    ensures { result ≡ specs.outer_cell places.now at (source, column) }
+{
+    if let Some(place) = pick(places, source) {
+        if let Some(it) = pick(&place.table.columns, column) {
+            if let Some(cell) = pick(&it.cells, 0) { return typed(cell, it.kind, at); }
+        }
+    }
+    only(Op::Literal(Cell::Null), at)
+}
+
+fn outer_cells(places: &[Place<'_>], found: &[(usize, usize)], at: usize) -> Vec<Step>
+    ensures { result ≡ specs.outer_cells places.now found.now at }
+{
+    let mut steps = Vec::new();
+    for column in found {
+        let mut more = outer_cell(places, column.0, column.1, at);
+        steps.append(&mut more);
+    }
+    if found.len() > 1 { steps.push(Step { op: Op::Call(Function::Coalesce, found.len()), at }); }
+    steps
+}
+
+pub(crate) fn is_unknown(error: &Error) -> bool
+    ensures { result ≡ specs.is_unknown error.now }
+{
+    match error.problem { Problem::UnknownColumn => true, _ => false }
+}
+
+/// The value of a name in the nearest query around this one that has it.
+fn outer_name(outer: &[&[Place<'_>]], table: Option<&String>, name: &str, at: usize) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.outer_name (specs.seen_places outer.now) table name.now at }
+{
+    for places in outer {
+        match resolve(places, table, name, at) {
+            Ok(found) => return Ok(outer_cells(places, &found, at)),
+            Err(error) => if !is_unknown(&error) { return Err(error); },
+        }
+    }
+    fault(at, Problem::UnknownColumn)
+}
+
+/// The steps for a name, which may belong to a query around this one.
+fn name_steps(scope: Scope<'_>, table: Option<&String>, name: &str, at: usize) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.name_steps scope table name.now at }
+{
+    match resolve(scope.places, table, name, at) {
+        Ok(found) => Ok(columns_of(&found, at)),
+        Err(error) => if is_unknown(&error) { outer_name(scope.outer, table, name, at) } else { Err(error) },
+    }
+}
+
+/// Whether all names here belong to queries around this one, and there are some.
+fn only_outer(steps: &[Step], places: &[Place<'_>]) -> bool
+    ensures { result ≡ specs.only_outer places.now false steps.now }
+{
+    let mut any = false;
+    for step in steps {
+        if let Op::Name(table, name) = &step.op {
+            if resolve(places, table.as_ref(), name.as_str(), step.at).is_ok() { return false; }
+            any = true;
+        }
+    }
+    any
+}
+
+/// The input of an aggregate. In SQL, one that uses only outer columns belongs to the outer query,
+/// so it is an error here.
+pub(crate) fn bind_input(steps: &[Step], scope: Scope<'_>, at: usize) -> Result<Vec<Step>, Error>
+    ensures { result ≡ specs.bind_input steps.now scope at }
+{
+    let bound = bind(steps, scope)?;
+    if only_outer(steps, scope.places) { return fault(at, Problem::MisplacedAggregate); }
+    Ok(bound)
+}
+
+/// The query that an operator needs an answer from.
+pub(crate) fn asks(op: &Op) -> Option<usize>
+    ensures { result ≡ specs.asks op.now }
+{
+    match op {
+        Op::Scalar(index) => Some(*index),
+        Op::Exists(index) => Some(*index),
+        Op::Within(index, _) => Some(*index),
+        _ => None,
+    }
+}
+
+/// Why an operator has to wait for a row, if it does.
+pub(crate) fn wait(op: &Op, waits: &[Option<Error>]) -> Option<Error>
+    ensures { result ≡ specs.wait op.now waits.now }
+{
+    match asks(op) {
+        Some(index) => waiting(waits, index),
+        None => None,
+    }
+}
+
 /// The steps that replace one step.
 fn bind_step(step: &Step, scope: Scope<'_>) -> Result<Vec<Step>, Error>
     ensures { result ≡ specs.bind_step step.now scope }
 {
     let at = step.at;
+    if let Some(error) = wait(&step.op, scope.waits) { return if scope.may_wait { Ok(vec![step.clone()]) } else { Err(error) }; }
     match &step.op {
-        Op::Name(table, name) => Ok(columns_of(&resolve(scope.places, table.as_ref(), name.as_str(), at)?, at)),
+        Op::Name(table, name) => name_steps(scope, table.as_ref(), name.as_str(), at),
         Op::Parameter(index) => match pick(scope.values, *index) {
             Some(cell) => {
                 if !crate::cells::in_range(cell) { return fault(at, Problem::Overflow); }
@@ -509,7 +655,7 @@ pub(crate) struct Output {
 }
 
 /// The only step's operator, or None if there are several.
-fn sole(steps: &[Step]) -> Option<&Op>
+pub(crate) fn sole(steps: &[Step]) -> Option<&Op>
     ensures { result ≡ specs.sole steps.now }
 {
     if steps.len() != 1 { return None; }
@@ -648,19 +794,17 @@ pub(crate) fn bind_order(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -
     }
 }
 
-/// Bind an expression of GROUP BY: a position, or a column before an output's name.
+/// Bind an expression of GROUP BY: a position, or a column of this query, then an output's name.
 fn bind_group(steps: &[Step], outputs: &[Output], scope: Scope<'_>) -> Result<Vec<Step>, Error>
     ensures { result ≡ specs.bind_group steps.now outputs.now scope }
 {
     if let Some(Op::Literal(Cell::Int(position))) = sole(steps) { return output_at(outputs, *position, place_of(steps)); }
-    match bind(steps, scope) {
+    let Some(Op::Name(None, name)) = sole(steps) else { return bind(steps, scope); };
+    match bind(steps, local(scope)) {
         Ok(bound) => Ok(bound),
-        Err(error) => match sole(steps) {
-            Some(Op::Name(None, name)) => match output_named(outputs, name.as_str()) {
-                Some(found) => Ok(found),
-                None => Err(error),
-            },
-            _ => Err(error),
+        Err(_) => match output_named(outputs, name.as_str()) {
+            Some(found) => Ok(found),
+            None => bind(steps, scope),
         },
     }
 }

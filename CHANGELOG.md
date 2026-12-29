@@ -9,6 +9,9 @@
   `Cell::Timestamp`, as [dates.rt](examples/dates.rt) does. `cell.to_text()`
   works for both.
 
+- [Subqueries can use the row around them](docs/README.md#subqueries), as a
+  value and in `IN` and `EXISTS`. Before, these gave `UnknownColumn`.
+
 - Subtotals with [`ROLLUP`, `GROUPING SETS` and `GROUPING`](docs/README.md#subtotals).
 
 - [`INTERSECT ALL` and `EXCEPT ALL`](docs/README.md#set-operations) count the

@@ -55,6 +55,8 @@ nulls and errors.
 
 [Sorting](proofs/Sorting.antt) proves that sorting the keys with their row
 numbers gives the order that filing each row under its key gives.
+[Around](proofs/Around.antt) proves that a subquery with an outer row gives the
+answer that its specification describes, however deeply queries nest.
 [Shortcuts](proofs/Shortcuts.antt) proves that the direct paths for a first
 table, an empty filter, an answer in its own order and an operator with simple
 operands give what the general rules give.

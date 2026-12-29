@@ -101,6 +101,8 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | --- | --- | --- | --- |
 | `SELECT (SELECT MAX(n) FROM t), EXISTS (SELECT 1 FROM t WHERE n = 6)` | `7, false` | 0.1.0 | Same |
 | `SELECT (SELECT n FROM t)` | `RowCount at 7` | 0.1.0 | `5` |
+| `SELECT id FROM t AS a WHERE EXISTS (SELECT 1 FROM t AS b WHERE b.n = a.n AND b.id <> a.id)` | `1; 3` | main | Same |
+| `SELECT id, (SELECT COUNT(*) FROM t AS b WHERE b.n < a.n) FROM t AS a ORDER BY id LIMIT 2` | `1, 0; 2, 0` | main | Same |
 | `WITH big AS (SELECT * FROM t WHERE n > 5) SELECT id FROM big` | `4` | 0.1.0 | Same |
 | `WITH v(a, b) AS (VALUES (1, 'x'), (2, 'y')) SELECT b FROM v` | `x; y` | 0.2.0 | Same |
 

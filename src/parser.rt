@@ -489,13 +489,36 @@ fn nested(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize)
     Ok((moved(inside, end), index))
 }
 
+/// Note that an expression uses this query.
+fn marked(queries: Vec<Query>, index: usize) -> Vec<Query>
+    ensures { result ≡ specs.marked_from index 0 queries }
+{
+    let mut output = Vec::with_capacity(queries.len());
+    let mut place = 0usize;
+    for query in queries {
+        let Query { aliases, body, summaries, orders, limit, offset, at, inner } = query;
+        output.push(Query { aliases, body, summaries, orders, limit, offset, at, inner: inner || place == index });
+        place += 1;
+    }
+    output
+}
+
+/// A query in an expression, up to and with its closing parenthesis.
+fn asked(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
+    ensures { result ≡ specs.parse_asked tokens.now (specs.readers tokens.now depth) from }
+{
+    let (inside, index) = nested(tokens, depth, from)?;
+    let Draft { at, steps, summaries, queries, names, parameters } = inside;
+    Ok((Draft { at, steps, summaries, queries: marked(queries, index), names, parameters }, index))
+}
+
 /// After IN: a list or a query in parentheses.
 fn among(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
     ensures { result ≡ specs.parse_among tokens.now (specs.readers tokens.now depth) at from }
 {
     let start = want_mark(tokens, from.at, Mark::Open, Wanted::Open)?;
     if is_query(tokens, start) {
-        let (inside, index) = nested(tokens, depth, moved(from, start))?;
+        let (inside, index) = asked(tokens, depth, moved(from, start))?;
         return Ok(push(inside, Op::Within(index, None), at));
     }
     let (inside, count) = list(tokens, depth, moved(from, start))?;
@@ -554,7 +577,7 @@ fn signed(tokens: &[Lexeme], depth: usize, mark: Mark, from: Draft) -> Result<Dr
         }
         Mark::Open => {
             if is_query(tokens, one) {
-                let (inside, index) = nested(tokens, depth, moved(from, one))?;
+                let (inside, index) = asked(tokens, depth, moved(from, one))?;
                 return Ok(push(inside, Op::Scalar(index), at));
             }
             let inside = expression(tokens, depth, 0, moved(from, one))?;
@@ -581,7 +604,7 @@ fn worded(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<Draf
         }
         Key::Exists => {
             let start = want_mark(tokens, one, Mark::Open, Wanted::Open)?;
-            let (inside, index) = nested(tokens, depth, moved(from, start))?;
+            let (inside, index) = asked(tokens, depth, moved(from, start))?;
             Ok(push(inside, Op::Exists(index), at))
         }
         Key::Case => cases(tokens, depth, at, moved(from, one)),
@@ -898,7 +921,7 @@ fn seal(draft: Draft, body: Body, orders: Vec<Order>, limit: Vec<Step>, offset: 
     let (draft, summaries) = with_summaries(draft, Vec::new());
     let mut draft = draft;
     let index = draft.queries.len();
-    draft.queries.push(Query { body, summaries, orders, limit, offset, at, aliases });
+    draft.queries.push(Query { body, summaries, orders, limit, offset, at, aliases, inner: false });
     (draft, index)
 }
 
