@@ -82,7 +82,11 @@ pub(crate) struct Step {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub(crate) enum Total { Rows, Count, Sum, Avg, Min, Max, BoolAnd, BoolOr }
+pub(crate) enum Total {
+    Rows, Count, Sum, Avg, Min, Max, BoolAnd, BoolOr,
+    /// Whether a grouping set leaves a key out.
+    Grouping,
+}
 
 #[derive(Clone, Debug, Drop)]
 pub(crate) struct Summary {
@@ -142,6 +146,8 @@ pub(crate) struct Select {
     pub sources: Vec<Source>,
     pub filter: Vec<Step>,
     pub groups: Vec<Vec<Step>>,
+    /// The numbers of the keys in each grouping set. Empty if there is one set with all keys.
+    pub sets: Vec<Vec<usize>>,
     pub having: Vec<Step>,
 }
 

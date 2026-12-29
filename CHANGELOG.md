@@ -2,6 +2,8 @@
 
 ## Unreleased on main
 
+- Subtotals with [`ROLLUP`, `GROUPING SETS` and `GROUPING`](docs/README.md#subtotals).
+
 - [`INTERSECT ALL` and `EXCEPT ALL`](docs/README.md#set-operations) count the
   copies of a row.
 

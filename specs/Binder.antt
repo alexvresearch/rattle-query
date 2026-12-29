@@ -459,6 +459,15 @@ key_from steps best size index (key ∷ rest) =
 abbrev pub key_at : Steps → List Steps → Option (ℕ × ℕ)
 key_at steps keys = key_from steps None 0 0 keys
 
+abbrev pub number_from : ℕ → List Steps → Steps → Option ℕ
+number_from _ [] _ = None
+number_from index (key ∷ rest) wanted =
+  cond (eqb (length key) (length wanted) && starts_with wanted key) (Some index) (number_from (index + 1) rest wanted)
+
+-- The number of the first key with the same steps.
+abbrev pub key_place : List Steps → Steps → Option ℕ
+key_place keys wanted = number_from 0 keys wanted
+
 abbrev pub regroup_op : List Steps → syntax-Step → Parsed syntax-Step
 regroup_op keys it = elim it.op [
     syntax-Op.Column _ _ ↦ fault it.at Problem.NotGrouped

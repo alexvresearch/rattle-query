@@ -753,6 +753,7 @@ fn call(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
     let at = offset(tokens, place);
     let name = word(tokens, place);
     let inside = next(tokens, next(tokens, place));
+    if same(name.as_str(), "GROUPING") { return indicator(tokens, depth, at, moved(from, inside)); }
     match total_named(name.as_str()) {
         Some(total) => aggregate(tokens, depth, total, at, moved(from, inside)),
         None => match function_named(name.as_str()) {
@@ -810,6 +811,15 @@ fn aggregate(tokens: &[Lexeme], depth: usize, total: Total, at: usize, from: Dra
     let (draft, input) = plain(tokens, depth, moved(from, start))?;
     let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
     filtered(tokens, depth, total, distinct, input, at, moved(draft, end))
+}
+
+/// GROUPING's key.
+fn indicator(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_indicator tokens.now (specs.readers tokens.now depth) at from }
+{
+    let (draft, input) = plain(tokens, depth, from)?;
+    let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
+    Ok(summed(moved(draft, end), Summary { total: Total::Grouping, distinct: false, input, filter: Vec::new(), at }))
 }
 
 /// An aggregate's optional FILTER (WHERE …).
@@ -1080,9 +1090,9 @@ fn core(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), E
     let (draft, items) = items(tokens, depth, moved(from, start))?;
     let (draft, sources) = sources(tokens, depth, draft)?;
     let (draft, filter) = clause(tokens, depth, Key::Where, draft)?;
-    let (draft, groups) = grouping(tokens, depth, draft)?;
+    let (draft, (groups, sets)) = grouping(tokens, depth, draft)?;
     let (draft, having) = having(tokens, depth, draft)?;
-    Ok((draft, Body::Select(Select { distinct, items, sources, filter, groups, having })))
+    Ok((draft, Body::Select(Select { distinct, items, sources, filter, groups, sets, having })))
 }
 
 fn items(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Item>), Error>
@@ -1438,12 +1448,94 @@ fn column_names(tokens: &[Lexeme], start: usize, unique: bool) -> Result<(usize,
 }
 
 /// An optional GROUP BY.
-fn grouping(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Vec<Step>>), Error>
+fn grouping(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, (Vec<Vec<Step>>, Vec<Vec<usize>>)), Error>
     ensures { result ≡ specs.parse_grouping tokens.now (specs.readers tokens.now depth) from }
 {
-    if !is_key(tokens, from.at, Key::Group) { return Ok((from, Vec::new())); }
+    if !is_key(tokens, from.at, Key::Group) { return Ok((from, (Vec::new(), Vec::new()))); }
     let start = want_key(tokens, next(tokens, from.at), Key::By, Wanted::By)?;
-    plain_list(tokens, depth, moved(from, start))
+    let one = next(tokens, start);
+    let two = next(tokens, one);
+    if same(word(tokens, start).as_str(), "ROLLUP") && is_mark(tokens, one, Mark::Open) {
+        let (draft, keys) = plain_list(tokens, depth, moved(from, two))?;
+        let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
+        let sets = prefixes(keys.len());
+        return Ok((moved(draft, end), (keys, sets)));
+    }
+    if same(word(tokens, start).as_str(), "GROUPING") && same(word(tokens, one).as_str(), "SETS") {
+        let first = want_mark(tokens, two, Mark::Open, Wanted::Open)?;
+        let (draft, list) = grouping_sets(tokens, depth, moved(from, first))?;
+        let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
+        return Ok((moved(draft, end), flattened(list)));
+    }
+    let (draft, keys) = plain_list(tokens, depth, moved(from, start))?;
+    Ok((draft, (keys, Vec::new())))
+}
+
+/// All keys, then one fewer each time down to none.
+fn prefixes(size: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.prefixes size }
+{
+    let mut sets = Vec::new();
+    let mut left = size;
+    while left > 0 {
+        sets.push(crate::runner::numbers(left));
+        left -= 1;
+    }
+    sets.push(Vec::new());
+    sets
+}
+
+/// One expression, or a list in parentheses that may be empty.
+fn grouping_set(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Vec<Step>>), Error>
+    ensures { result ≡ specs.parse_set tokens.now (specs.readers tokens.now depth) from }
+{
+    if !is_mark(tokens, from.at, Mark::Open) {
+        let (draft, key) = plain(tokens, depth, from)?;
+        return Ok((draft, vec![key]));
+    }
+    let start = next(tokens, from.at);
+    if is_mark(tokens, start, Mark::Close) { return Ok((moved(from, next(tokens, start)), Vec::new())); }
+    let (draft, keys) = plain_list(tokens, depth, moved(from, start))?;
+    let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
+    Ok((moved(draft, end), keys))
+}
+
+fn grouping_sets(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<Vec<Vec<Step>>>), Error>
+    ensures { result ≡ specs.parse_sets tokens.now (specs.readers tokens.now depth) from }
+{
+    let mut sets = Vec::new();
+    let (mut draft, first) = grouping_set(tokens, depth, from)?;
+    sets.push(first);
+    for _token in tokens {
+        if !is_mark(tokens, draft.at, Mark::Comma) { return Ok((draft, sets)); }
+        let start = next(tokens, draft.at);
+        let (after, more) = grouping_set(tokens, depth, moved(draft, start))?;
+        sets.push(more);
+        draft = after;
+    }
+    Ok((draft, sets))
+}
+
+/// Add a set's keys to the others, and give their numbers.
+fn numbered(keys: &mut Vec<Vec<Step>>, set: Vec<Vec<Step>>) -> Vec<usize>
+    ensures all { keys.new ≡ keys.old ++ set }
+    ensures places { result ≡ specs.count_from (length keys.old) (length set) }
+{
+    let mut places = Vec::new();
+    for key in set {
+        places.push(keys.len());
+        keys.push(key);
+    }
+    places
+}
+
+fn flattened(list: Vec<Vec<Vec<Step>>>) -> (Vec<Vec<Step>>, Vec<Vec<usize>>)
+    ensures { result ≡ specs.flattened list }
+{
+    let mut keys = Vec::new();
+    let mut sets = Vec::new();
+    for set in list { sets.push(numbered(&mut keys, set)); }
+    (keys, sets)
 }
 
 /// Nonempty expressions without aggregates, shared by GROUP BY and VALUES.

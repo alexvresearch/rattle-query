@@ -787,6 +787,18 @@ fn key_at(steps: &[Step], keys: &[Vec<Step>]) -> Option<(usize, usize)>
     best
 }
 
+/// The number of the first key with the same steps.
+pub(crate) fn key_place(keys: &[Vec<Step>], wanted: &[Step]) -> Option<usize>
+    ensures { result ≡ specs.key_place keys.now wanted.now }
+{
+    let mut index = 0usize;
+    for key in keys {
+        if key.len() == wanted.len() && begins(wanted, key) { return Some(index); }
+        index += 1;
+    }
+    None
+}
+
 /// Rewrite an expression to read the table of groups: first its keys, then its aggregates.
 pub(crate) fn regroup(steps: &[Step], keys: &[Vec<Step>]) -> Result<Vec<Step>, Error>
     ensures { result ≡ specs.regroup steps.now keys.now }

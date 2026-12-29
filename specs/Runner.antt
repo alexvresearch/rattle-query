@@ -6,7 +6,7 @@ from Rattle.query.types use
     runner-Shift, runner-Sorting, runner-WindowValue, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
     syntax-SetOp, syntax-Source, syntax-Summary, syntax-Total, syntax-Bound, syntax-WindowFn
 from Rattle.query.specs.Binder use
-    Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, only, or_text,
+    Pairs, bind, bind_groups, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, key_place, only, or_text,
     output, outputs, place_of, regroup, table_size, total_kind, using_condition
 from Rattle.core.specs.Numbers.Decimal use of_integer
 from Rattle.query.specs.Cells use joined, known, rounded, settle
@@ -314,13 +314,83 @@ summary_columns summaries scope rows groups = each (λ summary. summary_column s
 abbrev pub table_of : Columns → Table
 table_of columns = record { name = []; columns = columns }
 
--- One row for each group: its keys, then its aggregates.
-abbrev pub group_table : List Steps → List syntax-Summary → binder-Scope → runner-Rows → Parsed (Table × ℕ)
-group_table keys summaries scope rows =
+-- The first number of each key in the set. A key written twice counts as its first.
+abbrev pub set_keys : List Steps → List ℕ → List ℕ
+set_keys _ [] = []
+set_keys keys (place ∷ rest) = elim (get_elem? keys place) [
+    None ↦ set_keys keys rest
+  | Some key ↦ elim (key_place keys key) [ Some number ↦ number ∷ set_keys keys rest | None ↦ set_keys keys rest ] ]
+
+abbrev pub has_key : List ℕ → ℕ → Bool
+has_key [] _ = false
+has_key (key ∷ rest) wanted = eqb key wanted || has_key rest wanted
+
+abbrev pub set_cells : Columns → List ℕ → List (List Cell)
+set_cells _ [] = []
+set_cells parts (place ∷ rest) = elim (get_elem? parts place) [ Some part ↦ part.cells ∷ set_cells parts rest | None ↦ set_cells parts rest ]
+
+-- The groups of one set, or one group of all rows without keys.
+abbrev pub set_groups : Columns → List ℕ → ℕ → Groups
+set_groups parts set size =
+  let cells = set_cells parts set in cond (is_empty cells) [ numbers size ] (grouped key_cmp (row_keys cells [] size))
+
+abbrev pub repeated : Cell → ℕ → List Cell
+repeated _ zero = []
+repeated cell (suc n) = cell ∷ repeated cell n
+
+-- A key outside the set is null.
+abbrev pub set_key_columns_from : List ℕ → Groups → ℕ → Columns → Columns
+set_key_columns_from _ _ _ [] = []
+set_key_columns_from set groups index (part ∷ rest) =
+  unnamed part.kind (cond (has_key set index) (key_cells part.cells groups) (repeated Cell.Null (length groups)))
+    ∷ set_key_columns_from set groups (index + 1) rest
+
+abbrev pub indicated : syntax-Summary → List Steps → List ℕ → binder-Scope → ℕ → Parsed Column-Type
+indicated summary keys set scope size = then_ok (bind summary.input scope) (λ key.
+  elim (key_place keys key) [
+      Some number ↦ Ok (unnamed Kind.Int (repeated (Cell.Int (cond (has_key set number) (pos 0) (pos 1))) size))
+    | None ↦ fault summary.at Problem.NotGrouped ])
+
+abbrev pub set_summary : List Steps → List ℕ → binder-Scope → runner-Rows → Groups → syntax-Summary → Parsed Column-Type
+set_summary keys set scope rows groups summary = elim summary.total [
+    syntax-Total.Grouping ↦ indicated summary keys set scope (length groups)
+  | _ ↦ summary_column summary scope rows groups ]
+
+abbrev pub set_summaries : List Steps → List ℕ → binder-Scope → runner-Rows → Groups → List syntax-Summary → Parsed Columns
+set_summaries keys set scope rows groups = each (set_summary keys set scope rows groups)
+
+-- One set's part of the table of groups: its keys, then its aggregates.
+abbrev pub set_table : Columns → List Steps → List syntax-Summary → binder-Scope → runner-Rows → List ℕ → Parsed (Columns × ℕ)
+set_table parts keys summaries scope rows given =
+  let set = set_keys keys given in
+  let groups = set_groups parts set rows.size in
+  then_ok (set_summaries keys set scope rows groups summaries) (λ more.
+    Ok (set_key_columns_from set groups 0 parts ++ more, length groups))
+
+abbrev pub stacked_under_from : Columns → ℕ → Columns → Columns
+stacked_under_from _ _ [] = []
+stacked_under_from more index (column ∷ rest) =
+  record { name = column.name; kind = column.kind; cells = column.cells ++ elim (get_elem? more index) [ Some other ↦ other.cells | None ↦ [] ] }
+    ∷ stacked_under_from more (index + 1) rest
+
+abbrev pub row_sum : ℕ → ℕ → ℕ → Parsed ℕ
+row_sum a b at = cond (ltb (a + b) 18446744073709551616) (Ok (a + b)) (fault at Problem.TooManyRows)
+
+abbrev pub more_sets : (List ℕ → Parsed (Columns × ℕ)) → ℕ → Columns → ℕ → List (List ℕ) → Parsed (Table × ℕ)
+more_sets _ _ columns size [] = Ok (table_of columns, size)
+more_sets one at columns size (set ∷ rest) =
+  then_ok (one set) (λ more.
+  then_ok (row_sum size more.1 at) (λ total. more_sets one at (stacked_under_from more.0 0 columns) total rest))
+
+-- One row for each group: its keys, then its aggregates. Grouping sets
+-- follow each other, like a UNION ALL of a query for each.
+abbrev pub group_table : List Steps → List (List ℕ) → List syntax-Summary → binder-Scope → runner-Rows → ℕ → Parsed (Table × ℕ)
+group_table keys sets summaries scope rows at =
   then_ok (columns_for keys scope rows) (λ parts.
-  let groups = groups_of parts rows.size in
-  then_ok (summary_columns summaries scope rows groups) (λ more.
-    Ok (table_of (key_columns parts groups ++ more), length groups)))
+  let one = set_table parts keys summaries scope rows in
+  elim (get_elem? sets 0) [
+      None ↦ then_ok (one (numbers (length keys))) (λ it. Ok (table_of it.0, it.1))
+    | Some first ↦ then_ok (one first) (λ it. more_sets one at it.0 it.1 (drop 1 sets)) ])
 
 abbrev pub regroup_outputs : List binder-Output → List Steps → Parsed (List binder-Output)
 regroup_outputs found keys = each (λ (it : binder-Output). then_ok (regroup it.steps keys) (λ steps. Ok (output steps it.name))) found
@@ -603,7 +673,7 @@ select_groups query select named order scope rows =
   then_ok (regroup bound keys) (λ having.
   then_ok (regroup_outputs named keys) (λ found.
   then_ok (regroup_all order.steps keys) (λ steps.
-  then_ok (group_table keys query.summaries scope rows) (λ groups.
+  then_ok (group_table keys select.sets query.summaries scope rows query.at) (λ groups.
     let after = scope_of (one_place groups.0) scope in
     then_ok (is_condition having after) (λ _.
     then_ok (kept_by having after (one_source groups.1)) (λ kept.
@@ -611,7 +681,7 @@ select_groups query select named order scope rows =
 
 abbrev pub answer_rows : syntax-Query → syntax-Select → List binder-Output → runner-Sorting → binder-Scope → runner-Rows → Parsed Table
 answer_rows query select named order scope rows =
-  cond (is_grouped select.having query.summaries select.groups)
+  cond (is_grouped select.having query.summaries select.groups || not (is_empty select.sets))
     (select_groups query select named order scope rows)
     (finish named order select.distinct query scope rows)
 

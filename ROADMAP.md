@@ -10,7 +10,8 @@ what a complete `SELECT` covers.
 | --- | --- | --- |
 | Inline rows | [`VALUES`](docs/README.md#inline-rows) with expressions, parameters and subqueries | One width for all rows and one kind per column |
 | Joins | Inner, left, right, full and cross, with `ON` or `USING` | No `NATURAL` |
-| Groups | `GROUP BY`, `HAVING`, `DISTINCT`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `FILTER` | No `ROLLUP` or `GROUPING SETS` |
+| Groups | `GROUP BY`, `HAVING`, `DISTINCT`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `FILTER` | |
+| Groups | [`ROLLUP`, `GROUPING SETS` and `GROUPING`](docs/README.md#subtotals) | No `CUBE`, and no mix with other keys |
 | Groups | [`BOOL_AND` and `BOOL_OR`](docs/README.md#aggregates) with `DISTINCT` and `FILTER` | Boolean inputs only |
 | Windows | [Running and rolling aggregates](docs/README.md#running-and-rolling-totals) over explicit `ROWS` frames | No `DISTINCT` or `FILTER` |
 | Windows | [`LAG` and `LEAD`](docs/README.md#previous-and-next-values) with per-row offsets and defaults | Same window clauses as rankings. No negative offsets |

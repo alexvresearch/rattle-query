@@ -12,7 +12,7 @@ WITH name [(column, …)] AS (query), …
 SELECT [DISTINCT] expression [AS name], …
 FROM table [AS name] [JOIN …]
 WHERE condition
-GROUP BY expression, …
+GROUP BY expression, … | ROLLUP (expression, …) | GROUPING SETS ((expression, …), …)
 HAVING condition
 UNION | INTERSECT | EXCEPT [ALL] query
 ORDER BY expression [ASC | DESC] [NULLS FIRST | NULLS LAST], …
@@ -209,6 +209,27 @@ HAVING COUNT(*) > 10
 An output column has to be grouped or inside an aggregate. `GROUP BY` and
 `ORDER BY` also take an output's name or its position, such as `ORDER BY 2`.
 `HAVING` doesn't, so repeat the aggregate there.
+
+## Subtotals
+
+`GROUP BY ROLLUP (a, b)` groups by `a` and `b`, then by `a` alone, then takes
+all rows together. This gives sales per shop and month, a subtotal per shop and
+a grand total.
+
+```sql
+SELECT shop, month, SUM(cents) AS cents, GROUPING(month) AS is_subtotal
+FROM sales GROUP BY ROLLUP (shop, month)
+```
+
+`GROUP BY GROUPING SETS ((shop, month), (month), ())` lists the sets yourself.
+The rows come out set by set, as in a `UNION ALL` of one query for each set, and
+a set that you write twice counts twice. The empty set gives one row even for an
+empty table.
+
+A key that a set leaves out is null in its rows. `GROUPING(key)` is 1 there and
+0 elsewhere, which tells it from a null in the data. It takes one key, and works
+in `HAVING` and `ORDER BY` too. There is no `CUBE`, and `ROLLUP` or
+`GROUPING SETS` must be the whole `GROUP BY`.
 
 ## Window rankings
 

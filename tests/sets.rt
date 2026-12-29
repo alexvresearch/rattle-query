@@ -1,0 +1,75 @@
+//! ROLLUP and GROUPING SETS against the UNION ALL of a query for each set.
+use query::{query, Column, Problem, Table};
+
+fn same(tables: &[Table], sql: &str, plain: &str) {
+    let got = query(sql, tables, &[]);
+    let expected = query(plain, tables, &[]);
+    match (got, expected) {
+        (Ok(got), Ok(expected)) => {
+            assert_eq!(got.len(), expected.len());
+            for i in 0..expected.columns.len() {
+                assert_eq!(got.columns[i].cells, expected.columns[i].cells);
+                assert_eq!(got.columns[i].kind, expected.columns[i].kind);
+            }
+            println!("{} rows: {sql}", got.len());
+        }
+        (got, _) => { println!("{:?} {sql}", got.is_ok()); panic!("a query failed") }
+    }
+}
+
+fn fails(tables: &[Table], sql: &str, at: usize, problem: Problem) {
+    match query(sql, tables, &[]) {
+        Err(error) => { assert_eq!(error.at, at); assert_eq!(error.problem, problem); }
+        Ok(_) => panic!("no error"),
+    }
+}
+
+fn main() {
+    let shop = |i: usize| -> Option<String> { if i % 7 == 0 { None } else if i % 3 == 0 { Some("east".to_string()) } else { Some("west".to_string()) } };
+    let mut shops = Vec::new();
+    let mut months = Vec::new();
+    let mut cents = Vec::new();
+    for i in 0..60usize {
+        shops.push(shop(i));
+        months.push(if i % 11 == 0 { None } else { Some((i % 4) as i64) });
+        cents.push(if i % 5 == 0 { None } else { Some((i * 37 % 101) as i64) });
+    }
+    let sales = Table::new("sales", vec![Column::texts("shop", shops), Column::ints("month", months), Column::ints("cents", cents)]);
+    let empty = Table::new("none", vec![Column::texts("shop", Vec::new()), Column::ints("month", Vec::new()), Column::ints("cents", Vec::new())]);
+    let tables = [sales, empty];
+
+    same(&tables, "SELECT shop, month, SUM(cents), COUNT(*), GROUPING(shop), GROUPING(month) FROM sales GROUP BY ROLLUP (shop, month)",
+        "SELECT shop, month, SUM(cents), COUNT(*), 0, 0 FROM sales GROUP BY shop, month
+         UNION ALL SELECT shop, CAST(NULL AS INTEGER), SUM(cents), COUNT(*), 0, 1 FROM sales GROUP BY shop
+         UNION ALL SELECT CAST(NULL AS TEXT), CAST(NULL AS INTEGER), SUM(cents), COUNT(*), 1, 1 FROM sales");
+    same(&tables, "SELECT shop, month, AVG(cents) FROM sales GROUP BY GROUPING SETS ((month), (shop), (month), month, ())",
+        "SELECT NULL, month, AVG(cents) FROM sales GROUP BY month
+         UNION ALL SELECT shop, CAST(NULL AS INTEGER), AVG(cents) FROM sales GROUP BY shop
+         UNION ALL SELECT NULL, month, AVG(cents) FROM sales GROUP BY month
+         UNION ALL SELECT NULL, month, AVG(cents) FROM sales GROUP BY month
+         UNION ALL SELECT CAST(NULL AS TEXT), CAST(NULL AS INTEGER), AVG(cents) FROM sales");
+    same(&tables, "SELECT shop, month + 1, MAX(cents) FROM sales WHERE cents > 20 GROUP BY GROUPING SETS ((shop, month + 1), (shop, shop)) HAVING COUNT(*) > 2 AND GROUPING(shop) = 0",
+        "SELECT shop, month + 1, MAX(cents) FROM sales WHERE cents > 20 GROUP BY shop, month + 1 HAVING COUNT(*) > 2
+         UNION ALL SELECT shop, CAST(NULL AS INTEGER), MAX(cents) FROM sales WHERE cents > 20 GROUP BY shop HAVING COUNT(*) > 2");
+    same(&tables, "SELECT shop, SUM(cents) AS total FROM sales GROUP BY ROLLUP (1) ORDER BY GROUPING(shop) DESC, total DESC LIMIT 3",
+        "SELECT NULL, SUM(cents) FROM sales UNION ALL SELECT * FROM (SELECT shop, SUM(cents) AS total FROM sales GROUP BY shop ORDER BY total DESC LIMIT 2) AS t");
+    // Grouping by every key once is the plain GROUP BY.
+    same(&tables, "SELECT shop, month, COUNT(cents) FROM sales GROUP BY GROUPING SETS ((shop, month))", "SELECT shop, month, COUNT(cents) FROM sales GROUP BY shop, month");
+    same(&tables, "SELECT shop, GROUPING(shop) FROM sales GROUP BY shop", "SELECT shop, 0 FROM sales GROUP BY shop");
+    // An empty table still has a grand total.
+    same(&tables, "SELECT shop, COUNT(*), SUM(cents) FROM none GROUP BY ROLLUP (shop)", "SELECT NULL, COUNT(*), SUM(cents) FROM none");
+    same(&tables, "SELECT COUNT(*) FROM none GROUP BY GROUPING SETS ((), ())", "SELECT COUNT(*) FROM none UNION ALL SELECT COUNT(*) FROM none");
+    same(&tables, "SELECT 1 FROM none GROUP BY GROUPING SETS (())", "SELECT 1");
+    same(&tables, "SELECT shop FROM none GROUP BY GROUPING SETS ((shop))", "SELECT shop FROM none");
+    // ROLLUP and SETS stay free as names.
+    same(&tables, "SELECT rollup FROM (SELECT month AS rollup FROM sales) AS t GROUP BY rollup", "SELECT month FROM sales GROUP BY month");
+    same(&tables, "SELECT grouping FROM (SELECT month AS grouping FROM sales) AS t GROUP BY grouping", "SELECT month FROM sales GROUP BY month");
+
+    fails(&tables, "SELECT GROUPING(cents) FROM sales GROUP BY ROLLUP (shop)", 7, Problem::NotGrouped);
+    fails(&tables, "SELECT GROUPING(shop) FROM sales", 7, Problem::NotGrouped);
+    fails(&tables, "SELECT cents FROM sales GROUP BY ROLLUP (shop)", 7, Problem::NotGrouped);
+    fails(&tables, "SELECT shop FROM sales WHERE GROUPING(shop) = 0 GROUP BY shop", 29, Problem::MisplacedAggregate);
+    fails(&tables, "SELECT SUM(GROUPING(shop)) FROM sales GROUP BY shop", 11, Problem::MisplacedAggregate);
+    fails(&tables, "SELECT shop FROM sales GROUP BY ROLLUP (SUM(cents))", 40, Problem::MisplacedAggregate);
+    println!("all agree");
+}

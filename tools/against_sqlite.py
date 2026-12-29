@@ -43,7 +43,9 @@ def test(d, cols):
     if r < .6: return f"({test(d-1, cols)} {rng.choice(['AND','OR'])} {test(d-1, cols)})"
     if r < .66: return f"NOT ({test(d-1, cols)})"
     if r < .74: return f"{number(d-1, cols)} IS {rng.choice(['','NOT '])}NULL"
-    if r < .82: return f"{number(d-1, cols)} {rng.choice(['','NOT '])}IN ({number(0, cols)}, {number(0, cols)}, NULL)" 
+    if r < .78: return f"{number(d-1, cols)} {rng.choice(['','NOT '])}IN (SELECT {rng.choice(['v FROM b', 'id FROM b', 'v FROM b WHERE v IS NOT NULL', 'id FROM e', 'v * 1000 FROM b WHERE id > 4'])})"
+    if r < .8: return f"{text(d-1, cols)} {rng.choice(['','NOT '])}IN (SELECT {rng.choice(['t FROM b', 't FROM b WHERE t IS NOT NULL', 's FROM e'])})"
+    if r < .84: return f"{number(d-1, cols)} {rng.choice(['','NOT '])}IN ({number(0, cols)}, {number(0, cols)}, NULL)"
     if r < .9: return f"{number(d-1, cols)} {rng.choice(['','NOT '])}BETWEEN {number(0, cols)} AND {number(0, cols)}"
     return f"{text(d-1, cols)} LIKE {rng.choice(['%', '_da', 'A%', '%n%', '__', '%_%', '日_']).join([chr(39)]*2)}"
 one = {"i": ["a.id", "a.k"], "t": ["a.s"]}
@@ -63,7 +65,7 @@ def random_query():
     items = [rng.choice([number, text])(2, cols) for _ in range(rng.randint(1, 3))]
     items += [f"CASE WHEN {test(2, cols)} THEN 1 ELSE 0 END"]
     order = " ORDER BY " + ", ".join(f"{i+1}{rng.choice(['', ' DESC'])}" for i in range(len(items))) if rng.random() < .5 else ""
-    limit = f" LIMIT {rng.randint(0, 9)} OFFSET {rng.randint(0, 5)}" if order and rng.random() < .5 else ""
+    limit = f" LIMIT {rng.randint(0, 40)} OFFSET {rng.randint(0, 30)}" if order and rng.random() < .5 else ""
     return f"SELECT {rng.choice(['', 'DISTINCT '])}{', '.join(items)} FROM {source}{where}{order}{limit}"
 queries = fixed + [random_query() for _ in range(count)]
 

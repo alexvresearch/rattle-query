@@ -771,11 +771,62 @@ runner-key_cells = record {
   loop-group = λ now. now.output ++ specs.key_cells now.cells.now now.group-iterator ≡ specs.key_cells now.cells.now now.groups.now;
 }
 
+abbrev pub binder-key_place : goal.binder-key_place-given {0}
+binder-key_place = record {
+  loop-key = λ now. record {
+    size : now.index + length now.key-iterator ≡ length now.keys.now;
+    value : specs.number_from now.index now.key-iterator now.wanted.now ≡ specs.key_place now.keys.now now.wanted.now;
+  };
+}
+
+abbrev pub runner-set_keys : goal.runner-set_keys-given {0}
+runner-set_keys = record {
+  loop-place = λ now. now.output ++ specs.set_keys now.keys.now now.place-iterator ≡ specs.set_keys now.keys.now now.set.now;
+}
+
+abbrev pub runner-has_key : goal.runner-has_key-given {0}
+runner-has_key = record {
+  loop-key = λ now. specs.has_key now.key-iterator now.wanted ≡ specs.has_key now.set.now now.wanted;
+}
+
+abbrev pub runner-set_cells : goal.runner-set_cells-given {0}
+runner-set_cells = record {
+  loop-place = λ now. now.output ++ specs.set_cells now.parts.now now.place-iterator ≡ specs.set_cells now.parts.now now.set.now;
+}
+
+abbrev pub runner-repeated : goal.runner-repeated-given {0}
+runner-repeated = record {
+  loop-_row = λ now. now.cells ++ specs.repeated now.cell.now (now.args.size - now._row) ≡ specs.repeated now.cell.now now.args.size;
+}
+
+abbrev pub runner-set_key_columns : goal.runner-set_key_columns-given {0}
+runner-set_key_columns = record {
+  loop-part = λ now. record {
+    size : now.index + length now.part-iterator ≡ length now.parts.now;
+    value : now.columns ++ specs.set_key_columns_from now.set.now now.groups.now now.index now.part-iterator ≡ specs.set_key_columns_from now.set.now now.groups.now 0 now.parts.now;
+  };
+}
+
+abbrev pub runner-set_table : goal.runner-set_table-given {0}
+runner-set_table = record {
+  loop-summary = λ now.
+    let rest = specs.set_summaries now.keys.now now.set now.scope now.rows.now now.groups in
+    specs.then_ok (rest now.summary-iterator) (λ more. Ok (now.columns ++ more))
+      ≡ specs.then_ok (rest now.summaries.now) (λ more. Ok (specs.set_key_columns_from now.set now.groups 0 now.parts.now ++ more));
+}
+
+abbrev pub runner-stacked_under : goal.runner-stacked_under-given {0}
+runner-stacked_under = record {
+  loop-column = λ now. record {
+    size : now.index + length now.column-iterator ≡ length now.args.columns;
+    value : now.output ++ specs.stacked_under_from now.more.now now.index now.column-iterator ≡ specs.stacked_under_from now.more.now 0 now.args.columns;
+  };
+}
+
 abbrev pub runner-group_table : goal.runner-group_table-given {0}
 runner-group_table = record {
-  loop-part = λ now. now.columns ++ specs.key_columns now.part-iterator now.groups ≡ specs.key_columns now.parts now.groups;
-  loop-summary = λ now. specs.then_ok (specs.summary_columns now.summary-iterator now.scope now.rows.now now.groups) (λ rest. Ok (now.columns ++ rest))
-    ≡ specs.then_ok (specs.summary_columns now.summaries.now now.scope now.rows.now now.groups) (λ rest. Ok (specs.key_columns now.parts now.groups ++ rest));
+  loop-set = λ now. specs.more_sets (specs.set_table now.parts now.keys.now now.summaries.now now.scope now.rows.now) now.at now.columns now.size now.set-iterator
+    ≡ specs.group_table now.keys.now now.sets.now now.summaries.now now.scope now.rows.now now.at;
 }
 
 abbrev pub runner-regroup_outputs : goal.runner-regroup_outputs-given {0}
@@ -929,6 +980,31 @@ parser-value_rows = record {
     ≡ specs.parse_value_rows now.tokens.now (specs.readers now.tokens.now now.depth) now.args.from;
 }
 
+abbrev pub parser-grouping_sets : goal.parser-grouping_sets-given {0}
+parser-grouping_sets = record {
+  loop-_token = λ now. specs.more_items now.tokens.now (specs.parse_set now.tokens.now (specs.readers now.tokens.now now.depth)) now._token-iterator now.draft now.sets
+    ≡ specs.parse_sets now.tokens.now (specs.readers now.tokens.now now.depth) now.args.from;
+}
+
+abbrev pub parser-prefixes : goal.parser-prefixes-given {0}
+parser-prefixes = record {
+  loop-left-measure = λ now. now.left;
+  loop-left = λ now. now.sets ++ specs.prefixes now.left ≡ specs.prefixes now.args.size;
+}
+
+abbrev pub parser-numbered : goal.parser-numbered-given {0}
+parser-numbered = record {
+  loop-key = λ now. record {
+    all : now.keys.old ++ now.key-iterator ≡ now.args.keys.old ++ now.args.set;
+    places : now.places ++ specs.count_from (length now.keys.old) (length now.key-iterator) ≡ specs.count_from (length now.args.keys.old) (length now.args.set);
+  };
+}
+
+abbrev pub parser-flattened : goal.parser-flattened-given {0}
+parser-flattened = record {
+  loop-set = λ now. specs.flattened_from now.keys now.sets now.set-iterator ≡ specs.flattened now.args.list;
+}
+
 abbrev pub parser-plain_list : goal.parser-plain_list-given {0}
 parser-plain_list = record {
   loop-_token = λ now. specs.more_items now.tokens.now (specs.parse_plain now.tokens.now (specs.readers now.tokens.now now.depth)) now._token-iterator now.draft now.groups
@@ -958,157 +1034,166 @@ parser-lookup = record {
 }
 
 abbrev pub parser-expression-size : goal.parser-expression-size-type
-parser-expression-size = λ _ depth _ _. depth * 12 + 0
+parser-expression-size = λ _ depth _ _. depth * 14 + 0
 
 abbrev pub parser-query-size : goal.parser-query-size-type
-parser-query-size = λ _ depth _ _. depth * 12 + 0
+parser-query-size = λ _ depth _ _. depth * 14 + 0
 
 abbrev pub parser-nested-size : goal.parser-nested-size-type
-parser-nested-size = λ _ depth _. depth * 12 + 1
+parser-nested-size = λ _ depth _. depth * 14 + 1
 
 abbrev pub parser-compared-size : goal.parser-compared-size-type
-parser-compared-size = λ _ depth _ _ _ _ _. depth * 12 + 1
+parser-compared-size = λ _ depth _ _ _ _ _. depth * 14 + 1
 
 abbrev pub parser-like_test-size : goal.parser-like_test-size-type
-parser-like_test-size = λ _ depth _ _ _ _. depth * 12 + 1
+parser-like_test-size = λ _ depth _ _ _ _. depth * 14 + 1
 
 abbrev pub parser-limits-size : goal.parser-limits-size-type
-parser-limits-size = λ _ depth _ _. depth * 12 + 1
+parser-limits-size = λ _ depth _ _. depth * 14 + 1
 
 abbrev pub parser-same_test-size : goal.parser-same_test-size-type
-parser-same_test-size = λ _ depth _ _ _. depth * 12 + 1
+parser-same_test-size = λ _ depth _ _ _. depth * 14 + 1
 
 abbrev pub parser-list-size : goal.parser-list-size-type
-parser-list-size = λ _ depth _. depth * 12 + 1
+parser-list-size = λ _ depth _. depth * 14 + 1
 
 abbrev pub parser-otherwise-size : goal.parser-otherwise-size-type
-parser-otherwise-size = λ _ depth _ _. depth * 12 + 1
+parser-otherwise-size = λ _ depth _ _. depth * 14 + 1
 
 abbrev pub parser-arm-size : goal.parser-arm-size-type
-parser-arm-size = λ _ depth _. depth * 12 + 1
+parser-arm-size = λ _ depth _. depth * 14 + 1
 
 abbrev pub parser-aside-size : goal.parser-aside-size-type
-parser-aside-size = λ _ depth _. depth * 12 + 1
+parser-aside-size = λ _ depth _. depth * 14 + 1
 
 abbrev pub parser-cast-size : goal.parser-cast-size-type
-parser-cast-size = λ _ depth _ _. depth * 12 + 1
+parser-cast-size = λ _ depth _ _. depth * 14 + 1
 
 abbrev pub parser-is_test-size : goal.parser-is_test-size-type
-parser-is_test-size = λ _ depth _ _. depth * 12 + 2
+parser-is_test-size = λ _ depth _ _. depth * 14 + 2
 
 abbrev pub parser-among-size : goal.parser-among-size-type
-parser-among-size = λ _ depth _ _. depth * 12 + 2
+parser-among-size = λ _ depth _ _. depth * 14 + 2
 
 abbrev pub parser-signed-size : goal.parser-signed-size-type
-parser-signed-size = λ _ depth _ _. depth * 12 + 2
+parser-signed-size = λ _ depth _ _. depth * 14 + 2
 
 abbrev pub parser-arms-size : goal.parser-arms-size-type
-parser-arms-size = λ _ depth _. depth * 12 + 2
+parser-arms-size = λ _ depth _. depth * 14 + 2
 
 abbrev pub parser-plain-size : goal.parser-plain-size-type
-parser-plain-size = λ _ depth _. depth * 12 + 2
+parser-plain-size = λ _ depth _. depth * 14 + 2
 
 abbrev pub parser-common-size : goal.parser-common-size-type
-parser-common-size = λ _ depth _. depth * 12 + 2
+parser-common-size = λ _ depth _. depth * 14 + 2
 
 abbrev pub parser-origin-size : goal.parser-origin-size-type
-parser-origin-size = λ _ depth _. depth * 12 + 2
+parser-origin-size = λ _ depth _. depth * 14 + 2
 
 abbrev pub parser-applied-size : goal.parser-applied-size-type
-parser-applied-size = λ _ depth _ _ _. depth * 12 + 2
+parser-applied-size = λ _ depth _ _ _. depth * 14 + 2
 
 abbrev pub parser-partition-size : goal.parser-partition-size-type
-parser-partition-size = λ _ depth _. depth * 12 + 2
+parser-partition-size = λ _ depth _. depth * 14 + 2
 
 abbrev pub parser-shift_args-size : goal.parser-shift_args-size-type
-parser-shift_args-size = λ _ depth _ _. depth * 12 + 2
+parser-shift_args-size = λ _ depth _ _. depth * 14 + 2
 
 abbrev pub parser-window-size : goal.parser-window-size-type
-parser-window-size = λ _ depth _ _. depth * 12 + 3
+parser-window-size = λ _ depth _ _. depth * 14 + 3
 
 abbrev pub parser-item-size : goal.parser-item-size-type
-parser-item-size = λ _ depth _. depth * 12 + 4
+parser-item-size = λ _ depth _. depth * 14 + 4
 
 abbrev pub parser-order-size : goal.parser-order-size-type
-parser-order-size = λ _ depth _. depth * 12 + 2
+parser-order-size = λ _ depth _. depth * 14 + 2
 
 abbrev pub parser-having-size : goal.parser-having-size-type
-parser-having-size = λ _ depth _. depth * 12 + 2
+parser-having-size = λ _ depth _. depth * 14 + 2
 
 abbrev pub parser-follow-size : goal.parser-follow-size-type
-parser-follow-size = λ _ depth _ _. depth * 12 + 3
+parser-follow-size = λ _ depth _ _. depth * 14 + 3
 
 abbrev pub parser-cases-size : goal.parser-cases-size-type
-parser-cases-size = λ _ depth _ _. depth * 12 + 3
+parser-cases-size = λ _ depth _ _. depth * 14 + 3
 
 abbrev pub parser-filtered-size : goal.parser-filtered-size-type
-parser-filtered-size = λ _ depth _ _ _ _ _. depth * 12 + 3
+parser-filtered-size = λ _ depth _ _ _ _ _. depth * 14 + 3
 
 abbrev pub parser-clause-size : goal.parser-clause-size-type
-parser-clause-size = λ _ depth _ _. depth * 12 + 3
+parser-clause-size = λ _ depth _ _. depth * 14 + 3
 
 abbrev pub parser-condition-size : goal.parser-condition-size-type
-parser-condition-size = λ _ depth _ _. depth * 12 + 3
+parser-condition-size = λ _ depth _ _. depth * 14 + 3
 
 abbrev pub parser-grouping-size : goal.parser-grouping-size-type
-parser-grouping-size = λ _ depth _. depth * 12 + 4
+parser-grouping-size = λ _ depth _. depth * 14 + 6
+
+abbrev pub parser-grouping_set-size : goal.parser-grouping_set-size-type
+parser-grouping_set-size = λ _ depth _. depth * 14 + 4
+
+abbrev pub parser-grouping_sets-size : goal.parser-grouping_sets-size-type
+parser-grouping_sets-size = λ _ depth _. depth * 14 + 5
+
+abbrev pub parser-indicator-size : goal.parser-indicator-size-type
+parser-indicator-size = λ _ depth _ _. depth * 14 + 4
 
 abbrev pub parser-plain_list-size : goal.parser-plain_list-size-type
-parser-plain_list-size = λ _ depth _. depth * 12 + 3
+parser-plain_list-size = λ _ depth _. depth * 14 + 3
 
 abbrev pub parser-value_row-size : goal.parser-value_row-size-type
-parser-value_row-size = λ _ depth _ _. depth * 12 + 4
+parser-value_row-size = λ _ depth _ _. depth * 14 + 4
 
 abbrev pub parser-value_rows-size : goal.parser-value_rows-size-type
-parser-value_rows-size = λ _ depth _. depth * 12 + 5
+parser-value_rows-size = λ _ depth _. depth * 14 + 5
 
 abbrev pub parser-ordering-size : goal.parser-ordering-size-type
-parser-ordering-size = λ _ depth _. depth * 12 + 3
+parser-ordering-size = λ _ depth _. depth * 14 + 3
 
 abbrev pub parser-items-size : goal.parser-items-size-type
-parser-items-size = λ _ depth _. depth * 12 + 5
+parser-items-size = λ _ depth _. depth * 14 + 5
 
 abbrev pub parser-aggregate-size : goal.parser-aggregate-size-type
-parser-aggregate-size = λ _ depth _ _ _. depth * 12 + 4
+parser-aggregate-size = λ _ depth _ _ _. depth * 14 + 4
 
 abbrev pub parser-source-size : goal.parser-source-size-type
-parser-source-size = λ _ depth _ _. depth * 12 + 4
+parser-source-size = λ _ depth _ _. depth * 14 + 4
 
 abbrev pub parser-call-size : goal.parser-call-size-type
-parser-call-size = λ _ depth _. depth * 12 + 5
+parser-call-size = λ _ depth _. depth * 14 + 5
 
 abbrev pub parser-sources-size : goal.parser-sources-size-type
-parser-sources-size = λ _ depth _. depth * 12 + 5
+parser-sources-size = λ _ depth _. depth * 14 + 5
 
 abbrev pub parser-worded-size : goal.parser-worded-size-type
-parser-worded-size = λ _ depth _ _. depth * 12 + 6
+parser-worded-size = λ _ depth _ _. depth * 14 + 6
 
 abbrev pub parser-core-size : goal.parser-core-size-type
-parser-core-size = λ _ depth _. depth * 12 + 6
+parser-core-size = λ _ depth _. depth * 14 + 8
 
 abbrev pub parser-prefix-size : goal.parser-prefix-size-type
-parser-prefix-size = λ _ depth _. depth * 12 + 7
+parser-prefix-size = λ _ depth _. depth * 14 + 7
 
 abbrev pub parser-meet-size : goal.parser-meet-size-type
-parser-meet-size = λ _ depth _ _. depth * 12 + 7
+parser-meet-size = λ _ depth _ _. depth * 14 + 9
 
 abbrev pub parser-intersection-size : goal.parser-intersection-size-type
-parser-intersection-size = λ _ depth _. depth * 12 + 8
+parser-intersection-size = λ _ depth _. depth * 14 + 10
 
 abbrev pub parser-combine-size : goal.parser-combine-size-type
-parser-combine-size = λ _ depth _ _. depth * 12 + 9
+parser-combine-size = λ _ depth _ _. depth * 14 + 11
 
 abbrev pub parser-union-size : goal.parser-union-size-type
-parser-union-size = λ _ depth _. depth * 12 + 10
+parser-union-size = λ _ depth _. depth * 14 + 12
 
 abbrev pub parser-operators-size : goal.parser-operators-size-type
-parser-operators-size = λ _ depth _ _. depth * 12 + 11
+parser-operators-size = λ _ depth _ _. depth * 14 + 13
 
 abbrev pub parser-whole-size : goal.parser-whole-size-type
-parser-whole-size = λ _ depth _ _. depth * 12 + 11
+parser-whole-size = λ _ depth _ _. depth * 14 + 13
 
 abbrev pub parser-with-size : goal.parser-with-size-type
-parser-with-size = λ _ depth _. depth * 12 + 3
+parser-with-size = λ _ depth _. depth * 14 + 3
 
 abbrev pub impl-Column-ints : goal.impl-Column-ints-given {0}
 impl-Column-ints = record {

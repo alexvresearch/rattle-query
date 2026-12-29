@@ -1,14 +1,14 @@
 //! Queries over tables: sources, joins, filters, groups and the final order.
 
 use crate::binder::{
-    Output, Pair, Place, Scope, bind, bind_groups, bind_order, condition, copied, equal_columns, fault, infer, is_condition,
+    Output, Pair, Place, Scope, bind, bind_groups, bind_order, condition, copied, equal_columns, fault, infer, is_condition, key_place,
     or_text, outputs, place_of, regroup, total_kind, using_condition,
 };
 use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, rank, row_keys, sorted, leading, paired};
 use crate::lexer::{after, before, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
 use crate::summary::total;
-use crate::syntax::{Body, Bound, JoinKind, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, WindowFn};
+use crate::syntax::{Body, Bound, JoinKind, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, Total, WindowFn};
 use crate::{Cell, Column, Error, Kind, Problem, Table};
 use std::collections::BTreeMap;
 
@@ -99,7 +99,7 @@ fn some_rows(size: usize) -> Vec<Option<usize>>
     rows
 }
 
-fn numbers(size: usize) -> Vec<usize>
+pub(crate) fn numbers(size: usize) -> Vec<usize>
     ensures { result ≡ specs.numbers size }
 {
     let mut rows = Vec::with_capacity(size);
@@ -506,16 +506,136 @@ fn key_cells(cells: &[Cell], groups: &[Vec<usize>]) -> Vec<Cell>
     output
 }
 
-/// One row for each group: its keys, then its aggregates.
-fn group_table(keys: &[Vec<Step>], summaries: &[Summary], scope: Scope<'_>, rows: &Rows) -> Result<(Table, usize), Error>
-    ensures { result ≡ specs.group_table keys.now summaries.now scope rows.now }
+/// The first number of each key in the set. A key written twice counts as its first.
+fn set_keys(keys: &[Vec<Step>], set: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.set_keys keys.now set.now }
+{
+    let mut output = Vec::with_capacity(set.len());
+    for place in set {
+        if let Some(key) = pick(keys, *place) {
+            if let Some(number) = key_place(keys, key) { output.push(number); }
+        }
+    }
+    output
+}
+
+fn has_key(set: &[usize], wanted: usize) -> bool
+    ensures { result ≡ specs.has_key set.now wanted }
+{
+    for key in set { if *key == wanted { return true; } }
+    false
+}
+
+/// The columns of the set's keys.
+fn set_cells(parts: &[Column], set: &[usize]) -> Vec<Vec<Cell>>
+    ensures { result ≡ specs.set_cells parts.now set.now }
+{
+    let mut output = Vec::with_capacity(set.len());
+    for place in set {
+        if let Some(part) = pick(parts, *place) { output.push(copied_cells(&part.cells)); }
+    }
+    output
+}
+
+/// The groups of one set, or one group of all rows without keys.
+fn set_groups(parts: &[Column], set: &[usize], size: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.set_groups parts.now set.now size }
+{
+    let cells = set_cells(parts, set);
+    if cells.is_empty() { return vec![numbers(size)]; }
+    grouped(row_keys(&cells, &[], size))
+}
+
+fn repeated(cell: &Cell, size: usize) -> Vec<Cell>
+    ensures { result ≡ specs.repeated cell.now size }
+{
+    let mut cells = Vec::with_capacity(size);
+    for _row in 0..size { cells.push(cell.clone()); }
+    cells
+}
+
+/// The keys of one set's groups. A key outside the set is null.
+fn set_key_columns(parts: &[Column], set: &[usize], groups: &[Vec<usize>]) -> Vec<Column>
+    ensures { result ≡ specs.set_key_columns_from set.now groups.now 0 parts.now }
+{
+    let mut columns = Vec::with_capacity(parts.len());
+    let mut index = 0usize;
+    for part in parts {
+        let cells = if has_key(set, index) { key_cells(&part.cells, groups) } else { repeated(&Cell::Null, groups.len()) };
+        columns.push(unnamed(part.kind, cells));
+        index += 1;
+    }
+    columns
+}
+
+/// GROUPING's answer, which is one for each group of a set without the key.
+fn indicated(summary: &Summary, keys: &[Vec<Step>], set: &[usize], scope: Scope<'_>, size: usize) -> Result<Column, Error>
+    ensures { result ≡ specs.indicated summary.now keys.now set.now scope size }
+{
+    let key = bind(&summary.input, scope)?;
+    match key_place(keys, &key) {
+        Some(number) => Ok(unnamed(Kind::Int, repeated(&Cell::Int(if has_key(set, number) { 0 } else { 1 }), size))),
+        None => fault(summary.at, Problem::NotGrouped),
+    }
+}
+
+/// One set's part of the table of groups: its keys, then its aggregates.
+fn set_table(parts: &[Column], keys: &[Vec<Step>], summaries: &[Summary], scope: Scope<'_>, rows: &Rows, set: &[usize])
+    -> Result<(Vec<Column>, usize), Error>
+    ensures { result ≡ specs.set_table parts.now keys.now summaries.now scope rows.now set.now }
+{
+    let set = set_keys(keys, set);
+    let groups = set_groups(parts, &set, rows.size);
+    let mut columns = set_key_columns(parts, &set, &groups);
+    for summary in summaries {
+        let column = match summary.total {
+            Total::Grouping => indicated(summary, keys, &set, scope, groups.len())?,
+            _ => summary_column(summary, scope, rows, &groups)?,
+        };
+        columns.push(column);
+    }
+    Ok((columns, groups.len()))
+}
+
+/// The second table's rows under the first one's.
+fn stacked_under(columns: Vec<Column>, more: &[Column]) -> Vec<Column>
+    ensures { result ≡ specs.stacked_under_from more.now 0 columns }
+{
+    let mut output = Vec::with_capacity(columns.len());
+    let mut index = 0usize;
+    for column in columns {
+        let Column { name, kind, mut cells } = column;
+        if let Some(other) = pick(more, index) { cells.append(&mut copied_cells(&other.cells)); }
+        output.push(Column { name, kind, cells });
+        index += 1;
+    }
+    output
+}
+
+fn row_sum(a: usize, b: usize, at: usize) -> Result<usize, Error>
+    ensures { result ≡ specs.row_sum a b at }
+{
+    match a.checked_add(b) { Some(it) => Ok(it), None => fault(at, Problem::TooManyRows) }
+}
+
+/// One row for each group: its keys, then its aggregates. Grouping sets
+/// follow each other, like a UNION ALL of a query for each.
+fn group_table(keys: &[Vec<Step>], sets: &[Vec<usize>], summaries: &[Summary], scope: Scope<'_>, rows: &Rows, at: usize)
+    -> Result<(Table, usize), Error>
+    ensures { result ≡ specs.group_table keys.now sets.now summaries.now scope rows.now at }
 {
     let parts = columns_for(keys, scope, rows)?;
-    let groups = groups_of(&parts, rows.size);
-    let mut columns = Vec::with_capacity(parts.len());
-    for part in &parts { columns.push(unnamed(part.kind, key_cells(&part.cells, &groups))); }
-    for summary in summaries { columns.push(summary_column(summary, scope, rows, &groups)?); }
-    Ok((Table { name: String::new(), columns }, groups.len()))
+    let Some(first) = pick(sets, 0) else {
+        let (columns, size) = set_table(&parts, keys, summaries, scope, rows, &numbers(keys.len()))?;
+        return Ok((Table { name: String::new(), columns }, size));
+    };
+    let (mut columns, mut size) = set_table(&parts, keys, summaries, scope, rows, first)?;
+    for set in after(sets, 1) {
+        let (more, count) = set_table(&parts, keys, summaries, scope, rows, set)?;
+        size = row_sum(size, count, at)?;
+        columns = stacked_under(columns, &more);
+    }
+    Ok((Table { name: String::new(), columns }, size))
 }
 
 fn regroup_outputs(found: &[Output], keys: &[Vec<Step>]) -> Result<Vec<Output>, Error>
@@ -970,7 +1090,7 @@ fn select_groups(query: &Query, select: &Select, named: &[Output], order: Sortin
     let having = regroup(&bind(&select.having, scope)?, &keys)?;
     let found = regroup_outputs(named, &keys)?;
     let order = Sorting { steps: regroup_all(&order.steps, &keys)?, directions: order.directions };
-    let (table, size) = group_table(&keys, &query.summaries, scope, rows)?;
+    let (table, size) = group_table(&keys, &select.sets, &query.summaries, scope, rows, query.at)?;
     let one = [Place { alias: "", table: &table, using: &[] }];
     let after = Scope { places: &one, done: scope.done, values: scope.values };
     is_condition(&having, after)?;
@@ -992,7 +1112,7 @@ fn select_from(sql: &[u8], query: &Query, select: &Select, scope: Scope<'_>, max
 fn answer_rows(query: &Query, select: &Select, named: &[Output], order: Sorting, scope: Scope<'_>, rows: &Rows) -> Result<Table, Error>
     ensures { result ≡ specs.answer_rows query.now select.now named.now order scope rows.now }
 {
-    if is_grouped(&select.having, &query.summaries, &select.groups) {
+    if is_grouped(&select.having, &query.summaries, &select.groups) || !select.sets.is_empty() {
         return select_groups(query, select, named, order, scope, rows);
     }
     finish(named, &order, select.distinct, query, scope, rows)

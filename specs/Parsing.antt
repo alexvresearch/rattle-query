@@ -7,6 +7,7 @@ from Rattle.query.types use
     syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary, syntax-Bound, syntax-WindowFn
 from Rattle.query.specs.Binder use has_name, only
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
+from Rattle.query.specs.Keys use count_from
 from Rattle.query.specs.Rows use Steps
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
 from RattleIntegers.Integer use pos, positive_part, leb_ℤ
@@ -481,6 +482,12 @@ parse_aggregate tokens read total at draft = cond (is_mark tokens draft.at lexer
     then_ok (want_close tokens input.0.at) (λ end.
       parse_filtered tokens read total (is_key tokens draft.at lexer-Key.Distinct) input.1 at (moved input.0 end))))
 
+-- GROUPING's key.
+abbrev pub parse_indicator : Tokens → Readers → ℕ → Draft → Parsed Draft
+parse_indicator tokens read at draft = then_ok (parse_plain tokens read draft) (λ input.
+  then_ok (want_close tokens input.0.at) (λ end.
+    Ok (summed (moved input.0 end) (summary_with syntax-Total.Grouping false input.1 [] at))))
+
 abbrev pub parse_applied : Tokens → Readers → syntax-Function → ℕ → Draft → Parsed Draft
 parse_applied tokens read function at draft = then_ok (parse_list tokens read draft) (λ inside.
   then_ok (want_close tokens inside.0.at) (λ end. Ok (moved (pushed inside.0 (syntax-Op.Call function inside.1) at) end)))
@@ -501,13 +508,14 @@ parse_call tokens read draft =
   let at = offset_at tokens draft.at in
   let name = word_at tokens draft.at in
   let inside = moved draft (next_at tokens (next_at tokens draft.at)) in
-  elim (total_named name) [
+  cond (same name [ 71, 82, 79, 85, 80, 73, 78, 71 ]) (parse_indicator tokens read at inside)  -- GROUPING
+  (elim (total_named name) [
       Some total ↦ parse_aggregate tokens read total at inside
     | None ↦ elim (function_named name) [
         Some function ↦ parse_applied tokens read function at inside
       | None ↦ elim (window_named name) [
           Some _ ↦ Err (mistake tokens draft.at Problem.MisplacedWindow)
-        | None ↦ Err (mistake tokens draft.at Problem.UnknownFunction) ] ] ]
+        | None ↦ Err (mistake tokens draft.at Problem.UnknownFunction) ] ] ])
 
 abbrev pub parse_free : Tokens → Readers → lexer-Key → Draft → Parsed Draft
 parse_free tokens read key draft = cond (is_free key && is_mark tokens (next_at tokens draft.at) lexer-Mark.Open)
@@ -872,11 +880,48 @@ parse_sources tokens read draft = cond (is_key tokens draft.at lexer-Key.From)
     sources_from tokens read tokens first.0 [ first.1 ]))
   (Ok (draft, []))
 
-abbrev pub parse_grouping : Tokens → Readers → Draft → Parsed (Draft × List Steps)
+abbrev pub Sets : Type 0
+Sets = List Steps × List (List ℕ)
+
+-- All keys, then one fewer each time down to none.
+abbrev pub prefixes : ℕ → List (List ℕ)
+prefixes zero = [ [] ]
+prefixes (suc n) = count_from 0 (suc n) ∷ prefixes n
+
+abbrev pub flattened_from : List Steps → List (List ℕ) → List (List Steps) → Sets
+flattened_from keys sets [] = (keys, sets)
+flattened_from keys sets (set ∷ rest) = flattened_from (keys ++ set) (sets ++ [ count_from (length keys) (length set) ]) rest
+
+-- The keys of all sets in a row, and each set as their numbers.
+abbrev pub flattened : List (List Steps) → Sets
+flattened list = flattened_from [] [] list
+
+-- One expression, or a list in parentheses that may be empty.
+abbrev pub parse_set : Tokens → Readers → Draft → Parsed (Draft × List Steps)
+parse_set tokens read draft = cond (is_mark tokens draft.at lexer-Mark.Open)
+  (let start = next_at tokens draft.at in
+   cond (is_mark tokens start lexer-Mark.Close) (Ok (moved draft (next_at tokens start), []))
+    (then_ok (some_items tokens (parse_plain tokens read) (moved draft start)) (λ keys.
+     then_ok (want_close tokens keys.0.at) (λ end. Ok (moved keys.0 end, keys.1)))))
+  (then_ok (parse_plain tokens read draft) (λ key. Ok (key.0, [ key.1 ])))
+
+abbrev pub parse_sets : Tokens → Readers → Draft → Parsed (Draft × List (List Steps))
+parse_sets tokens read = some_items tokens (parse_set tokens read)
+
+abbrev pub parse_grouping : Tokens → Readers → Draft → Parsed (Draft × Sets)
 parse_grouping tokens read draft = cond (is_key tokens draft.at lexer-Key.Group)
   (then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.By Wanted.By) (λ start.
-    some_items tokens (parse_plain tokens read) (moved draft start)))
-  (Ok (draft, []))
+    let one = next_at tokens start in
+    let two = next_at tokens one in
+    cond (same (word_at tokens start) [ 82, 79, 76, 76, 85, 80 ] && is_mark tokens one lexer-Mark.Open)  -- ROLLUP
+      (then_ok (some_items tokens (parse_plain tokens read) (moved draft two)) (λ keys.
+       then_ok (want_close tokens keys.0.at) (λ end. Ok (moved keys.0 end, (keys.1, prefixes (length keys.1))))))
+    (cond (same (word_at tokens start) [ 71, 82, 79, 85, 80, 73, 78, 71 ] && same (word_at tokens one) [ 83, 69, 84, 83 ])  -- GROUPING SETS
+      (then_ok (want_open tokens two) (λ first.
+       then_ok (parse_sets tokens read (moved draft first)) (λ sets.
+       then_ok (want_close tokens sets.0.at) (λ end. Ok (moved sets.0 end, flattened sets.1)))))
+      (then_ok (some_items tokens (parse_plain tokens read) (moved draft start)) (λ keys. Ok (keys.0, (keys.1, [])))))))
+  (Ok (draft, ([], [])))
 
 abbrev pub parse_ordering : Tokens → Readers → Draft → Parsed (Draft × List syntax-Order)
 parse_ordering tokens read draft = cond (is_key tokens draft.at lexer-Key.Order)
@@ -914,7 +959,7 @@ parse_core tokens read draft = cond (is_mark tokens draft.at lexer-Mark.Open)
    then_ok (parse_grouping tokens read filter.0) (λ groups.
    then_ok (parse_having tokens read groups.0) (λ having.
      Ok (having.0, syntax-Body.Select (record {
-       distinct = is_key tokens one lexer-Key.Distinct; items = items.1; sources = sources.1; filter = filter.1; groups = groups.1; having = having.1 }))))))))))
+       distinct = is_key tokens one lexer-Key.Distinct; items = items.1; sources = sources.1; filter = filter.1; groups = groups.1.0; sets = groups.1.1; having = having.1 }))))))))))
 
 -- Seal a query's body with its aggregates, and give the query's number.
 abbrev pub sealed : Draft → syntax-Body → List syntax-Order → Steps → Steps → ℕ → List Text → Draft × ℕ
