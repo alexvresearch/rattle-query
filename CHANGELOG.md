@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased on main
+## 0.3.0
+
+This release changes public types. If you match every `Kind`, `Cell` or
+`Problem`, or build `Limits` by hand, add the new cases and fields below.
 
 - [`WITH RECURSIVE`](docs/README.md#recursive-queries) for trees, graphs and
   series, with at most 1000 rounds unless you set `max_rounds`. `Limits` has that
@@ -17,8 +20,8 @@
 
 - [Dates and UTC times](docs/README.md#dates-and-times): `DATE` and `TIMESTAMP`
   literals and casts, day arithmetic, `EXTRACT` and `DATE_TRUNC`. `Kind` has two
-  new variants, `Cell` has two and `Problem` has `UnknownPart`, so the next
-  release is 0.3.0. If you match every `Cell`, add arms for `Cell::Date` and
+  new variants, `Cell` has two and `Problem` has `UnknownPart`. If you match
+  every `Cell`, add arms for `Cell::Date` and
   `Cell::Timestamp`, as [dates.rt](examples/dates.rt) does. `cell.to_text()`
   works for both.
 

@@ -52,21 +52,21 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 
 | Query | Answer | Since | SQLite |
 | --- | --- | --- | --- |
-| `SELECT DATE '2024-02-29' + 365, DATE '2026-12-28' - DATE '2026-01-01'` | `2025-02-28, 361` | main | Error |
-| `SELECT CAST('2026-12-28T09:30Z' AS TIMESTAMP)` | `2026-12-28 09:30:00` | main | `2026` |
-| `SELECT EXTRACT(WEEK FROM DATE '2027-01-01'), DATE_TRUNC('quarter', DATE '2026-12-28')` | `53, 2026-10-01` | main | Error |
-| `SELECT DATE '2023-02-29'` | `Cast at 12` | main | Same |
-| `SELECT DATE '2026-12-28' = '2026-12-28'` | `WrongKind at 25` | main | Same |
+| `SELECT DATE '2024-02-29' + 365, DATE '2026-12-28' - DATE '2026-01-01'` | `2025-02-28, 361` | 0.3.0 | Error |
+| `SELECT CAST('2026-12-28T09:30Z' AS TIMESTAMP)` | `2026-12-28 09:30:00` | 0.3.0 | `2026` |
+| `SELECT EXTRACT(WEEK FROM DATE '2027-01-01'), DATE_TRUNC('quarter', DATE '2026-12-28')` | `53, 2026-10-01` | 0.3.0 | Error |
+| `SELECT DATE '2023-02-29'` | `Cast at 12` | 0.3.0 | Same |
+| `SELECT DATE '2026-12-28' = '2026-12-28'` | `WrongKind at 25` | 0.3.0 | Same |
 
 ## Decimals
 
 | Query | Answer | Since | SQLite |
 | --- | --- | --- | --- |
-| `SELECT DECIMAL '19.99' * 3, DECIMAL '1.5' + DECIMAL '0.25'` | `59.97, 1.75` | main | Error |
-| `SELECT DECIMAL '2.5' = DECIMAL '2.50', DECIMAL '3.00' = 3` | `true, true` | main | Error |
-| `SELECT ROUND(DECIMAL '1.255', 2), CAST(ROUND(DECIMAL '1.255', 2) AS DECIMAL(9, 2))` | `1.260, 1.26` | main | Error |
-| `SELECT CAST(DECIMAL '1.255' AS DECIMAL(9, 2))` | `Cast at 7` | main | Same |
-| `SELECT DECIMAL '19.99' / 3` | `WrongKind at 23` | main | Same |
+| `SELECT DECIMAL '19.99' * 3, DECIMAL '1.5' + DECIMAL '0.25'` | `59.97, 1.75` | 0.3.0 | Error |
+| `SELECT DECIMAL '2.5' = DECIMAL '2.50', DECIMAL '3.00' = 3` | `true, true` | 0.3.0 | Error |
+| `SELECT ROUND(DECIMAL '1.255', 2), CAST(ROUND(DECIMAL '1.255', 2) AS DECIMAL(9, 2))` | `1.260, 1.26` | 0.3.0 | Error |
+| `SELECT CAST(DECIMAL '1.255' AS DECIMAL(9, 2))` | `Cast at 7` | 0.3.0 | Same |
+| `SELECT DECIMAL '19.99' / 3` | `WrongKind at 23` | 0.3.0 | Same |
 
 ## Aggregates
 
@@ -78,7 +78,7 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | `SELECT COUNT(*) FILTER (WHERE n = 5) FROM t` | `2` | 0.1.0 | Same |
 | `SELECT BOOL_AND(id > 0), BOOL_OR(n > 6) FROM t` | `true, true` | 0.2.0 | Error |
 | `SELECT s, COUNT(*) FROM t GROUP BY n` | `NotGrouped at 7` | 0.1.0 | `ada, 1; Ada, 2; Zoë, 1` |
-| `SELECT n, COUNT(*) FROM t GROUP BY ROLLUP (n)` | `NULL, 1; 5, 2; 7, 1; NULL, 4` | main | Error |
+| `SELECT n, COUNT(*) FROM t GROUP BY ROLLUP (n)` | `NULL, 1; 5, 2; 7, 1; NULL, 4` | 0.3.0 | Error |
 
 ## Windows
 
@@ -87,8 +87,8 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | `SELECT id, RANK() OVER (ORDER BY n) FROM t` | `1, 2; 2, 1; 3, 2; 4, 4` | 0.2.0 | Same rows, other order |
 | `SELECT id, LAG(id) OVER (ORDER BY id) FROM t` | `1, NULL; 2, 1; 3, 2; 4, 3` | 0.2.0 | Same |
 | `SELECT id, SUM(id) OVER (ORDER BY id ROWS 1 PRECEDING) FROM t` | `1, 1; 2, 3; 3, 5; 4, 7` | 0.2.0 | Same |
-| `SELECT id, SUM(id) OVER (ORDER BY n) FROM t` | `1, 6; 2, 2; 3, 6; 4, 10` | main | Same rows, other order |
-| `SELECT id, RANK() OVER (PARTITION BY n = 5 ORDER BY n DESC, id) FROM t` | `1, 1; 2, 1; 3, 2; 4, 1` | main | Same rows, other order |
+| `SELECT id, SUM(id) OVER (ORDER BY n) FROM t` | `1, 6; 2, 2; 3, 6; 4, 10` | 0.3.0 | Same rows, other order |
+| `SELECT id, RANK() OVER (PARTITION BY n = 5 ORDER BY n DESC, id) FROM t` | `1, 1; 2, 1; 3, 2; 4, 1` | 0.3.0 | Same rows, other order |
 
 ## Sets
 
@@ -96,8 +96,8 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | --- | --- | --- | --- |
 | `SELECT n FROM t UNION SELECT 5` | `5; NULL; 7` | 0.1.0 | Same rows, other order |
 | `SELECT n FROM t EXCEPT SELECT 7` | `5; NULL` | 0.1.0 | Same rows, other order |
-| `SELECT n FROM t EXCEPT ALL SELECT 5` | `NULL; 5; 7` | main | Error |
-| `SELECT n FROM t INTERSECT ALL SELECT 5` | `5` | main | Error |
+| `SELECT n FROM t EXCEPT ALL SELECT 5` | `NULL; 5; 7` | 0.3.0 | Error |
+| `SELECT n FROM t INTERSECT ALL SELECT 5` | `5` | 0.3.0 | Error |
 | `SELECT n FROM t UNION SELECT s FROM t` | `WrongKind at 0` | 0.1.0 | `NULL; 5; 7; Ada; Zoë; ada` |
 
 ## Joins
@@ -113,8 +113,8 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | --- | --- | --- | --- |
 | `SELECT (SELECT MAX(n) FROM t), EXISTS (SELECT 1 FROM t WHERE n = 6)` | `7, false` | 0.1.0 | Same |
 | `SELECT (SELECT n FROM t)` | `RowCount at 7` | 0.1.0 | `5` |
-| `SELECT id FROM t AS a WHERE EXISTS (SELECT 1 FROM t AS b WHERE b.n = a.n AND b.id <> a.id)` | `1; 3` | main | Same |
-| `SELECT id, (SELECT COUNT(*) FROM t AS b WHERE b.n < a.n) FROM t AS a ORDER BY id LIMIT 2` | `1, 0; 2, 0` | main | Same |
+| `SELECT id FROM t AS a WHERE EXISTS (SELECT 1 FROM t AS b WHERE b.n = a.n AND b.id <> a.id)` | `1; 3` | 0.3.0 | Same |
+| `SELECT id, (SELECT COUNT(*) FROM t AS b WHERE b.n < a.n) FROM t AS a ORDER BY id LIMIT 2` | `1, 0; 2, 0` | 0.3.0 | Same |
 | `WITH big AS (SELECT * FROM t WHERE n > 5) SELECT id FROM big` | `4` | 0.1.0 | Same |
 | `WITH v(a, b) AS (VALUES (1, 'x'), (2, 'y')) SELECT b FROM v` | `x; y` | 0.2.0 | Same |
 
@@ -122,9 +122,9 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 
 | Query | Answer | Since | SQLite |
 | --- | --- | --- | --- |
-| `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n * 2 FROM r WHERE n < 9) SELECT n FROM r` | `1; 2; 4; 8; 16` | main | Same |
-| `WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT (n + 2) % 5 FROM r) SELECT n FROM r` | `1; 3; 0; 2; 4` | main | Same |
-| `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT a.n FROM r AS a JOIN r AS b ON a.n = b.n) SELECT n FROM r` | `Recursion at 71` | main | Same |
+| `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n * 2 FROM r WHERE n < 9) SELECT n FROM r` | `1; 2; 4; 8; 16` | 0.3.0 | Same |
+| `WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT (n + 2) % 5 FROM r) SELECT n FROM r` | `1; 3; 0; 2; 4` | 0.3.0 | Same |
+| `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT a.n FROM r AS a JOIN r AS b ON a.n = b.n) SELECT n FROM r` | `Recursion at 71` | 0.3.0 | Same |
 
 ## Pages
 

@@ -39,7 +39,7 @@ You need Docker with Linux x86-64 and AVX2. On Apple silicon it runs under
 translation. You can also [use a compiler that you built](docs/install.md#use-a-compiler-that-you-built).
 
 ```sh
-git clone --branch v0.2.0 https://github.com/alexvresearch/rattle-query.git
+git clone --branch v0.3.0 https://github.com/alexvresearch/rattle-query.git
 cd rattle-query
 ./run
 ```
@@ -185,7 +185,7 @@ The January and February 2024 inputs give 1,440 hourly counts totaling
 
 ## Benchmarks
 
-On `main`, the [quarterly sales report](benches/workload-expressions.md) joins 100,000
+The [quarterly sales report](benches/workload-expressions.md) joins 100,000
 sales to stores and products. Rattle took 35.55–36.24 ms and SQLite
 took 48.53–49.51 ms. These are the medians of two seven-round runs
 in x86-64 Linux Docker. All 464 groups matched.

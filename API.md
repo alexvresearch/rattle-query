@@ -9,13 +9,13 @@ Import from `query`. The [SQL guide](docs/README.md) covers the language itself.
 | `query(sql, &tables, &values)` | Parse and run one query. Each join may look at 100 million pairs of rows. |
 | `Statement::parse(sql)` | A parsed query, to run any number of times. |
 | `statement.run(&tables, &values, max_pairs)` | The answer as a `Table`. The values replace each `?` in order. |
-| `statement.run_within(&tables, &values, limits)` | The same with a [`Limits`](docs/README.md#limits). On `main`. |
+| `statement.run_within(&tables, &values, limits)` | The same with a [`Limits`](docs/README.md#limits). |
 
 The first table in `FROM` costs one pair per row. Each later join gets its
 own `max_pairs` budget. The engine returns `TooManyRows` before testing a
 pair beyond that limit.
 
-On `main`, chained `USING` joins and integer-to-float equality joins can
+Chained `USING` joins and integer-to-float equality joins can
 use the [join index](docs/README.md#joins). Only pairs in the same index
 bucket count, including duplicates and candidates that fail a further
 condition. Without an index, every pair counts.
@@ -41,9 +41,9 @@ Every table's rows and columns are checked before a query uses the table.
 | `Column::floats(name, values)` | From a `Vec<Option<f64>>`. |
 | `Column::texts(name, values)` | From a `Vec<Option<String>>`. |
 | `Column::bools(name, values)` | From a `Vec<Option<bool>>`. |
-| `Column::dates(name, values)` | From a `Vec<Option<i64>>` of days since 1970-01-01. On `main`. |
-| `Column::timestamps(name, values)` | From a `Vec<Option<i64>>` of microseconds since 1970-01-01 in UTC. On `main`. |
-| `Column::decimals(name, scale, values)` | From a `Vec<Option<i64>>` of units, so 1999 at scale 2 is 19.99. On `main`. |
+| `Column::dates(name, values)` | From a `Vec<Option<i64>>` of days since 1970-01-01. |
+| `Column::timestamps(name, values)` | From a `Vec<Option<i64>>` of microseconds since 1970-01-01 in UTC. |
+| `Column::decimals(name, scale, values)` | From a `Vec<Option<i64>>` of units, so 1999 at scale 2 is 19.99. |
 | `name`, `kind`, `cells` | Public fields. `kind` is `Kind::Int`, `Float`, `Text`, `Bool`, `Date`, `Timestamp` or `Decimal(scale)`. |
 
 ## Cell
@@ -62,7 +62,7 @@ A date or time outside those years is `BadTable` in a table and `Overflow` in a
 parameter. So is a scale above 18. In a table, each decimal needs its column's
 scale.
 
-On `main`, queries read a NaN in a float column or a `Cell::Float` parameter
+Queries read a NaN in a float column or a `Cell::Float` parameter
 as a null of kind `Float`. The input cells keep their original values.
 Positive and negative infinity remain numbers.
 

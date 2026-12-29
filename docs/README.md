@@ -36,7 +36,7 @@ Integers turn into floats where the two meet. Other kinds don't mix, so
 `1 + 'a'` is an error before any row is read. Use `CAST(value AS kind)` with
 `INTEGER`, `REAL`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP` or `DECIMAL(digits, scale)`.
 
-On `main`, NaN from a column, a parameter or a cast gives SQL `NULL`, just
+NaN from a column, a parameter or a cast gives SQL `NULL`, just
 as it does in arithmetic. For example, `CAST('nan' AS REAL) = 1` gives
 `NULL` and `CAST('nan' AS REAL) IS NULL` gives `TRUE`. NaNs group with
 nulls, do not match in equality joins and do not contribute to `COUNT(x)`.
@@ -100,7 +100,7 @@ returns no rows.
 
 ## Recursive queries
 
-On `main`, a query after `WITH RECURSIVE` can use its own rows. This walks a
+A query after `WITH RECURSIVE` can use its own rows. This walks a
 tree of parts from the top and counts the levels.
 
 ```sql
@@ -221,7 +221,7 @@ SELECT TRIM(' /reports/2026/ ', ' /'), LTRIM('00042', '0'), RTRIM('café…', '�
 
 ## Decimals
 
-On `main`, a decimal is an exact number such as a price. Its kind includes its
+A decimal is an exact number such as a price. Its kind includes its
 scale, the number of digits after the point, from 0 to 18. A decimal is stored
 as a 64-bit count of its smallest unit, so 19.99 is 1999 at scale 2.
 
@@ -257,7 +257,7 @@ number and that `ROUND` moves it by at most half of the last digit it keeps.
 
 ## Dates and times
 
-On `main`, a date is a day in the years 1 through 9999, and a timestamp is a
+A date is a day in the years 1 through 9999, and a timestamp is a
 microsecond of such a day in UTC.
 
 ```sql
@@ -345,7 +345,7 @@ in `HAVING` and `ORDER BY` too. There is no `CUBE`, and `ROLLUP` or
 
 ## Window rankings
 
-On `main`, use a ranking in a `SELECT` list to give each row a position within
+Use a ranking in a `SELECT` list to give each row a position within
 its partition. For example, this query picks one person per team. If two
 people share the best score, it picks the first one in the input.
 
@@ -390,7 +390,7 @@ is a constant.
 
 ## Previous and next values
 
-On `main`, use `LAG(value [, offset [, default]])` for an earlier row and
+Use `LAG(value [, offset [, default]])` for an earlier row and
 `LEAD(value [, offset [, default]])` for a later one. Both use the same
 [window syntax and placement rules](#window-rankings) as rankings.
 Their offsets count rows within a partition, including rows with null
@@ -425,7 +425,7 @@ was 10, giving a change of 4.
 
 ## Running and rolling totals
 
-On `main`, add `OVER (...)` to an aggregate to keep one result per input row.
+Add `OVER (...)` to an aggregate to keep one result per input row.
 Without a frame, it covers the rows of the partition up to the current one and
 every row that ties with it in the window order. Without an `ORDER BY` all
 rows tie, so it covers the whole partition.
@@ -509,7 +509,7 @@ SELECT id, a.name, b.city, c.zone
 FROM a FULL JOIN b USING (id) LEFT JOIN c USING (id)
 ```
 
-On `main`, the second join looks up the first non-null `id` from `a` and
+The second join looks up the first non-null `id` from `a` and
 `b`. Rows supplied only by `b` can still match `c`.
 
 A required equality such as `a.x = b.y` in `ON` can supply an index key.
@@ -536,7 +536,7 @@ SELECT total FROM (SELECT SUM(cents) AS total FROM invoices GROUP BY shop) AS sh
 
 A subquery that uses only its own tables runs once, before the query around it.
 
-On `main`, a subquery used as a value or in `IN` or `EXISTS` can also use the
+A subquery used as a value or in `IN` or `EXISTS` can also use the
 row around it:
 
 ```sql
@@ -631,7 +631,7 @@ equal rows in its place. Nulls come first when ascending and
 last when descending, unless you write `NULLS FIRST` or `NULLS LAST`. Rows that
 are equal keep their order.
 
-On `main`, if `LIMIT` plus `OFFSET` is less than the number of rows to sort,
+If `LIMIT` plus `OFFSET` is less than the number of rows to sort,
 Query keeps only that many positions in an ordered index, plus any that tie
 with the last one. It skips a row that comes after all of them. On 200,000 rows in
 scattered order, the best 1,000 take 8 ms instead of 88 ms. For example, this
