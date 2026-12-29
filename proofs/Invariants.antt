@@ -6,8 +6,9 @@ from Rattle.core.specs.Traits.Iterator.Counted use IsExact
 from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
 from Rattle.query.types use Cell, binder-Pair, syntax-Order
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌, ◌-◌
-from native.List use length
-from std.Bool use cond, false, ◌||◌
+from native.List use length, take
+from Rattle.std.specs.Collections.BTree use entries
+from std.Bool use cond, false, true, ◌||◌
 from std.List use [], ◌++◌, ◌∷◌, map
 from std.Path use ◌≡◌
 
@@ -246,24 +247,26 @@ keys-sorted generics = record {
   loop-group = λ now. now.rows ++ specs.joined_rows generics.K-Ord.cmp now.group-iterator ≡ specs.sorted generics.K-Ord.cmp now.args.keys;
 }
 
-abbrev pub keys-weave : (generics : _) → goal.keys-weave-given {0} generics
-keys-weave generics = record {
-  loop-entry = λ now. now.output ++ cond now.waiting
-    (specs.weave generics.K-Ord.cmp now.tag now.args.row now.entry-iterator) now.entry-iterator
-    ≡ specs.weave generics.K-Ord.cmp (Some now.key) now.args.row now.entries.now;
-}
-
-abbrev pub keys-positions : (generics : _) → goal.keys-positions-given {0} generics
-keys-positions generics = record {
-  loop-entry = λ now. now.rows ++ specs.positions now.entry-iterator ≡ specs.positions now.entries.now;
+abbrev pub keys-joined :
+  ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+  ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+  → (generics : _) → goal.keys-joined-given {0} generics
+keys-joined generics = record {
+  loop-entry = λ now. IsExact now.entry-iterator ×
+    (now.rows ++ specs.joined_rows generics.K-Ord.cmp (specs.rows_of generics.K-Ord.cmp now.entry-iterator.left)
+      ≡ specs.joined_rows generics.K-Ord.cmp (specs.rows_of generics.K-Ord.cmp now.entry-iterator-initial.left));
 }
 
 abbrev pub keys-leading : (generics : _) → goal.keys-leading-given {0} generics
 keys-leading generics = record {
   loop-key = λ now. record {
     size : now.row + length now.key-iterator ≡ length now.keys.now;
-    value : specs.leading_from generics.K-Ord.cmp now.key-iterator now.row now.args.wanted now.kept
-      ≡ specs.leading_from generics.K-Ord.cmp now.keys.now 0 now.args.wanted [];
+    held : now.held ≡ specs.rows_in generics.K-Ord.cmp (entries now.index);
+    fits : now.held ≤ now.row;
+    filled : specs.all_filled generics.K-Ord.cmp (entries now.index) ≡ true;
+    value : take now.args.wanted (specs.joined_rows generics.K-Ord.cmp (specs.rows_of generics.K-Ord.cmp
+        (specs.buckets_from generics.K-Ord.cmp (specs.all now.key-iterator) now.row (entries now.index))))
+      ≡ specs.leading generics.K-Ord.cmp now.keys.now now.args.wanted;
   };
 }
 

@@ -1,0 +1,70 @@
+-- The ordered index keeps the rows of a page.
+from RattleGenerated.Prelude use ThisTarget, None, Some, Option, inl, inr
+mod Leading {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.query.crate.needs use
+  keys-leading-loop-key-preserved-goal, keys-leading-trim-held-requires-clause-counted-goal,
+  keys-precedes-returns-goal, keys-trim-returns-clause-trimmed-goal
+from Rattle.query.crate.proofs.Pages use file-step, filed-size, is-late, is-trimmed, skip-late
+use Rattle.query.specs as specs
+from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
+from Rattle.std.specs.Collections.BTree use entries
+from native.List use get_elem?, length
+from std.Bool use false
+from std.List use ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub keys-precedes-returns : ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄ → ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄ → keys-precedes-returns-goal {𝓁}
+keys-precedes-returns generics known false-is =
+  elim known.match-last_key_value.branch [
+      inl way ↦
+        let it = way.in-Some.field-0 in
+        let index = entries known.args.index.now in
+        let seen : get_elem? index (length index - 1) ≡ Some (it.0.now, it.1.now)
+              = grind (auto, known.last_key_value.ensures.value, way.in-Some.is) in
+        is-late {𝓁} generics.K-Ord.cmp known.args.key.now index (it.0.now, it.1.now) seen
+          (λ less. grind (auto, less, way.cmp.ensures.value, way.eq.ensures.value, way.value-is, false-is))
+          known.is_empty.ensures.valid.ascends
+    | inr way ↦ absurd (grind (auto, way.value-is, false-is)) ]
+
+pub keys-trim-returns-clause-trimmed : ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄ → ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄ → keys-trim-returns-clause-trimmed-goal {𝓁}
+keys-trim-returns-clause-trimmed generics known =
+  let it = known.in-Some.field-0 in
+  let old = entries known.args.index.old in
+  let new = entries known.args.index.new in
+  let seen : get_elem? old (length old - 1) ≡ Some (it.0.now, it.1.now)
+        = grind (auto, known.last_key_value.ensures.value, known.in-Some.is) in
+  let size = known.len-spare.ensures.value in
+  let fits = subst (λ n. known.args.wanted ≤ known.args.held - n) size known.if-held-wanted.is in
+  let done = elim known.pop_last.result as (λ popped. known.pop_last.result ≡ popped → specs.IsTrimmed generics.K-Ord.cmp known.args.wanted old known.args.held new (known.args.held - length it.1.now)) [
+      Some gone ↦ λ is. is-trimmed {𝓁} generics.K-Ord.cmp known.args.wanted known.args.held old new (it.0.now, it.1.now) gone seen
+        (grind (auto, known.pop_last.ensures.value, is)) fits
+    | None ↦ λ is. absurd (grind (auto, known.pop_last.ensures.value, is, seen)) ] refl in
+  subst (λ n. specs.IsTrimmed generics.K-Ord.cmp known.args.wanted old known.args.held new (known.args.held - n)) (sym size) done
+
+pub keys-leading-trim-held-requires-clause-counted : keys-leading-trim-held-requires-clause-counted-goal {𝓁}
+keys-leading-trim-held-requires-clause-counted generics known =
+  let was = known.loop-key.invariant in
+  let size = filed-size {𝓁} generics.K-Ord.cmp known.in-Some.field-0.now known.loop-key.row (entries known.loop-key.index) was.filled in
+  ap (λ n. n + 1) was.held ∙ sym size ∙ ap (specs.rows_in generics.K-Ord.cmp) (sym known.file.ensures.value)
+
+pub keys-leading-loop-key-preserved : keys-leading-loop-key-preserved-goal {𝓁}
+keys-leading-loop-key-preserved generics known =
+  let was = known.loop-key.invariant in
+  let cmp = generics.K-Ord.cmp in
+  let key = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let row = known.loop-key.row in
+  let n = known.args.wanted in
+  let next : known.loop-key.key-iterator ≡ key ∷ rest = grind (auto, known.next.ensures.value, known.in-Some.is) in
+  elim known.after-if-held-wanted.branch [
+      inl way ↦
+        let step = file-step {𝓁} cmp key rest row n known.loop-key.held (entries known.loop-key.index) (entries way.borrow-file.new)
+          (entries way.borrow-trim.new) way.trim-held.result was.filled was.held way.file.ensures.value way.trim-held.ensures.trimmed in
+        grind (auto, was.size, was.held, was.fits, was.value, next, step, way.index-is, way.held-is, known.row.is)
+    | inr way ↦
+        let step = skip-late {𝓁} cmp generics.K-Ord.total key rest row n (entries known.loop-key.index) was.filled
+          (subst (λ m. n ≤ m) was.held way.if-held-wanted.is) (way.precedes.ensures.value way.if-precedes.is) in
+        grind (auto, was.size, was.held, was.fits, was.filled, was.value, next, step, way.index-is, way.held-is, known.row.is) ]

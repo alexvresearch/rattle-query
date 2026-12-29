@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased on main
+
+- `ORDER BY` with any `LIMIT` sorts [only the rows of the page](docs/README.md#order).
+  0.2.0 did so for up to 16 positions.
+
 ## 0.2.0
 
 - **Fixed.** NaN in float columns, parameters and casts is now SQL `NULL`,

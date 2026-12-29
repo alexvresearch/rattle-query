@@ -21,13 +21,13 @@ what a complete `SELECT` covers.
 | Types | 64-bit integers and floats, text, booleans | No dates or decimals |
 | Text | [Find text with `INSTR`](docs/README.md#functions) and trim character sets with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
 | Patterns | [`LIKE` and `ILIKE` with `ESCAPE`](docs/README.md#literal-wildcards) | One Unicode code point as the escape |
-| Speed | [Bounded ordering for small pages](docs/README.md#order) | Up to 16 positions including the offset. Still builds all sort keys |
+| Speed | [Ordering only the rows of a page](docs/README.md#order) | Still builds all sort keys |
 | Speed | [Indexed `IN` and `NOT IN` subqueries](docs/README.md#subqueries) | Small nonnegative integer IDs |
 | Speed | Joins on equal columns use an index | One thread. See the [benchmarks](benches/README.md) |
 
 ## Next
 
-1. Extend indexed `IN (SELECT …)` to sparse integer and text keys, and extend bounded ordering to larger pages.
+1. Extend indexed `IN (SELECT …)` to sparse integer and text keys.
 2. Multiple window keys and incremental running aggregates.
 3. Dates and timestamps.
 4. Subqueries that use the outer row.

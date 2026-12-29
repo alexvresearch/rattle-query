@@ -1,7 +1,41 @@
 //! Compare prepared pages with slicing the complete ordered result.
 use query::{Cell, Column, Statement, Table, query};
 
+/// Long pages of a longer table, with rising, falling and scattered keys and many ties.
+fn long() {
+    let count = 1500usize;
+    let mut ids = Vec::new();
+    let mut up = Vec::new();
+    let mut mixed = Vec::new();
+    let mut names = Vec::new();
+    for i in 0..count {
+        ids.push(Some(i as i64));
+        up.push(Some((i / 3) as i64));
+        mixed.push(if i % 13 == 0 { None } else { Some(((i * 7919) % 211) as i64) });
+        names.push(Some(((i * 104729) % 1009).to_string()));
+    }
+    let tables = [Table::new("t", vec![Column::ints("id", ids), Column::ints("up", up),
+        Column::ints("mixed", mixed), Column::texts("name", names)])];
+    let mut pages = 0usize;
+    for order in ["up", "up DESC", "mixed", "mixed DESC NULLS LAST, name", "name DESC", "1"] {
+        let mut sql = String::from("SELECT id FROM t ORDER BY ");
+        sql.push_str(order);
+        let full = query(sql.as_str(), &tables, &[]).unwrap();
+        sql.push_str(" LIMIT ? OFFSET ?");
+        let page = Statement::parse(sql.as_str()).unwrap();
+        for (n, skip) in [(1usize, 0usize), (17, 0), (16, 1), (100, 0), (100, 250), (749, 750), (750, 750), (1499, 0), (1500, 0), (5000, 0), (10, 1495), (3, 9000)] {
+            let got = page.run(&tables, &[Cell::Int(n as i64), Cell::Int(skip as i64)], count).unwrap();
+            let left = if skip < count { count - skip } else { 0 };
+            assert_eq!(got.len(), if n < left { n } else { left });
+            for i in 0..got.len() { assert_eq!(got.columns[0].cells[i], full.columns[0].cells[i + skip]); }
+            pages += 1;
+        }
+    }
+    println!("{pages} long pages agree with full sort");
+}
+
 fn main() {
+    long();
     let mut ids = Vec::new();
     let mut keys = Vec::new();
     let mut bins = Vec::new();

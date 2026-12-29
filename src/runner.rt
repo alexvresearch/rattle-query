@@ -636,14 +636,12 @@ fn steps_of(found: &[Output]) -> Vec<Vec<Step>>
     list
 }
 
-/// Linear insertion is reserved for small pages. Check both bounds before adding.
+/// How many rows to put in order, if the page needs fewer than all.
 fn prefix(skipped: usize, limit: Option<usize>, size: usize) -> Option<usize>
     ensures { result ≡ specs.prefix skipped limit size }
 {
     let Some(count) = limit else { return None; };
-    if count > 16 || skipped > 16 { return None; }
-    let wanted = count + skipped;
-    if wanted <= 16 && wanted < size { Some(wanted) } else { None }
+    if skipped < size && count < size - skipped { Some(count + skipped) } else { None }
 }
 
 fn ordered(rows: &[usize], keys: Vec<Vec<Rank<'_>>>, skipped: usize, limit: Option<usize>) -> Vec<usize>

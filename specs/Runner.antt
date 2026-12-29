@@ -389,7 +389,7 @@ rows_at rows (place ∷ rest) = elim (get_elem? rows place) [ Some row ↦ row �
 abbrev pub prefix : ℕ → Option ℕ → ℕ → Option ℕ
 prefix _ None _ = None
 prefix skipped (Some count) size =
-  cond (leb (count + skipped) 16 && ltb (count + skipped) size) (Some (count + skipped)) None
+  cond (ltb (count + skipped) size) (Some (count + skipped)) None
 
 abbrev pub ordered : List ℕ → List Key → ℕ → Option ℕ → List ℕ
 ordered rows keys skipped limit =

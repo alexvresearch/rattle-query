@@ -197,7 +197,7 @@ One million rows, times in **milliseconds** on one core. Lower is faster.
 | Sort and keep ten rows | 1243 | 71 |
 | `IN` with a subquery of 143 values | 1307 | 99 |
 
-The last two measurements predate [bounded ordering for small pages](docs/README.md#order)
+The last two measurements predate [ordering only the rows of a page](docs/README.md#order)
 and the [integer index for `IN` subqueries](docs/README.md#subqueries). They measure a full sort and a scan for each input row, respectively.
 
 These are the best of five runs with SQLite 3.46.1 in Linux x86-64 Docker under

@@ -92,6 +92,17 @@ fn row_key<'a>(columns: &'a [Vec<Cell>], orders: &[Direction], row: usize) -> Ve
     key
 }
 
+/// Add a row after the others with its key.
+fn file<'a, K: Ord + Drop>(index: &mut BTreeMap<&'a K, Vec<usize>>, key: &'a K, row: usize)
+    ensures { entries index.new ≡ specs.filed K-Ord.cmp key.now row (entries index.old) }
+{
+    if let Some(rows) = index.get_mut(&key) {
+        rows.push(row);
+    } else {
+        index.insert(key, vec![row]);
+    }
+}
+
 /// Each key with its rows from first to last, in the keys' order. Rows without a key are left out.
 pub(crate) fn buckets<'a, K: Ord + Drop>(keys: &'a [Option<K>]) -> BTreeMap<&'a K, Vec<usize>>
     ensures { entries result ≡ specs.buckets K-Ord.cmp keys.now }
@@ -100,11 +111,7 @@ pub(crate) fn buckets<'a, K: Ord + Drop>(keys: &'a [Option<K>]) -> BTreeMap<&'a 
     let mut row = 0usize;
     for cell in keys {
         if let Some(key) = cell {
-            if let Some(rows) = index.get_mut(&key) {
-                rows.push(row);
-            } else {
-                index.insert(key, vec![row]);
-            }
+            file(&mut index, key, row);
         }
         row += 1;
     }
@@ -138,67 +145,54 @@ pub(crate) fn sorted<K: Ord + Drop>(keys: Vec<K>) -> Vec<usize>
     rows
 }
 
-/// Only the first row of a tie carries the key. Once a tie is found,
-/// skip its remaining rows and insert before the next key.
-fn relative<K: Ord>(key: Option<&K>, next: Option<&K>) -> Ordering
-    ensures { result ≡ specs.relative K-Ord.cmp key next }
+/// Whether a key comes before the last one. The rows of an empty index don't count.
+fn precedes<'a, K: Ord + Drop>(key: &'a K, index: &BTreeMap<&'a K, Vec<usize>>) -> bool
+    ensures { result ≡ false → specs.IsLate K-Ord.cmp key.now (entries index.now) }
 {
-    match next {
-        None => Ordering::Greater,
-        Some(other) => match key {
-            None => Ordering::Less,
-            Some(it) => it.cmp(other),
-        }
+    if index.is_empty() { return true; }
+    match index.last_key_value() {
+        Some((last, _)) => key.cmp(*last) == Ordering::Less,
+        None => true,
     }
 }
 
-fn weave<'a, K: Ord>(entries: &[(Option<&'a K>, usize)], key: &'a K, row: usize,
-    mut output: Vec<(Option<&'a K>, usize)>) -> Vec<(Option<&'a K>, usize)>
-    ensures { result ≡ specs.weave K-Ord.cmp (Some key) row entries.now }
+/// Drop the rows of the last key if enough are left without them.
+fn trim<'a, K: Ord + Drop>(index: &mut BTreeMap<&'a K, Vec<usize>>, held: usize, wanted: usize) -> usize
+    requires counted { held ≡ specs.rows_in K-Ord.cmp (entries index.old) }
+    ensures trimmed { specs.IsTrimmed K-Ord.cmp wanted (entries index.old) held (entries index.new) result }
 {
-    output.truncate(0);
-    let mut waiting = true;
-    let mut tag = Some(key);
-    for entry in entries {
-        if waiting {
-            match relative(tag, entry.0) {
-                Ordering::Less => {
-                    output.push((tag, row));
-                    waiting = false;
-                }
-                Ordering::Equal => tag = None,
-                Ordering::Greater => {}
-            }
-        }
-        output.push((entry.0, entry.1));
-    }
-    if waiting { output.push((tag, row)); }
-    output
+    let spare = match index.last_key_value() { Some((_, rows)) => rows.len(), None => return held };
+    if held < spare || held - spare < wanted { return held; }
+    let _ = index.pop_last();
+    held - spare
 }
 
-fn positions<K>(entries: &[(Option<&K>, usize)]) -> Vec<usize>
-    ensures { result ≡ specs.positions entries.now }
+fn joined<K: Ord + Drop>(index: BTreeMap<&K, Vec<usize>>) -> Vec<usize>
+    ensures { result ≡ specs.joined_rows K-Ord.cmp (specs.rows_of K-Ord.cmp (entries index)) }
 {
-    let mut rows = Vec::with_capacity(entries.len());
-    for entry in entries { rows.push(entry.1); }
+    let mut rows = Vec::new();
+    for entry in index { rows.extend_from_slice(&entry.1); }
     rows
 }
 
-/// Two reusable buffers keep the requested prefix and one incoming row.
-pub(crate) fn leading<K: Ord>(keys: &[K], wanted: usize) -> Vec<usize>
+/// The first so many rows in the keys' order. The index never holds many
+/// more than that, so a short page of a long table needs no full sort.
+pub(crate) fn leading<K: Ord + Drop>(keys: &[K], wanted: usize) -> Vec<usize>
     ensures { result ≡ specs.leading K-Ord.cmp keys.now wanted }
 {
-    let mut kept = Vec::new();
-    let mut spare = Vec::new();
+    let mut index: BTreeMap<&K, Vec<usize>> = BTreeMap::new();
+    let mut held = 0usize;
     let mut row = 0usize;
     for key in keys {
-        let mut next = weave(&kept, key, row, spare);
-        next.truncate(wanted);
-        spare = kept;
-        kept = next;
+        if held < wanted || precedes(key, &index) {
+            file(&mut index, key, row);
+            held = trim(&mut index, held + 1, wanted);
+        }
         row += 1;
     }
-    positions(&kept)
+    let mut rows = joined(index);
+    rows.truncate(wanted);
+    rows
 }
 
 /// The first row of each distinct key, in row order.

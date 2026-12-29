@@ -1,30 +1,55 @@
 -- Cutting off an ordered prefix commutes with stable row insertion.
 from RattleGenerated.Prelude use ThisTarget, Some, None, Option
 mod Pages {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.core.specs.Traits.Cmp use IsTotalOrder, Ordering
+from Rattle.std.specs.Collections.BTree use Ascends, Each
 from Rattle.query.specs use
-  Index, Prefix, against, all, buckets_from, filed, joined_rows, key_cmp, Key,
-  ordered, page, positions, prefix, relative, rows_at, rows_of, sorted, leading, leading_from, weave
+  Index, IsLate, IsTrimmed, against, all, buckets_from, filed, all_filled, joined_rows, key_cmp, Key,
+  ordered, page, prefix, rows_at, rows_in, rows_of, sorted, leading
 from RattleOwnership.References use RefValue
-from native.List use take, drop, length
+from native.List use get_elem?, take, drop, length
 from std.Bool use Bool, true, false
 from std.List use List, [], ◌∷◌, ◌++◌, map, append-nil, append_assoc
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 shorter : {A : Type 0} (n : ℕ) (xs : List A) → take n (take (suc n) xs) ≡ take n xs
 shorter zero _ = refl
 shorter (suc _) [] = refl
 shorter (suc n) (x ∷ xs) = ap (λ ys. x ∷ ys) (shorter n xs)
 
+abbrev Prefix : Type 0 → Type 0
+Prefix K = List (Option (RefValue K) × ℕ)
+
+abbrev positions : {K : Type 0} → Prefix K → List ℕ
+positions {K} = map (λ (entry : Option (RefValue K) × ℕ). entry.1)
+
 mod _ {K : Type 0} (cmp : K → K → Ordering) where
+  abbrev relative : Option (RefValue K) → Option (RefValue K) → Ordering
+  relative _ None = Ordering.Greater
+  relative None (Some _) = Ordering.Less
+  relative (Some key) (Some other) = cmp key.now other.now
+
+  abbrev weave : Option (RefValue K) → ℕ → Prefix K → Prefix K
+  weave tag row [] = [ (tag, row) ]
+  weave tag row (entry ∷ rest) = elim (relative tag entry.0) [
+      Ordering.Less ↦ (tag, row) ∷ entry ∷ rest
+    | Ordering.Equal ↦ entry ∷ weave None row rest
+    | Ordering.Greater ↦ entry ∷ weave tag row rest ]
+
+  abbrev leading_from : List K → ℕ → ℕ → Prefix K → Prefix K
+  leading_from [] _ _ kept = kept
+  leading_from (key ∷ rest) row wanted kept =
+    leading_from rest (row + 1) wanted (take wanted (weave (Some (record { now = key })) row kept))
+
   cut : (n : ℕ) (tag : Option (RefValue K)) (row : ℕ) (xs : Prefix K) →
-    take n (weave cmp tag row (take n xs)) ≡ take n (weave cmp tag row xs)
+    take n (weave tag row (take n xs)) ≡ take n (weave tag row xs)
   cut zero _ _ _ = refl
   cut (suc _) _ _ [] = refl
   cut (suc n) tag row (x ∷ xs) =
-    let test = relative cmp tag x.0 in
+    let test = relative tag x.0 in
     let less = shorter n (x ∷ xs) in
     let equal = cut n None row xs in
     let greater = cut n tag row xs in
@@ -39,18 +64,13 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
   flatten [] = []
   flatten (entry ∷ rest) = tagged (Some entry.0) entry.1 (flatten rest)
 
-  abbrev filled : Index K → Bool
-  filled [] = true
-  filled ((_, []) ∷ _) = false
-  filled ((_, _ ∷ _) ∷ rest) = filled rest
-
   put-after : (tag : Option (RefValue K)) (row : ℕ) (rows : List ℕ) (tail : Prefix K) →
-    weave cmp tag row (tagged None rows tail) ≡ tagged None rows (weave cmp tag row tail)
+    weave tag row (tagged None rows tail) ≡ tagged None rows (weave tag row tail)
   put-after _ _ [] _ = refl
   put-after tag row (x ∷ xs) tail = ap (λ ys. (None, x) ∷ ys) (put-after tag row xs tail)
 
-  tied : (row : ℕ) (groups : Index K) → filled groups ≡ true →
-    weave cmp None row (flatten groups) ≡ (None, row) ∷ flatten groups
+  tied : (row : ℕ) (groups : Index K) → all_filled cmp groups ≡ true →
+    weave None row (flatten groups) ≡ (None, row) ∷ flatten groups
   tied _ [] _ = refl
   tied _ ((_, []) ∷ _) bad = absurd (grind only bad)
   tied _ ((_, _ ∷ _) ∷ _) _ = refl
@@ -60,9 +80,9 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
   at-end _ [] _ = refl
   at-end row (x ∷ xs) tail = ap (λ ys. (None, x) ∷ ys) (at-end row xs tail)
 
-  put : (key : K) (row : ℕ) (groups : Index K) → filled groups ≡ true →
-    (filled (filed cmp key row groups) ≡ true) ×
-    (weave cmp (Some (record { now = key })) row (flatten groups) ≡ flatten (filed cmp key row groups))
+  put : (key : K) (row : ℕ) (groups : Index K) → all_filled cmp groups ≡ true →
+    (all_filled cmp (filed cmp key row groups) ≡ true) ×
+    (weave (Some (record { now = key })) row (flatten groups) ≡ flatten (filed cmp key row groups))
   put _ _ [] _ = (refl, refl)
   put _ _ ((_, []) ∷ _) bad = absurd (grind only bad)
   put key row ((k, x ∷ xs) ∷ rest) valid =
@@ -73,14 +93,14 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
     let more = put-after (Some (record { now = key })) row xs (flatten rest) in
     (grind (auto, valid, step.0), grind (auto, end, tie, equal, more, step.1))
 
-  agree : (keys : List K) (row n : ℕ) (groups : Index K) → filled groups ≡ true →
-    leading_from cmp keys row n (take n (flatten groups)) ≡
+  agree : (keys : List K) (row n : ℕ) (groups : Index K) → all_filled cmp groups ≡ true →
+    leading_from keys row n (take n (flatten groups)) ≡
     take n (flatten (buckets_from cmp (all keys) row groups))
   agree [] _ _ _ _ = refl
   agree (key ∷ rest) row n groups valid =
     let next = put key row groups valid in
     let same = cut n (Some (record { now = key })) row (flatten groups) ∙ ap (take n) next.1 in
-    ap (leading_from cmp rest (row + 1) n) same ∙ agree rest (row + 1) n (filed cmp key row groups) next.0
+    ap (leading_from rest (row + 1) n) same ∙ agree rest (row + 1) n (filed cmp key row groups) next.0
 
   untag : (tag : Option (RefValue K)) (rows : List ℕ) (tail : Prefix K) →
     positions (tagged tag rows tail) ≡ rows ++ positions tail
@@ -96,11 +116,138 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
   first (suc _) [] = refl
   first (suc n) (x ∷ xs) = ap (λ ys. x.1 ∷ ys) (first n xs)
 
-  pub leading-sorted : (keys : List K) (n : ℕ) → leading cmp keys n ≡ take n (sorted cmp keys)
-  leading-sorted keys zero = ap positions (agree keys 0 zero [] refl)
-  leading-sorted keys (suc n) =
-    let groups = buckets_from cmp (all keys) 0 [] in
-    ap positions (agree keys 0 (suc n) [] refl) ∙ first (suc n) (flatten groups) ∙ ap (take (suc n)) (plain groups)
+  -- The rows that the rest of the keys leads to.
+  abbrev pub future : List K → ℕ → ℕ → Index K → List ℕ
+  future keys row n groups = take n (joined_rows cmp (rows_of cmp (buckets_from cmp (all keys) row groups)))
+
+  view : (keys : List K) (row n : ℕ) (groups : Index K) → all_filled cmp groups ≡ true →
+    future keys row n groups ≡ positions (leading_from keys row n (take n (flatten groups)))
+  view keys row n groups valid =
+    let index = buckets_from cmp (all keys) row groups in
+    sym (ap positions (agree keys row n groups valid) ∙ first n (flatten index) ∙ ap (take n) (plain index))
+
+  tag-end : (tag : Option (RefValue K)) (rows : List ℕ) (tail more : Prefix K) →
+    tagged tag rows (tail ++ more) ≡ tagged tag rows tail ++ more
+  tag-end _ [] _ _ = refl
+  tag-end tag (x ∷ xs) tail more = ap (λ ys. (tag, x) ∷ ys) (tag-end None xs tail more)
+
+  flat-end : (some-groups more : Index K) → flatten (some-groups ++ more) ≡ flatten some-groups ++ flatten more
+  flat-end [] _ = refl
+  flat-end (entry ∷ rest) more =
+    ap (tagged (Some entry.0) entry.1) (flat-end rest more) ∙ tag-end (Some entry.0) entry.1 (flatten rest) (flatten more)
+
+  tag-size : (tag : Option (RefValue K)) (rows : List ℕ) (tail : Prefix K) →
+    length (tagged tag rows tail) ≡ length rows + length tail
+  tag-size _ [] _ = grind auto
+  tag-size tag (x ∷ xs) tail = let rest = tag-size None xs tail in grind (auto, rest)
+
+  flat-size : (groups : Index K) → length (flatten groups) ≡ rows_in cmp groups
+  flat-size [] = refl
+  flat-size (entry ∷ rest) = tag-size (Some entry.0) entry.1 (flatten rest) ∙ ap (λ n. length entry.1 + n) (flat-size rest)
+
+  short : {A : Type 0} (n : ℕ) (xs ys : List A) → n ≤ length xs → take n (xs ++ ys) ≡ take n xs
+  short zero _ _ _ = refl
+  short (suc _) [] _ bad = absurd (omega only bad)
+  short (suc n) (x ∷ xs) ys fits = ap (λ zs. x ∷ zs) (short n xs ys (omega only fits))
+
+  pub rows-end : (groups : Index K) (entry : RefValue K × List ℕ) →
+    rows_in cmp (groups ++ [ entry ]) ≡ rows_in cmp groups + length entry.1
+  rows-end [] entry = grind auto
+  rows-end (_ ∷ rest) entry = let more = rows-end rest entry in grind (auto, more)
+
+  pub filled-end : (groups : Index K) (entry : RefValue K × List ℕ) →
+    all_filled cmp (groups ++ [ entry ]) ≡ true → all_filled cmp groups ≡ true
+  filled-end [] _ _ = refl
+  filled-end ((_, []) ∷ _) _ bad = absurd (grind only bad)
+  filled-end ((_, _ ∷ _) ∷ rest) entry valid = filled-end rest entry valid
+
+  pub filed-size : (key : K) (row : ℕ) (groups : Index K) → all_filled cmp groups ≡ true →
+    rows_in cmp (filed cmp key row groups) ≡ rows_in cmp groups + 1
+  filed-size key row groups valid =
+    let step = put key row groups valid in
+    sym (flat-size (filed cmp key row groups)) ∙ ap length (sym step.1)
+      ∙ weave-size (Some (record { now = key })) row (flatten groups) ∙ ap (λ n. n + 1) (flat-size groups)
+    where
+      weave-size : (tag : Option (RefValue K)) (row : ℕ) (xs : Prefix K) → length (weave tag row xs) ≡ length xs + 1
+      weave-size _ _ [] = refl
+      weave-size tag row (x ∷ xs) =
+        let equal = weave-size None row xs in
+        let greater = weave-size tag row xs in
+        grind (auto, equal, greater)
+
+  pub filed-filled : (key : K) (row : ℕ) (groups : Index K) → all_filled cmp groups ≡ true →
+    all_filled cmp (filed cmp key row groups) ≡ true
+  filed-filled key row groups valid = (put key row groups valid).0
+
+  -- Rows past the page can go, whatever keys are still to come.
+  pub cut-last : (keys : List K) (row n : ℕ) (groups : Index K) (entry : RefValue K × List ℕ) →
+    all_filled cmp (groups ++ [ entry ]) ≡ true → n ≤ rows_in cmp groups →
+    future keys row n (groups ++ [ entry ]) ≡ future keys row n groups
+  cut-last keys row n groups entry valid fits =
+    let size = flat-size groups in
+    let same = ap (take n) (flat-end groups [ entry ]) ∙ short n (flatten groups) (flatten [ entry ]) (grind (auto, size, fits)) in
+    view keys row n (groups ++ [ entry ]) valid
+      ∙ ap (λ kept. positions (leading_from keys row n kept)) same
+      ∙ sym (view keys row n groups (filled-end groups entry valid))
+
+  abbrev Rising : Index K → Type 0
+  Rising = Ascends (λ (a b : RefValue K). cmp a.now b.now)
+
+  last-of : (P : RefValue K × List ℕ → Type 0) (groups : Index K) (entry : RefValue K × List ℕ) →
+    Each P (groups ++ [ entry ]) → P entry
+  last-of P [] entry all-of = all-of.0
+  last-of P (_ ∷ rest) entry all-of = last-of P rest entry all-of.1
+
+  above : (total : IsTotalOrder cmp) (key other last : K) → cmp other last ≡ Ordering.Less → ¬ (cmp key last ≡ Ordering.Less) →
+    cmp key other ≡ Ordering.Greater
+  above total key other last before not-less = decide (cmp key other) refl
+    where
+      decide : (it : Ordering) → cmp key other ≡ it → it ≡ Ordering.Greater
+      decide Ordering.Greater _ = refl
+      decide Ordering.Less is = absurd (not-less (total.trans key other last is before))
+      decide Ordering.Equal is = absurd (not-less (total.congr key other last is ∙ before))
+
+  ends : (total : IsTotalOrder cmp) (key : K) (row : ℕ) (groups : Index K) (entry : RefValue K × List ℕ) →
+    all_filled cmp (groups ++ [ entry ]) ≡ true → Rising (groups ++ [ entry ]) → ¬ (cmp key entry.0.now ≡ Ordering.Less) →
+    (more : Prefix K) × (weave (Some (record { now = key })) row (flatten (groups ++ [ entry ])) ≡ flatten (groups ++ [ entry ]) ++ more)
+  ends _ _ _ [] (_, []) bad _ _ = absurd (grind only bad)
+  ends _ key row [] (k, x ∷ xs) _ _ not-less = decide (cmp key k.now) refl
+    where
+      tag : Option (RefValue K)
+      tag = Some (record { now = key })
+      decide : (it : Ordering) → cmp key k.now ≡ it →
+        (more : Prefix K) × (weave tag row (tagged (Some k) (x ∷ xs) []) ≡ tagged (Some k) (x ∷ xs) [] ++ more)
+      decide Ordering.Less is = absurd (not-less is)
+      decide Ordering.Equal is =
+        let after = put-after None row xs [] ∙ tag-end None xs [] [ (None, row) ] in
+        ([ (None, row) ], grind (auto, is, after))
+      decide Ordering.Greater is =
+        let after = put-after tag row xs [] ∙ tag-end None xs [] [ (tag, row) ] in
+        ([ (tag, row) ], grind (auto, is, after))
+  ends _ _ _ ((_, []) ∷ _) _ bad _ _ = absurd (grind only bad)
+  ends total key row ((k, x ∷ xs) ∷ rest) entry valid rising not-less =
+    let tag = Some (record { now = key }) in
+    let is = above total key k.now entry.0.now (last-of (λ it. cmp k.now it.0.now ≡ Ordering.Less) rest entry rising.0) not-less in
+    let (more, same) = ends total key row rest entry valid rising.1 not-less in
+    let tail = flatten (rest ++ [ entry ]) in
+    let after = put-after tag row xs tail ∙ ap (tagged None xs) same ∙ tag-end None xs tail more in
+    (more, grind (auto, is, after))
+
+  -- A key that doesn't come before the last one can be left out.
+  pub skip-late : (total : IsTotalOrder cmp) (key : K) (keys : List K) (row n : ℕ) (groups : Index K) →
+    all_filled cmp groups ≡ true → n ≤ rows_in cmp groups → IsLate cmp key groups →
+    future (key ∷ keys) row n groups ≡ future keys (row + 1) n groups
+  skip-late total key keys row n groups valid fits late =
+    let tag = Some (record { now = key }) in
+    let all-groups = late.others ++ [ late.last ] in
+    let (more, same) = ends total key row late.others late.last
+      (subst (λ it. all_filled cmp it ≡ true) late.is valid) (subst Rising late.is late.ascends) late.after in
+    let grown = subst (λ it. weave tag row (flatten it) ≡ flatten it ++ more) (sym late.is) same in
+    let size = flat-size groups in
+    let kept = cut n tag row (flatten groups) ∙ ap (take n) grown ∙ short n (flatten groups) more (grind (auto, size, fits)) in
+    view (key ∷ keys) row n groups valid
+      ∙ ap (λ it. positions (leading_from keys (row + 1) n it)) kept
+      ∙ sym (view keys (row + 1) n groups valid)
 
 -- A prefix of source positions that supplied a complete page needs no suffix.
 mapped : (rows : List ℕ) (n : ℕ) (xs : List ℕ) →
@@ -130,6 +277,83 @@ same-page rows keys skip (Some count) =
   let short = rows_at rows (take n xs) in
   let rest = rows_at rows (drop n xs) in
   let split = mapped rows n xs in
-  let leading-is = leading-sorted key_cmp keys n in
   let page-is = enough skip count short rest in
-  grind (auto, split, leading-is, page-is)
+  grind (auto, split, page-is)
+
+at-length : {A : Type 0} (xs : List A) (x : A) → get_elem? (xs ++ [ x ]) (length xs) ≡ Some x
+at-length [] _ = refl
+at-length (_ ∷ rest) x = at-length rest x
+
+one-more : {A : Type 0} (xs : List A) (x : A) → length (xs ++ [ x ]) - 1 ≡ length xs
+one-more [] _ = refl
+one-more (_ ∷ []) _ = refl
+one-more (y ∷ z ∷ rest) x = let more = one-more (z ∷ rest) x in grind (auto, more)
+
+pub at-last : {A : Type 0} (xs : List A) (x : A) → get_elem? (xs ++ [ x ]) (length (xs ++ [ x ]) - 1) ≡ Some x
+at-last xs x = ap (get_elem? (xs ++ [ x ])) (one-more xs x) ∙ at-length xs x
+
+-- A list with a last item is the ones before it and that item.
+pub split-last : {A : Type 0} (xs : List A) (x : A) → get_elem? xs (length xs - 1) ≡ Some x → (front : List A) × (xs ≡ front ++ [ x ])
+split-last [] _ bad = absurd (grind only bad)
+split-last (y ∷ []) x is = ([], grind (auto, is))
+split-last (y ∷ z ∷ rest) x is =
+  let (front, same) = split-last (z ∷ rest) x (grind (auto, is)) in
+  (y ∷ front, ap (λ ys. y ∷ ys) same)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) where
+  pub is-late : (key : K) (index : Index K) (entry : RefValue K × List ℕ) →
+    get_elem? index (length index - 1) ≡ Some entry → ¬ (cmp key entry.0.now ≡ Ordering.Less) →
+    Ascends (λ (a b : RefValue K). cmp a.now b.now) index → IsLate cmp key index
+  is-late key index entry last not-less rising =
+    let (front, same) = split-last index entry last in
+    record { others = front; last = entry; is = same; after = not-less; ascends = rising; }
+
+  pub is-trimmed : (wanted held : ℕ) (old new : Index K) (last gone : RefValue K × List ℕ) →
+    get_elem? old (length old - 1) ≡ Some last → old ≡ new ++ [ gone ] → wanted ≤ held - length last.1 →
+    IsTrimmed cmp wanted old held new (held - length last.1)
+  is-trimmed wanted held old new last gone seen is fits =
+    let end = ap (λ xs. get_elem? xs (length xs - 1)) is ∙ at-last new gone in
+    let same = the-same last gone (sym seen ∙ end) in
+    inr (record { last = gone; is = is; rest = ap (λ (it : RefValue K × List ℕ). held - length it.1) same; enough = fits; })
+    where
+      the-same : (a b : RefValue K × List ℕ) → Some a ≡ Some b → a ≡ b
+      the-same a b is = grind only is
+
+  pub record Goes (keys : List K) (row n : ℕ) (old : Index K) (new : Index K) (left : ℕ) : Type 0 where
+    pub held : left ≡ rows_in cmp new
+    pub kept : all_filled cmp new ≡ true
+    pub same : future cmp keys row n old ≡ future cmp keys row n new
+
+  pub trim-step : (keys : List K) (row n held : ℕ) (old new : Index K) (left : ℕ) →
+    all_filled cmp old ≡ true → held ≡ rows_in cmp old → IsTrimmed cmp n old held new left →
+    Goes keys row n old new left × (left ≤ held)
+  trim-step keys row n held old new left valid counted (inl (same, is)) =
+    ( record {
+        held = is ∙ counted ∙ ap (rows_in cmp) (sym same);
+        kept = subst (λ it. all_filled cmp it ≡ true) (sym same) valid;
+        same = ap (future cmp keys row n) (sym same);
+      }
+    , omega only is )
+  trim-step keys row n held old new left valid counted (inr cut) =
+    let grown = subst (λ it. all_filled cmp it ≡ true) cut.is valid in
+    let total = counted ∙ ap (rows_in cmp) cut.is ∙ rows-end cmp new cut.last in
+    let size : left ≡ rows_in cmp new = omega only (total, cut.rest) in
+    ( record {
+        held = size;
+        kept = filled-end cmp new cut.last grown;
+        same = ap (future cmp keys row n) cut.is ∙ cut-last cmp keys row n new cut.last grown (omega only (size, cut.enough));
+      }
+    , omega only cut.rest )
+
+  -- One key goes in, and what is past the page goes out.
+  pub file-step : (key : K) (keys : List K) (row n held : ℕ) (old filed-index new : Index K) (left : ℕ) →
+    all_filled cmp old ≡ true → held ≡ rows_in cmp old → filed-index ≡ filed cmp key row old →
+    IsTrimmed cmp n filed-index (held + 1) new left →
+    (left ≡ rows_in cmp new) × (all_filled cmp new ≡ true) × (left ≤ held + 1)
+      × (future cmp (key ∷ keys) row n old ≡ future cmp keys (row + 1) n new)
+  file-step key keys row n held old filed-index new left valid counted is trimmed =
+    let size = filed-size cmp key row old valid in
+    let (goes, less) = trim-step keys (row + 1) n (held + 1) filed-index new left
+      (subst (λ it. all_filled cmp it ≡ true) (sym is) (filed-filled cmp key row old valid))
+      (ap (λ m. m + 1) counted ∙ sym size ∙ ap (rows_in cmp) (sym is)) trimmed in
+    (goes.held, goes.kept, less, ap (future cmp keys (row + 1) n) (sym is) ∙ goes.same)
