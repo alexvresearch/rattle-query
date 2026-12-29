@@ -65,7 +65,10 @@ fn origin<'a>(source: &'a Source, tables: &'a [Table], done: &'a [Table]) -> Res
 {
     match &source.origin {
         Origin::Named(name) => find(tables, name.as_str(), source.at),
-        Origin::Query(index) => table_at(done, *index, source.at),
+        Origin::Query(index) => {
+            let table = table_at(done, *index, source.at)?;
+            if is_sound(table) { Ok(table) } else { fault(source.at, Problem::BadTable) }
+        }
     }
 }
 

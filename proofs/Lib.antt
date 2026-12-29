@@ -3,6 +3,9 @@ mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 pub mod Depth
 pub mod Orders
 pub mod Lookup
+pub mod Matching
+pub mod Conditions
+pub mod Joins
 pub mod Pages
 pub mod Partitions
 pub mod Copies

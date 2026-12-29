@@ -32,7 +32,6 @@ what a complete `SELECT` covers.
 2. Dates and timestamps.
 3. Subqueries that use the outer row.
 4. More functions and aggregates.
-5. A proof that a join on equal columns gives the same rows as testing every pair.
 
 ## Not planned
 

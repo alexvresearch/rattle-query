@@ -381,7 +381,7 @@ covers-every-row f (column ∷ more) size order direction =
     ∙ each-once key_cmp f (row_keys (cells_of columns) [] size)
     ∙ ap (λ n. weigh f (count_from 0 n)) (keys-size (cells_of columns) [] size)
 
-rank-total : IsTotalOrder rank_cmp
+pub rank-total : IsTotalOrder rank_cmp
 rank-total = subst (λ cmp. IsTotalOrder cmp) (same-order {𝓁}) keys-Rank-impl-Ord-members.total
 
 -- A partition is every row that ties on its key, in input order.

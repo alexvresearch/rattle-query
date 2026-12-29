@@ -544,7 +544,9 @@ clues_from places right stack (it ∷ rest) =
 
 -- Keys used to find candidates for the original condition.
 abbrev pub equal_columns : Steps → List binder-Place → ℕ → Pairs
-equal_columns steps places right = elim (get_elem? (clues_from places right [] steps) 0) [ Some it ↦ pairs_of it | None ↦ [] ]
+equal_columns steps places right =
+  let stack = clues_from places right [] steps in
+  elim (get_elem? stack (length stack - 1)) [ Some it ↦ pairs_of it | None ↦ [] ]
 
 abbrev pub equal_names : Text → List binder-Place → binder-Place → ℕ → Parsed Steps
 equal_names name before place at = then_ok (resolve before None name at) (λ found.

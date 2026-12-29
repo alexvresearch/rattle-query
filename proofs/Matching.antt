@@ -1,0 +1,217 @@
+-- Two cells that SQL calls equal have the same rank in a join key.
+from RattleGenerated.Prelude use ThisTarget, Ok, Some, None, Option
+mod Matching {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌, ◌≤◌, ◌<◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Cmp use int_total, text_total
+from Rattle.core.specs.Traits.Cmp use Ordering, int_cmp, text_cmp
+from Rattle.query.crate.proofs.Partitions use itself
+from Rattle.query.specs use compare, float_place, is_null, is_null_rank, join_rank, known, nan, order_floats, rank_cmp, rounded, view
+from Rattle.query.types use Cell, keys-Rank, keys-Value
+from RattleIeee.Bits use hid, to_bits, top
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64, down, fin, inf, is_nan, low, nan as nan-of, prec, up
+from RattleIeee.Round use odd, round, size, units
+from RattleIntegers.Integer use ℤ, pos, negsuc, ltb_ℤ
+from RattleSep.Proofs.Ieee.Bits use odd_no_nan
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+from native.Bool use eqb, ltb
+from native.Nat use div-mul-le_self, le-div_iff_mul-le, le_of_mul-le-mul_right, mul-le-mul_right, mul-pos
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Equal fractions have the same whole part.
+part-below : (a b c d : ℕ) → 0 < b → 0 < d → a * d ≡ c * b → a / b ≤ c / d
+part-below a b c d low-b low-d same =
+  let q = a / b in
+  let one : q * b * d ≤ a * d = mul-le-mul_right d (div-mul-le_self a b) in
+  let swap : q * b * d ≡ q * d * b = grind only [] in
+  let two : q * d * b ≤ c * b = omega only (one, swap, same) in
+  (le-div_iff_mul-le low-d).1 (le_of_mul-le-mul_right two low-b)
+
+same-part : (a b c d : ℕ) → 0 < b → 0 < d → a * d ≡ c * b → a / b ≡ c / d
+same-part a b c d low-b low-d same =
+  let one = part-below a b c d low-b low-d same in
+  let two = part-below c d a b low-d low-b (sym same) in
+  omega only (one, two)
+
+scaled : (x y u v l : ℕ) → x * v ≡ y * u → x * l * v ≡ y * l * u
+scaled x y u v l same =
+  let one : x * l * v ≡ x * v * l = grind only [] in
+  let two : y * l * u ≡ y * u * l = grind only [] in
+  one ∙ ap (λ n. n * l) same ∙ sym two
+
+same-bits : (s : Bool) (m n : ℕ) (e d : ℤ) → m * up e * down d ≡ n * up d * down e →
+  to_bits binary64 (fin s m e) ≡ to_bits binary64 (fin s n d)
+same-bits s m n e d same =
+  ap (λ units. let k = size units - prec binary64 in cond s (top binary64) 0 + k * hid binary64 + units / 2 ^ k)
+    (same-part (m * up e * 2 ^ low binary64) (down e) (n * up d * 2 ^ low binary64) (down d) (down_pos e) (down_pos d)
+      (scaled (m * up e) (n * up d) (down e) (down d) (2 ^ low binary64) same))
+
+int-same : (a b : ℤ) → int_cmp a b ≡ Ordering.Equal → a ≡ b
+int-same a b is = grind (auto, is)
+
+int-itself : (a : ℤ) → int_cmp a a ≡ Ordering.Equal
+int-itself = itself {𝓁} int_cmp int_total
+
+units-number : (s : Bool) (q k : ℕ) → is_nan (units binary64 s q k) ≡ false
+units-number s q k = go (ltb (q * 2 ^ k) (2 ^ (low binary64 + 1024)))
+  where
+    go : (it : Bool) → is_nan (cond it (odd 54 s q k (low binary64)) (inf s)) ≡ false
+    go true = odd_no_nan 54 s q k (low binary64)
+    go false = refl
+
+rounded-number : (n : ℤ) → is_nan (rounded n) ≡ false
+rounded-number (pos n) = units-number false _ _
+rounded-number (negsuc n) = units-number true _ _
+
+-- Whether a finite value is zero only depends on its digits.
+abbrev flat-zero : ℕ → Bool
+flat-zero m = eqb m 0
+
+zero-is : (s : Bool) (m : ℕ) (e : ℤ) → eq (fin s m e) (fin false 0 (pos 0)) ≡ flat-zero m
+zero-is s m e = let above = up_pos e in go m above
+  where
+    go : (m : ℕ) → 0 < up e → eq (fin s m e) (fin false 0 (pos 0)) ≡ flat-zero m
+    go zero _ = grind auto
+    go (suc k) above = let more = mul-pos {m = suc k} {n = up e} omega above in grind (auto, more)
+
+place-of : (s : Bool) (m : ℕ) (e : ℤ) → m ≡ 0 → float_place (fin s m e) ≡ pos 0
+place-of s m e none = let is = zero-is s m e in grind (auto, is, none)
+
+gone : (m u d : ℕ) → 0 < u → 0 < d → m * u * d ≡ 0 → m ≡ 0
+gone zero _ _ _ _ _ = refl
+gone (suc m) u d low-u low-d none =
+  let one = mul-pos {m = suc m} {n = u} omega low-u in
+  let two = mul-pos {m = suc m * u} {n = d} one low-d in
+  absurd (omega only (two, none))
+
+alike-signs : (s : Bool) (m n : ℕ) (e d : ℤ) → m * up e * down d ≡ n * up d * down e →
+  float_place (fin s m e) ≡ float_place (fin s n d)
+alike-signs s m n e d same = go m n same refl refl
+  where
+    go : (a b : ℕ) → a * up e * down d ≡ b * up d * down e → m ≡ a → n ≡ b → float_place (fin s m e) ≡ float_place (fin s n d)
+    go zero b equal is-m is-n =
+      let none = gone b (up d) (down e) (up_pos d) (down_pos e) (grind (auto, equal)) in
+      place-of s m e is-m ∙ sym (place-of s n d (is-n ∙ none))
+    go (suc a) zero equal _ _ = absurd (grind only (gone (suc a) (up e) (down d) (up_pos e) (down_pos d) (grind (auto, equal))))
+    go (suc a) (suc b) _ is-m is-n =
+      let one = zero-is s m e in
+      let two = zero-is s n d in
+      let bits = same-bits s m n e d same in
+      grind (auto, one, two, is-m, is-n, bits)
+
+same-place : (a b : Float) → is_nan a ≡ false → is_nan b ≡ false → order_floats a b ≡ Ordering.Equal → float_place a ≡ float_place b
+same-place (nan-of _ _ _) _ bad _ _ = absurd (grind only bad)
+same-place (inf _) (nan-of _ _ _) _ bad _ = absurd (grind only bad)
+same-place (fin _ _ _) (nan-of _ _ _) _ bad _ = absurd (grind only bad)
+same-place (inf true) (inf true) _ _ _ = refl
+same-place (inf false) (inf false) _ _ _ = refl
+same-place (inf true) (inf false) _ _ bad = absurd (grind only bad)
+same-place (inf false) (inf true) _ _ bad = absurd (grind only bad)
+same-place (inf true) (fin _ _ _) _ _ bad = absurd (grind only bad)
+same-place (inf false) (fin _ _ _) _ _ bad = absurd (grind only bad)
+same-place (fin _ _ _) (inf true) _ _ bad = absurd (grind only bad)
+same-place (fin _ _ _) (inf false) _ _ bad = absurd (grind only bad)
+same-place (fin true m e) (fin true n d) _ _ is = alike-signs true m n e d (grind (auto, is))
+same-place (fin false m e) (fin false n d) _ _ is = alike-signs false m n e d (grind (auto, is))
+same-place (fin true m e) (fin false n d) _ _ is =
+  place-of true m e (gone m (up e) (down d) (up_pos e) (down_pos d) (grind (auto, is)))
+    ∙ sym (place-of false n d (gone n (up d) (down e) (up_pos d) (down_pos e) (grind (auto, is))))
+same-place (fin false m e) (fin true n d) _ _ is =
+  place-of false m e (gone m (up e) (down d) (up_pos e) (down_pos d) (grind (auto, is)))
+    ∙ sym (place-of true n d (gone n (up d) (down e) (up_pos d) (down_pos e) (grind (auto, is))))
+
+-- A cell as queries read it, with NaN as null.
+abbrev pub plain : Cell → Cell
+plain (Cell.Float it) = cond (nan it) Cell.Null (Cell.Float it)
+plain cell = cell
+
+pub known-view : (cell : Cell) → known (view cell) ≡ Ok (plain cell)
+known-view (Cell.Float it) = grind auto
+known-view Cell.Null = refl
+known-view (Cell.Bool _) = refl
+known-view (Cell.Int _) = refl
+known-view (Cell.Text _) = refl
+
+pub plain-rank : (cell : Cell) (floating : Bool) → join_rank (plain cell) floating ≡ join_rank cell floating
+plain-rank (Cell.Float it) floating = grind auto
+plain-rank Cell.Null _ = refl
+plain-rank (Cell.Bool _) _ = refl
+plain-rank (Cell.Int _) _ = refl
+plain-rank (Cell.Text _) _ = refl
+
+pub plain-twice : (cell : Cell) → plain (plain cell) ≡ plain cell
+plain-twice (Cell.Float it) = grind auto
+plain-twice Cell.Null = refl
+plain-twice (Cell.Bool _) = refl
+plain-twice (Cell.Int _) = refl
+plain-twice (Cell.Text _) = refl
+
+pub null-rank : (cell : Cell) (floating : Bool) → is_null_rank (join_rank cell floating) ≡ is_null (plain cell)
+null-rank (Cell.Float it) floating = grind auto
+null-rank Cell.Null _ = refl
+null-rank (Cell.Bool _) _ = refl
+null-rank (Cell.Int _) true = refl
+null-rank (Cell.Int _) false = refl
+null-rank (Cell.Text _) _ = refl
+
+abbrev pub is_real : Cell → Bool
+is_real (Cell.Float _) = true
+is_real _ = false
+
+number : (x : Float) → plain (Cell.Float x) ≡ Cell.Float x → is_nan x ≡ false
+number (nan-of _ _ _) bad = absurd (grind (auto, bad))
+number (inf _) _ = refl
+number (fin _ _ _) _ = refl
+
+floats-tie : (a b : Float) → float_place a ≡ float_place b →
+  rank_cmp (keys-Rank.Up (keys-Value.Float (float_place a))) (keys-Rank.Up (keys-Value.Float (float_place b))) ≡ Ordering.Equal
+floats-tie a b same = ap (int_cmp (float_place a)) (sym same) ∙ int-itself (float_place a)
+
+float-rank : (x : Float) (floating : Bool) → is_nan x ≡ false → join_rank (Cell.Float x) floating ≡ keys-Rank.Up (keys-Value.Float (float_place x))
+float-rank (nan-of _ _ _) _ bad = absurd (grind only bad)
+float-rank (inf _) _ _ = refl
+float-rank (fin _ _ _) _ _ = refl
+
+-- Two cells of a join condition that compare as equal. If either is a float, the key rounds integers.
+pub equal-ranks : (a b : Cell) (floating : Bool) → plain a ≡ a → plain b ≡ b → compare a b ≡ Some Ordering.Equal →
+  (is_real a ≡ true → floating ≡ true) → (is_real b ≡ true → floating ≡ true) →
+  rank_cmp (join_rank a floating) (join_rank b floating) ≡ Ordering.Equal
+equal-ranks (Cell.Int a) (Cell.Int b) true _ _ is _ _ =
+  floats-tie (rounded a) (rounded b) (ap (λ n. float_place (rounded n)) (int-same a b (grind only is)))
+equal-ranks (Cell.Int a) (Cell.Int b) false _ _ is _ _ = grind only is
+equal-ranks (Cell.Int a) (Cell.Float b) false _ _ _ _ bad = absurd (grind only (bad refl))
+equal-ranks (Cell.Int a) (Cell.Float b) true _ plain-b is _ _ =
+  let number-b = number b plain-b in
+  ap (rank_cmp (join_rank (Cell.Int a) true)) (float-rank b true number-b)
+    ∙ floats-tie (rounded a) b (same-place (rounded a) b (rounded-number a) number-b (grind only is))
+equal-ranks (Cell.Float a) (Cell.Int b) false _ _ _ bad _ = absurd (grind only (bad refl))
+equal-ranks (Cell.Float a) (Cell.Int b) true plain-a _ is _ _ =
+  let number-a = number a plain-a in
+  ap (λ rank. rank_cmp rank (join_rank (Cell.Int b) true)) (float-rank a true number-a)
+    ∙ floats-tie a (rounded b) (same-place a (rounded b) number-a (rounded-number b) (grind only is))
+equal-ranks (Cell.Float a) (Cell.Float b) floating plain-a plain-b is _ _ =
+  let number-a = number a plain-a in
+  let number-b = number b plain-b in
+  ap (λ rank. rank_cmp rank (join_rank (Cell.Float b) floating)) (float-rank a floating number-a)
+    ∙ ap (rank_cmp (keys-Rank.Up (keys-Value.Float (float_place a)))) (float-rank b floating number-b)
+    ∙ floats-tie a b (same-place a b number-a number-b (grind only is))
+equal-ranks (Cell.Text a) (Cell.Text b) _ _ _ is _ _ = grind only is
+equal-ranks (Cell.Bool a) (Cell.Bool b) _ _ _ is _ _ = grind only is
+equal-ranks Cell.Null _ _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Int _) Cell.Null _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Int _) (Cell.Text _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Int _) (Cell.Bool _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Float _) Cell.Null _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Float _) (Cell.Text _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Float _) (Cell.Bool _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Text _) Cell.Null _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Text _) (Cell.Int _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Text _) (Cell.Float _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Text _) (Cell.Bool _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Bool _) Cell.Null _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Bool _) (Cell.Int _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Bool _) (Cell.Float _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Bool _) (Cell.Text _) _ _ _ bad _ _ = absurd (grind only bad)

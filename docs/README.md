@@ -392,6 +392,12 @@ integers to floats. Distinct large integers can then share a bucket.
 Every candidate still has to pass the original condition. See the
 [pair limit](../API.md#run-a-query).
 
+An index changes nothing but the speed. If testing every pair of rows succeeds,
+the join gives the same rows in the same order, unless it stops at the pair
+limit. The limit counts exactly the pairs that the index leaves. Both are proved
+in [Joins.antt](../proofs/Joins.antt) for any condition. A pair that the index
+skips can't raise an error, such as an overflow in the rest of the condition.
+
 ## Subqueries
 
 ```sql

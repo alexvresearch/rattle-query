@@ -1,0 +1,367 @@
+-- A join that uses an index gives the rows, in the same order, that testing
+-- every pair gives. The pair limit is charged exactly the rows that are tested.
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, Result, Some, None, Option
+mod Joins {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Cmp use list_total
+from Rattle.core.specs.Traits.Cmp use IsTotalOrder, Ordering, is_eq
+from Rattle.query.crate.proofs.Conditions use Sound, keys-tie
+from Rattle.query.crate.proofs.Partitions use In-order, held, held-filed, order-filed, rank-total
+from Rattle.query.specs use
+  Index, Key, Match, Pairs, Parsed, Steps, all_matches, beside, bucket, buckets, buckets_from, candidates, count_from, each, env_of, equal_columns,
+  fault, filed, find, holds, index_of, is_empty, is_sound, join, join_condition, join_from, join_all, keeps_left, keeps_right, key_cmp, left_key, matches,
+  matches_from, matches_of_rows, numbers, origin_table, place_for, places, right_key, right_keys, rows_of_matches, same_name, sound_at, table_at, table_size, then_ok, unmatched, Text
+from Rattle.query.types use Error, Problem, Table, binder-Place, binder-Scope, rows-Env, runner-Rows, syntax-Origin, syntax-Source
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌||◌, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc, map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The rows that pass a test, in order.
+abbrev pub sift : (ℕ → Bool) → List ℕ → List ℕ
+sift _ [] = []
+sift test (row ∷ rest) = cond (test row) (row ∷ sift test rest) (sift test rest)
+
+abbrev pub ties-with : Key → Option Key → Bool
+ties-with _ None = false
+ties-with wanted (Some key) = is_eq (key_cmp wanted key)
+
+key-total : IsTotalOrder key_cmp
+key-total = list_total (rank-total {𝓁})
+
+-- ---- The index
+
+bucket-rows : (wanted : Key) (key : ℕ → Option Key) (size row : ℕ) (index : Index Key) → In-order {𝓁} key_cmp index →
+  held {𝓁} key_cmp wanted (buckets_from key_cmp (map key (count_from row size)) row index)
+    ≡ held {𝓁} key_cmp wanted index ++ sift (λ i. ties-with wanted (key i)) (count_from row size)
+bucket-rows wanted _ zero _ index _ = sym (append-nil (held {𝓁} key_cmp wanted index))
+bucket-rows wanted key (suc size) row index valid = go (key row) refl (bucket-rows wanted key size (row + 1))
+  where
+    go : (it : Option Key) → key row ≡ it →
+      ((index : Index Key) → In-order {𝓁} key_cmp index →
+        held {𝓁} key_cmp wanted (buckets_from key_cmp (map key (count_from (row + 1) size)) (row + 1) index)
+          ≡ held {𝓁} key_cmp wanted index ++ sift (λ i. ties-with wanted (key i)) (count_from (row + 1) size)) →
+      held {𝓁} key_cmp wanted (buckets_from key_cmp (map key (count_from row (suc size))) row index)
+        ≡ held {𝓁} key_cmp wanted index ++ sift (λ i. ties-with wanted (key i)) (count_from row (suc size))
+    go None is later = let next = later index valid in grind (auto, is, next)
+    go (Some found) is later =
+      let next = later (filed key_cmp found row index) (order-filed {𝓁} key_cmp key-total found row index valid) in
+      let step = held-filed {𝓁} key_cmp key-total wanted found row index valid in
+      let rest = sift (λ i. ties-with wanted (key i)) (count_from (row + 1) size) in
+      let shift = append_assoc (held {𝓁} key_cmp wanted index) (cond (is_eq (key_cmp wanted found)) [ row ] []) rest in
+      let whole = next ∙ ap (λ xs. xs ++ rest) step in
+      grind (auto, is, whole, shift)
+
+-- The right rows that a left row is tested against.
+abbrev pub tested : Table → Pairs → rows-Env → ℕ → List ℕ
+tested table pairs env row = candidates pairs (numbers (table_size table)) (index_of table pairs) (left_key env.places.now env.picks.now pairs row)
+
+-- With a key they are exactly the rows whose key ties, in order, and without one all of them.
+pub tested-rows : (table : Table) (pairs : Pairs) (env : rows-Env) (row : ℕ) (key : Key) → is_empty pairs ≡ false →
+  left_key env.places.now env.picks.now pairs row ≡ Some key →
+  tested table pairs env row ≡ sift (λ i. ties-with key (right_key table pairs i)) (numbers (table_size table))
+tested-rows table pairs env row key keyed is =
+  let rows = bucket-rows key (right_key table pairs) (table_size table) 0 [] tt in
+  grind (auto, keyed, is, rows)
+
+-- ---- Rows that can't match may be skipped
+
+through : {A B E : Type 0} (it : Result A E) (next : A → Result B E) (out : B) → then_ok it next ≡ Ok out →
+  (mid : A) × (it ≡ Ok mid) × (next mid ≡ Ok out)
+through (Err _) _ _ bad = absurd (grind only bad)
+through (Ok mid) _ _ done = (mid, refl, done)
+
+skipped : (on : Steps) (env : rows-Env) (row : ℕ) (outer any : Bool) (test : ℕ → Bool) (others : List ℕ) (found : List Match) →
+  ((other : ℕ) → holds on (beside env other) row ≡ Ok true → test other ≡ true) →
+  matches_from on env row outer any others ≡ Ok found → matches_from on env row outer any (sift test others) ≡ Ok found
+skipped _ _ _ _ _ _ [] _ _ done = done
+skipped on env row outer any test (other ∷ rest) found needed done =
+  let (is, held-is, after) = through (holds on (beside env other) row)
+        (λ is. then_ok (matches_from on env row outer (is || any) rest) (λ more. Ok (cond is ((Some row, Some other) ∷ more) more))) found done in
+  let (more, rest-is, last) = through (matches_from on env row outer (is || any) rest) (λ more. Ok (cond is ((Some row, Some other) ∷ more) more)) found after in
+  go is held-is more (skipped on env row outer (is || any) test rest more needed rest-is) last (test other) refl
+  where
+    go : (is : Bool) → holds on (beside env other) row ≡ Ok is → (more : List Match) →
+      matches_from on env row outer (is || any) (sift test rest) ≡ Ok more →
+      (let got : Parsed (List Match) = Ok (cond is ((Some row, Some other) ∷ more) more) in got ≡ Ok found) →
+      (kept : Bool) → test other ≡ kept → matches_from on env row outer any (sift test (other ∷ rest)) ≡ Ok found
+    go is held-is more next last true kept = grind (auto, kept, held-is, next, last)
+    go true held-is _ _ _ false kept = let must = needed other held-is in absurd (grind only (must, kept))
+    go false _ more next last false kept = grind (auto, kept, next, last)
+
+mod _ (on : Steps) (env : rows-Env) (own : binder-Place)
+      (here : get_elem? env.places.now (length env.picks.now) ≡ Some own) (sound : Sound {𝓁} env.places.now) where
+  abbrev keyed : Pairs
+  keyed = equal_columns on env.places.now (length env.picks.now)
+
+  row-agrees : (row : ℕ) (outer : Bool) (found : List Match) →
+    matches on env row (numbers (table_size own.table.now)) outer ≡ Ok found → matches on env row (tested own.table.now keyed env row) outer ≡ Ok found
+  row-agrees row outer found done = go (is_empty keyed) refl (left_key env.places.now env.picks.now keyed row) refl
+    where
+      all-rows : List ℕ
+      all-rows = numbers (table_size own.table.now)
+      go : (none : Bool) → is_empty keyed ≡ none → (key : Option Key) → left_key env.places.now env.picks.now keyed row ≡ key →
+        matches on env row (tested own.table.now keyed env row) outer ≡ Ok found
+      go true none _ _ = grind (auto, none, done)
+      go false none (Some key) is =
+        let rows = tested-rows own.table.now keyed env row key none is in
+        ap (λ others. matches on env row others outer) rows
+          ∙ skipped on env row outer false (λ i. ties-with key (right_key own.table.now keyed i)) all-rows found
+              (λ other yes-it.
+                let (a, b, left-is, right-is, tie) = keys-tie {𝓁} env row other own here sound on yes-it in
+                grind (auto, is, left-is, right-is, tie)) done
+      go false none None is =
+        let empty : tested own.table.now keyed env row ≡ [] = grind (auto, none, is) in
+        let nobody : sift (λ _. false) all-rows ≡ [] = no-rows all-rows in
+        ap (λ others. matches on env row others outer) (empty ∙ sym nobody)
+          ∙ skipped on env row outer false (λ _. false) all-rows found
+              (λ other yes-it.
+                let (a, b, left-is, right-is, tie) = keys-tie {𝓁} env row other own here sound on yes-it in
+                absurd (grind only (is, left-is))) done
+        where
+          no-rows : (xs : List ℕ) → sift (λ _. false) xs ≡ []
+          no-rows [] = refl
+          no-rows (_ ∷ xs) = no-rows xs
+
+-- ---- The pair limit
+
+-- What each left row costs, and the rows that a limit pays for.
+abbrev pub charge : Table → Pairs → rows-Env → List ℕ → ℕ
+charge _ _ _ [] = 0
+charge table pairs env (row ∷ rest) = length (tested table pairs env row) + charge table pairs env rest
+
+abbrev pub paid : Table → Pairs → rows-Env → ℕ → List ℕ → List ℕ
+paid _ _ _ _ [] = []
+paid table pairs env limit (row ∷ rest) =
+  let cost = length (tested table pairs env row) in
+  cond (ltb limit cost) [] (row ∷ paid table pairs env (limit - cost) rest)
+
+-- The matches of these left rows without any limit.
+abbrev pub unlimited : Table → Steps → rows-Env → Pairs → Bool → List ℕ → Parsed (List Match)
+unlimited _ _ _ _ _ [] = Ok []
+unlimited table on env pairs outer (row ∷ rest) =
+  then_ok (matches on env row (tested table pairs env row) outer) (λ first.
+  then_ok (unlimited table on env pairs outer rest) (λ more. Ok (first ++ more)))
+
+abbrev indexed : Table → Steps → rows-Env → Pairs → syntax-Source → ℕ → List ℕ → Parsed (List Match)
+indexed table on env pairs source limit rows =
+  matches_of_rows on env pairs source (numbers (table_size table)) (index_of table pairs) limit rows
+
+-- If the charges fit, the limit changes nothing.
+pub fits-limit : (table : Table) (on : Steps) (env : rows-Env) (pairs : Pairs) (source : syntax-Source) (limit : ℕ) (rows : List ℕ) →
+  leb (charge table pairs env rows) limit ≡ true →
+  indexed table on env pairs source limit rows ≡ unlimited table on env pairs (keeps_left source.join) rows
+fits-limit _ _ _ _ _ _ [] _ = refl
+fits-limit table on env pairs source limit (row ∷ rest) fits =
+  let cost = length (tested table pairs env row) in
+  let room : ltb limit cost ≡ false = grind (auto, fits) in
+  let next = fits-limit table on env pairs source (limit - cost) rest (grind (auto, fits)) in
+  grind (auto, room, next)
+
+-- Otherwise the rows that the limit pays for are tested, and then the join stops
+-- before testing any pair of the next one. An earlier error still comes first.
+pub beyond-limit : (table : Table) (on : Steps) (env : rows-Env) (pairs : Pairs) (source : syntax-Source) (limit : ℕ) (rows : List ℕ) →
+  leb (charge table pairs env rows) limit ≡ false →
+  indexed table on env pairs source limit rows
+    ≡ then_ok (unlimited table on env pairs (keeps_left source.join) (paid table pairs env limit rows)) (λ _. fault source.at Problem.TooManyRows)
+beyond-limit _ _ _ _ _ _ [] bad = absurd (grind (auto, bad))
+beyond-limit table on env pairs source limit (row ∷ rest) over = go (ltb limit cost) refl (beyond-limit table on env pairs source (limit - length (tested table pairs env row)) rest)
+  where
+    cost : ℕ
+    cost = length (tested table pairs env row)
+    go : (it : Bool) → ltb limit cost ≡ it →
+      (leb (charge table pairs env rest) (limit - cost) ≡ false →
+        indexed table on env pairs source (limit - cost) rest
+          ≡ then_ok (unlimited table on env pairs (keeps_left source.join) (paid table pairs env (limit - cost) rest)) (λ _. fault source.at Problem.TooManyRows)) →
+      indexed table on env pairs source limit (row ∷ rest)
+        ≡ then_ok (unlimited table on env pairs (keeps_left source.join) (paid table pairs env limit (row ∷ rest))) (λ _. fault source.at Problem.TooManyRows)
+    go true is _ = grind (auto, is)
+    go false is later =
+      let next = later (grind (auto, is, over)) in
+      step (matches on env row (tested table pairs env row) (keeps_left source.join)) refl
+        (unlimited table on env pairs (keeps_left source.join) (paid table pairs env (limit - cost) rest)) refl next
+      where
+        step : (a : Parsed (List Match)) → matches on env row (tested table pairs env row) (keeps_left source.join) ≡ a →
+          (b : Parsed (List Match)) → unlimited table on env pairs (keeps_left source.join) (paid table pairs env (limit - cost) rest) ≡ b →
+          indexed table on env pairs source (limit - cost) rest
+            ≡ then_ok (unlimited table on env pairs (keeps_left source.join) (paid table pairs env (limit - cost) rest)) (λ _. fault source.at Problem.TooManyRows) →
+          indexed table on env pairs source limit (row ∷ rest)
+            ≡ then_ok (unlimited table on env pairs (keeps_left source.join) (paid table pairs env limit (row ∷ rest))) (λ _. fault source.at Problem.TooManyRows)
+        step (Err _) a _ _ _ = grind (auto, is, a)
+        step (Ok _) a (Err _) b next = grind (auto, is, a, b, next)
+        step (Ok _) a (Ok _) b next = grind (auto, is, a, b, next)
+
+-- ---- Whole joins
+
+-- The reference: every left row with every right row, without an index or a limit.
+abbrev pub every-pair : Steps → rows-Env → Bool → ℕ → List ℕ → Parsed (List Match)
+every-pair _ _ _ _ [] = Ok []
+every-pair on env outer size (row ∷ rest) =
+  then_ok (matches on env row (numbers size) outer) (λ first. then_ok (every-pair on env outer size rest) (λ more. Ok (first ++ more)))
+
+abbrev pub joined-by-pairs : runner-Rows → List binder-Place → List Table → Steps → syntax-Source → Parsed runner-Rows
+joined-by-pairs rows places done on source = elim (get_elem? places (length rows.picks)) [
+    None ↦ fault source.at Problem.UnknownTable
+  | Some place ↦
+      let size = table_size place.table.now in
+      then_ok (every-pair on (env_of places done rows) (keeps_left source.join) size (count_from 0 rows.size)) (λ found.
+        Ok (rows_of_matches rows (cond (keeps_right source.join) (unmatched found size) found))) ]
+
+abbrev pub all-joined-by-pairs : List binder-Place → binder-Scope → runner-Rows → ℕ → List syntax-Source → Parsed runner-Rows
+all-joined-by-pairs _ _ rows _ [] = Ok rows
+all-joined-by-pairs places scope rows index (source ∷ rest) =
+  let seen = take (index + 1) places in
+  then_ok (join_condition source seen index scope) (λ on.
+  then_ok (joined-by-pairs rows seen scope.done.now on source) (λ next.
+    all-joined-by-pairs places scope next (index + 1) rest))
+
+mod _ (on : Steps) (env : rows-Env) (own : binder-Place)
+      (here : get_elem? env.places.now (length env.picks.now) ≡ Some own) (sound : Sound {𝓁} env.places.now) (outer : Bool) where
+  abbrev by-index : List ℕ → Parsed (List Match)
+  by-index = unlimited own.table.now on env (equal_columns on env.places.now (length env.picks.now)) outer
+
+  rows-agree : (rows : List ℕ) (found : List Match) → every-pair on env outer (table_size own.table.now) rows ≡ Ok found → by-index rows ≡ Ok found
+  rows-agree [] _ done = done
+  rows-agree (row ∷ rest) found done =
+    let (first, first-is, after) = through (matches on env row (numbers (table_size own.table.now)) outer)
+          (λ first. then_ok (every-pair on env outer (table_size own.table.now) rest) (λ more. Ok (first ++ more))) found done in
+    let (more, more-is, last) = through (every-pair on env outer (table_size own.table.now) rest) (λ more. Ok (first ++ more)) found after in
+    let one = row-agrees on env own here sound row outer first first-is in
+    let two = rows-agree rest more more-is in
+    grind (auto, one, two, last)
+
+  -- The rows before the limit runs out have matches too.
+  paid-found : (limit : ℕ) (rows : List ℕ) (found : List Match) → by-index rows ≡ Ok found →
+    (some-of : List Match) × (by-index (paid own.table.now (equal_columns on env.places.now (length env.picks.now)) env limit rows) ≡ Ok some-of)
+  paid-found _ [] _ _ = ([], refl)
+  paid-found limit (row ∷ rest) found done =
+    let (first, first-is, after) = through (matches on env row (tested own.table.now (equal_columns on env.places.now (length env.picks.now)) env row) outer)
+          (λ first. then_ok (by-index rest) (λ more. Ok (first ++ more))) found done in
+    let (more, more-is, _) = through (by-index rest) (λ more. Ok (first ++ more)) found after in
+    go (ltb limit (length (tested own.table.now (equal_columns on env.places.now (length env.picks.now)) env row))) refl first first-is
+      (paid-found (limit - length (tested own.table.now (equal_columns on env.places.now (length env.picks.now)) env row)) rest more more-is)
+    where
+      go : (it : Bool) → ltb limit (length (tested own.table.now (equal_columns on env.places.now (length env.picks.now)) env row)) ≡ it → (first : List Match) →
+        matches on env row (tested own.table.now (equal_columns on env.places.now (length env.picks.now)) env row) outer ≡ Ok first →
+        ((some-of : List Match) × (by-index (paid own.table.now (equal_columns on env.places.now (length env.picks.now)) env
+          (limit - length (tested own.table.now (equal_columns on env.places.now (length env.picks.now)) env row)) rest) ≡ Ok some-of)) →
+        (some-of : List Match) × (by-index (paid own.table.now (equal_columns on env.places.now (length env.picks.now)) env limit (row ∷ rest)) ≡ Ok some-of)
+      go true is _ _ _ = ([], grind (auto, is))
+      go false is first first-is (more, more-is) = (first ++ more, grind (auto, is, first-is, more-is))
+
+-- If testing every pair succeeds, the join gives the same rows, or its limit is too small.
+pub join-agrees : (rows : runner-Rows) (seen : List binder-Place) (done : List Table) (on : Steps) (source : syntax-Source) (limit : ℕ) (out : runner-Rows) →
+  Sound {𝓁} seen → joined-by-pairs rows seen done on source ≡ Ok out →
+  (join rows seen done on source limit ≡ Ok out) ⊎ (join rows seen done on source limit ≡ fault source.at Problem.TooManyRows)
+join-agrees rows seen done on source limit out sound is = go (get_elem? seen (length rows.picks)) refl
+  where
+    go : (it : Option binder-Place) → get_elem? seen (length rows.picks) ≡ it →
+      (join rows seen done on source limit ≡ Ok out) ⊎ (join rows seen done on source limit ≡ fault source.at Problem.TooManyRows)
+    go None at = absurd (grind (auto, is, at))
+    go (Some own) at =
+      let size = table_size own.table.now in
+      let pairs = equal_columns on seen (length rows.picks) in
+      let (found, found-is, last) = through (every-pair on (env_of seen done rows) (keeps_left source.join) size (count_from 0 rows.size))
+            (λ found. Ok (rows_of_matches rows (cond (keeps_right source.join) (unmatched found size) found))) out (grind (auto, is, at)) in
+      let same = rows-agree on (env_of seen done rows) own at sound (keeps_left source.join) (count_from 0 rows.size) found found-is in
+      let (some-of, some-is) = paid-found on (env_of seen done rows) own at sound (keeps_left source.join) limit (count_from 0 rows.size) found same in
+      choose (leb (charge own.table.now pairs (env_of seen done rows) (count_from 0 rows.size)) limit) refl found same last some-of some-is
+      where
+        choose : (it : Bool) → leb (charge own.table.now (equal_columns on seen (length rows.picks)) (env_of seen done rows) (count_from 0 rows.size)) limit ≡ it →
+          (found : List Match) → unlimited own.table.now on (env_of seen done rows) (equal_columns on seen (length rows.picks)) (keeps_left source.join) (count_from 0 rows.size) ≡ Ok found →
+          (let got : Parsed runner-Rows = Ok (rows_of_matches rows (cond (keeps_right source.join) (unmatched found (table_size own.table.now)) found)) in got ≡ Ok out) →
+          (some-of : List Match) →
+          unlimited own.table.now on (env_of seen done rows) (equal_columns on seen (length rows.picks)) (keeps_left source.join)
+            (paid own.table.now (equal_columns on seen (length rows.picks)) (env_of seen done rows) limit (count_from 0 rows.size)) ≡ Ok some-of →
+          (join rows seen done on source limit ≡ Ok out) ⊎ (join rows seen done on source limit ≡ fault source.at Problem.TooManyRows)
+        choose true enough found same last _ _ =
+          let whole = fits-limit own.table.now on (env_of seen done rows) (equal_columns on seen (length rows.picks)) source limit (count_from 0 rows.size) enough in
+          inl (grind (auto, at, whole, same, last))
+        choose false short _ _ _ some-of some-is =
+          let whole = beyond-limit own.table.now on (env_of seen done rows) (equal_columns on seen (length rows.picks)) source limit (count_from 0 rows.size) short in
+          inr (grind (auto, at, whole, some-is))
+
+from-take : {A : Type 0} (n i : ℕ) (xs : List A) (x : A) → get_elem? (take n xs) i ≡ Some x → get_elem? xs i ≡ Some x
+from-take zero _ _ _ bad = absurd (grind only bad)
+from-take (suc _) _ [] _ is = is
+from-take (suc _) zero (_ ∷ _) _ is = is
+from-take (suc n) (suc i) (_ ∷ xs) x is = from-take n i xs x is
+
+joins-from : (places : List binder-Place) (scope : binder-Scope) (limit : ℕ) (rows : runner-Rows) (index : ℕ) (sources : List syntax-Source) (out : runner-Rows) →
+  Sound {𝓁} places → all-joined-by-pairs places scope rows index sources ≡ Ok out →
+  (join_from places scope limit rows index sources ≡ Ok out) ⊎ ((at : ℕ) × (join_from places scope limit rows index sources ≡ fault at Problem.TooManyRows))
+joins-from _ _ _ _ _ [] _ _ done = inl done
+joins-from places scope limit rows index (source ∷ rest) out sound done =
+  let seen = take (index + 1) places in
+  let (on, on-is, after) = through (join_condition source seen index scope)
+        (λ on. then_ok (joined-by-pairs rows seen scope.done.now on source) (λ next. all-joined-by-pairs places scope next (index + 1) rest)) out done in
+  let (next, next-is, last) = through (joined-by-pairs rows seen scope.done.now on source) (λ next. all-joined-by-pairs places scope next (index + 1) rest) out after in
+  go on on-is next (join-agrees rows seen scope.done.now on source limit next (λ i place is. sound i place (from-take (index + 1) i places place is)) next-is)
+    (joins-from places scope limit next (index + 1) rest out sound last)
+  where
+    go : (on : Steps) → join_condition source (take (index + 1) places) index scope ≡ Ok on → (next : runner-Rows) →
+      ((join rows (take (index + 1) places) scope.done.now on source limit ≡ Ok next) ⊎ (join rows (take (index + 1) places) scope.done.now on source limit ≡ fault source.at Problem.TooManyRows)) →
+      ((join_from places scope limit next (index + 1) rest ≡ Ok out) ⊎ ((at : ℕ) × (join_from places scope limit next (index + 1) rest ≡ fault at Problem.TooManyRows))) →
+      (join_from places scope limit rows index (source ∷ rest) ≡ Ok out) ⊎ ((at : ℕ) × (join_from places scope limit rows index (source ∷ rest) ≡ fault at Problem.TooManyRows))
+    go _ on-is _ (inr over) _ = inr (source.at, grind (auto, on-is, over))
+    go _ on-is _ (inl one) (inl two) = inl (grind (auto, on-is, one, two))
+    go _ on-is _ (inl one) (inr (at, two)) = inr (at, grind (auto, on-is, one, two))
+
+-- ---- Tables that a query reads hold the kinds they say
+
+ok-is : {T : Type 0} (x y : T) → (let got : Parsed T = Ok x in got ≡ Ok y) → x ≡ y
+ok-is {T = T} x y same = ap (λ (it : Parsed T). elim it [ Ok found ↦ found | Err _ ↦ x ]) same
+
+found-sound : (tables : List Table) (name : Text) (at : ℕ) (table : Table) → find tables name at ≡ Ok table → is_sound table ≡ true
+found-sound [] _ _ _ bad = absurd (grind only bad)
+found-sound (first ∷ rest) name at table is = go (same_name first.name name) refl (is_sound first) refl (found-sound rest name at table)
+  where
+    go : (a : Bool) → same_name first.name name ≡ a → (b : Bool) → is_sound first ≡ b → (find rest name at ≡ Ok table → is_sound table ≡ true) → is_sound table ≡ true
+    go false a _ _ later = later (grind (auto, is, a))
+    go true a false b _ = absurd (grind (auto, is, a, b))
+    go true a true b _ =
+      let same : first ≡ table = ok-is first table (grind (auto, is, a, b)) in ap is_sound (sym same) ∙ b
+
+origin-sound : (source : syntax-Source) (tables done : List Table) (table : Table) → origin_table source tables done ≡ Ok table → is_sound table ≡ true
+origin-sound source tables done table is = go source.origin refl
+  where
+    go : (it : syntax-Origin) → source.origin ≡ it → is_sound table ≡ true
+    go (syntax-Origin.Named name) at = found-sound tables name source.at table (grind (auto, is, at))
+    go (syntax-Origin.Query index) at =
+      let (first, _, after) = through (table_at done index source.at) (λ table. sound_at table source.at) table (grind (auto, is, at)) in
+      checked first (is_sound first) refl after
+      where
+        checked : (first : Table) (it : Bool) → is_sound first ≡ it → sound_at first source.at ≡ Ok table → is_sound table ≡ true
+        checked _ false b bad = absurd (grind (auto, b, bad))
+        checked first true b found =
+          let same : first ≡ table = ok-is first table (grind (auto, b, found)) in ap is_sound (sym same) ∙ b
+
+pub places-sound : (sources : List syntax-Source) (tables done : List Table) (list : List binder-Place) → places sources tables done ≡ Ok list → Sound {𝓁} list
+places-sound [] _ _ list is = λ i place at.
+  let none : [] ≡ list = ok-is [] list is in absurd (grind (auto, sym none, at))
+places-sound (source ∷ rest) tables done list is =
+  let (first, first-is, after) = through (place_for tables done source) (λ first. then_ok (each (place_for tables done) rest) (λ more. Ok (first ∷ more))) list is in
+  let (more, more-is, last) = through (each (place_for tables done) rest) (λ more. Ok (first ∷ more)) list after in
+  let (table, table-is, made) = through (origin_table source tables done)
+        (λ table. Ok (record { alias = record { now = source.alias }; table = record { now = table }; using = record { now = source.using } })) first first-is in
+  let one : is_sound first.table.now ≡ true =
+        sym (ap (λ (it : Parsed binder-Place). is_sound (elim it [ Ok found ↦ found.table.now | Err _ ↦ table ])) made) ∙ origin-sound source tables done table table-is in
+  let later = places-sound rest tables done more more-is in
+  subst (λ (it : List binder-Place). Sound {𝓁} it) (ok-is (first ∷ more) list last) (both first more one later)
+  where
+    both : (first : binder-Place) (more : List binder-Place) → is_sound first.table.now ≡ true → Sound {𝓁} more → Sound {𝓁} (first ∷ more)
+    both first _ one _ zero place at = sym (ap (λ (it : Option binder-Place). is_sound (elim it [ Some found ↦ found.table.now | None ↦ first.table.now ])) at) ∙ one
+    both _ _ _ later (suc i) place at = later i place at
+
+-- For any query: if joining its sources by testing every pair gives these rows,
+-- the join gives them in the same order, or stops at its pair limit.
+pub joins-agree : (sources : List syntax-Source) (tables : List Table) (list : List binder-Place) (scope : binder-Scope) (limit : ℕ) (out : runner-Rows) →
+  places sources tables scope.done.now ≡ Ok list →
+  all-joined-by-pairs list scope (record { picks = []; size = 1 }) 0 sources ≡ Ok out →
+  (join_all sources list scope limit ≡ Ok out) ⊎ ((at : ℕ) × (join_all sources list scope limit ≡ fault at Problem.TooManyRows))
+joins-agree sources tables list scope limit out is =
+  joins-from list scope limit (record { picks = []; size = 1 }) 0 sources out (places-sound sources tables scope.done.now list is)

@@ -58,10 +58,13 @@ find (table ∷ rest) name at =
 abbrev pub table_at : List Table → ℕ → ℕ → Parsed Table
 table_at done index at = elim (get_elem? done index) [ Some table ↦ Ok table | None ↦ fault at Problem.UnknownTable ]
 
+abbrev pub sound_at : Table → ℕ → Parsed Table
+sound_at table at = cond (is_sound table) (Ok table) (fault at Problem.BadTable)
+
 abbrev pub origin_table : syntax-Source → List Table → List Table → Parsed Table
 origin_table source tables done = elim source.origin [
     syntax-Origin.Named name ↦ find tables name source.at
-  | syntax-Origin.Query index ↦ table_at done index source.at ]
+  | syntax-Origin.Query index ↦ then_ok (table_at done index source.at) (λ table. sound_at table source.at) ]
 
 abbrev pub place_for : List Table → List Table → syntax-Source → Parsed binder-Place
 place_for tables done source = then_ok (origin_table source tables done) (λ table.

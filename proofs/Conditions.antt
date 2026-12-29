@@ -1,0 +1,585 @@
+-- When a join condition holds for two rows, the keys read from it tie.
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, Result, Some, None, Option
+mod Conditions {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.query.crate.proofs.Matching use equal-ranks, is_real, known-view, null-rank, plain, plain-rank, plain-twice
+from Rattle.query.specs use
+  Key, Pairs, Picks, Steps, all_fit, beside, binary, both, cell_at, clue, clues_from, coalesce, column_at, column_kind, columns_fit, compare,
+  equal_columns, equal_pair, first_key_from, first_rank, fits, floating_column, has_null, holds, is_null, is_null_rank, is_sound, join_column,
+  join_key, join_rank, key_cmp, known, left_key, left_rank, pairs_of, picked, rank_cmp, right_key, row_of, settled, source_rank,
+  split_last, stack_from, step_value, table_rank, table_size, takes, top, truth, value_of, view
+from Rattle.query.types use
+  Cell, Column-Type, Error, Kind, Table, binder-Clue, binder-Pair, binder-Place, cells-Item, cells-Truth, keys-Rank, rows-Env,
+  syntax-Binary, syntax-Function, syntax-Op, syntax-Step
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Columns hold their kind
+
+fit-at : (cells : List Cell) (kind : Kind) (row : ℕ) (cell : Cell) → all_fit cells kind ≡ true → get_elem? cells row ≡ Some cell →
+  fits cell kind ≡ true
+fit-at [] _ _ _ _ bad = absurd (grind only bad)
+fit-at (_ ∷ _) _ zero _ all-of is = grind (auto, all-of, is)
+fit-at (_ ∷ rest) kind (suc row) cell all-of is = fit-at rest kind row cell (grind (auto, all-of)) (grind (auto, is))
+
+column-fits : (size : ℕ) (columns : List Column-Type) (place : ℕ) (column : Column-Type) → columns_fit size columns ≡ true →
+  get_elem? columns place ≡ Some column → all_fit column.cells column.kind ≡ true
+column-fits _ [] _ _ _ bad = absurd (grind only bad)
+column-fits _ (_ ∷ _) zero _ all-of is = grind (auto, all-of, is)
+column-fits size (_ ∷ rest) (suc place) column all-of is = column-fits size rest place column (grind (auto, all-of)) (grind (auto, is))
+
+real-kind : (cell : Cell) (kind : Kind) → fits cell kind ≡ true → is_real {𝓁} cell ≡ true → floating_column (Some kind) ≡ true
+real-kind (Cell.Float _) Kind.Float _ _ = refl
+real-kind (Cell.Float _) Kind.Int bad _ = absurd (grind only bad)
+real-kind (Cell.Float _) Kind.Text bad _ = absurd (grind only bad)
+real-kind (Cell.Float _) Kind.Bool bad _ = absurd (grind only bad)
+real-kind Cell.Null _ _ bad = absurd (grind only bad)
+real-kind (Cell.Int _) _ _ bad = absurd (grind only bad)
+real-kind (Cell.Text _) _ _ bad = absurd (grind only bad)
+real-kind (Cell.Bool _) _ _ bad = absurd (grind only bad)
+
+plain-real : (cell : Cell) → is_real {𝓁} (plain {𝓁} cell) ≡ true → is_real {𝓁} cell ≡ true
+plain-real (Cell.Float _) _ = refl
+plain-real Cell.Null bad = bad
+plain-real (Cell.Int _) bad = bad
+plain-real (Cell.Text _) bad = bad
+plain-real (Cell.Bool _) bad = bad
+
+null-is : (cell : Cell) → is_null cell ≡ true → cell ≡ Cell.Null
+null-is Cell.Null _ = refl
+null-is (Cell.Float _) bad = absurd (grind only bad)
+null-is (Cell.Int _) bad = absurd (grind only bad)
+null-is (Cell.Text _) bad = absurd (grind only bad)
+null-is (Cell.Bool _) bad = absurd (grind only bad)
+
+abbrev pub Sound : List binder-Place → Type 0
+Sound places = (i : ℕ) (place : binder-Place) → get_elem? places i ≡ Some place → is_sound place.table.now ≡ true
+
+-- A table's cell as a query reads it. A missing row reads as null.
+abbrev pub cell-in : Table → ℕ → Option ℕ → Cell
+cell-in _ _ None = Cell.Null
+cell-in table column (Some row) = elim (get_elem? (column_at table column) row) [ Some cell ↦ plain {𝓁} cell | None ↦ Cell.Null ]
+
+cell-plain : (table : Table) (column : ℕ) (row : Option ℕ) → plain {𝓁} (cell-in table column row) ≡ cell-in table column row
+cell-plain _ _ None = refl
+cell-plain table column (Some row) = go (get_elem? (column_at table column) row)
+  where
+    go : (it : Option Cell) →
+      plain {𝓁} (elim it [ Some cell ↦ plain {𝓁} cell | None ↦ Cell.Null ]) ≡ elim it [ Some cell ↦ plain {𝓁} cell | None ↦ Cell.Null ]
+    go None = refl
+    go (Some cell) = plain-twice {𝓁} cell
+
+cell-rank : (table : Table) (column : ℕ) (row : Option ℕ) (floating : Bool) →
+  table_rank table column row floating ≡ join_rank (cell-in table column row) floating
+cell-rank _ _ None _ = refl
+cell-rank table column (Some row) floating = go (get_elem? (column_at table column) row)
+  where
+    go : (it : Option Cell) →
+      elim it [ Some cell ↦ join_rank cell floating | None ↦ keys-Rank.NullFirst ]
+        ≡ join_rank (elim it [ Some cell ↦ plain {𝓁} cell | None ↦ Cell.Null ]) floating
+    go None = refl
+    go (Some cell) = sym (plain-rank {𝓁} cell floating)
+
+cell-kind : (table : Table) (column : ℕ) (row : Option ℕ) → is_sound table ≡ true → is_real {𝓁} (cell-in table column row) ≡ true →
+  floating_column (elim (get_elem? table.columns column) [ Some it ↦ Some it.kind | None ↦ None ]) ≡ true
+cell-kind _ _ None _ bad = absurd (grind only bad)
+cell-kind table column (Some row) sound real = go (get_elem? table.columns column) refl
+  where
+    inside : (it : Column-Type) → get_elem? table.columns column ≡ Some it → (cell : Option Cell) → get_elem? it.cells row ≡ cell →
+      is_real {𝓁} (elim cell [ Some found ↦ plain {𝓁} found | None ↦ Cell.Null ]) ≡ true → floating_column (Some it.kind) ≡ true
+    inside _ _ None _ bad = absurd (grind only bad)
+    inside it at (Some cell) is found =
+      real-kind cell it.kind (fit-at it.cells it.kind row cell (column-fits (table_size table) table.columns column it sound at) is) (plain-real cell found)
+    go : (it : Option Column-Type) → get_elem? table.columns column ≡ it →
+      floating_column (elim it [ Some found ↦ Some found.kind | None ↦ None ]) ≡ true
+    go None is = absurd (grind (auto, is, real))
+    go (Some it) is = inside it is (get_elem? it.cells row) refl (grind (auto, is, real))
+
+cell-known : (places : List binder-Place) (source column : ℕ) (row : Option ℕ) (place : binder-Place) → get_elem? places source ≡ Some place →
+  known (cell_at places source column row) ≡ Ok (cell-in place.table.now column row)
+cell-known _ _ _ None _ _ = refl
+cell-known places source column (Some row) place is = go (get_elem? (column_at place.table.now column) row) refl
+  where
+    go : (it : Option Cell) → get_elem? (column_at place.table.now column) row ≡ it →
+      known (cell_at places source column (Some row)) ≡ Ok (cell-in place.table.now column (Some row))
+    go None at = grind (auto, is, at)
+    go (Some cell) at = let same = known-view {𝓁} cell in grind (auto, is, at, same)
+
+-- ---- What a clue says about a value
+
+mod _ (env : rows-Env) (row other : ℕ) (own : binder-Place)
+      (here : get_elem? env.places.now (length env.picks.now) ≡ Some own) (sound : Sound env.places.now) where
+  abbrev places : List binder-Place
+  places = env.places.now
+
+  abbrev picks : Picks
+  picks = env.picks.now
+
+  abbrev right : ℕ
+  right = length picks
+
+  abbrev pair-env : rows-Env
+  pair-env = beside env other
+
+  abbrev left-cell : (ℕ × ℕ) → Cell
+  left-cell column = elim (get_elem? places column.0) [
+      Some place ↦ cell-in place.table.now column.1 (picked picks column.0 row) | None ↦ Cell.Null ]
+
+  -- The first of these columns that isn't null.
+  abbrev first-cell : List (ℕ × ℕ) → Cell
+  first-cell [] = Cell.Null
+  first-cell (column ∷ rest) = cond (is_null (left-cell column)) (first-cell rest) (left-cell column)
+
+  abbrev right-cell : ℕ → Cell
+  right-cell column = cell-in own.table.now column (Some other)
+
+  abbrev Hit : binder-Pair → Type 0
+  Hit pair =
+    (is_null_rank (left_rank places picks pair row) ≡ false) ×
+    (is_null_rank (table_rank own.table.now pair.right (Some other) pair.floating) ≡ false) ×
+    (rank_cmp (left_rank places picks pair row) (table_rank own.table.now pair.right (Some other) pair.floating) ≡ Ordering.Equal)
+
+  abbrev Hits : Pairs → Type 0
+  Hits [] = Unit {0}
+  Hits (pair ∷ rest) = Hit pair × Hits rest
+
+  abbrev Means : binder-Clue → cells-Item → Type 0
+  Means (binder-Clue.Left columns floating) item = (known item ≡ Ok (first-cell columns)) × (is_real {𝓁} (first-cell columns) ≡ true → floating ≡ true)
+  Means (binder-Clue.Right column floating) item = (known item ≡ Ok (right-cell column)) × (is_real {𝓁} (right-cell column) ≡ true → floating ≡ true)
+  Means (binder-Clue.Pairs pairs) item = truth item ≡ cells-Truth.Yes → Hits pairs
+
+  left-plain : (column : ℕ × ℕ) → plain {𝓁} (left-cell column) ≡ left-cell column
+  left-plain column = go (get_elem? places column.0)
+    where
+      go : (it : Option binder-Place) →
+        plain {𝓁} (elim it [ Some place ↦ cell-in place.table.now column.1 (picked picks column.0 row) | None ↦ Cell.Null ])
+          ≡ elim it [ Some place ↦ cell-in place.table.now column.1 (picked picks column.0 row) | None ↦ Cell.Null ]
+      go None = refl
+      go (Some place) = cell-plain place.table.now column.1 (picked picks column.0 row)
+
+  first-plain : (columns : List (ℕ × ℕ)) → plain {𝓁} (first-cell columns) ≡ first-cell columns
+  first-plain [] = refl
+  first-plain (column ∷ rest) = go (is_null (left-cell column)) (first-plain rest) (left-plain column)
+    where
+      go : (it : Bool) → plain {𝓁} (first-cell rest) ≡ first-cell rest → plain {𝓁} (left-cell column) ≡ left-cell column →
+        plain {𝓁} (cond it (first-cell rest) (left-cell column)) ≡ cond it (first-cell rest) (left-cell column)
+      go true next _ = next
+      go false _ one = one
+
+  left-ranked : (column : ℕ × ℕ) (floating : Bool) → source_rank places picks column row floating ≡ join_rank (left-cell column) floating
+  left-ranked column floating = go (get_elem? places column.0)
+    where
+      go : (it : Option binder-Place) →
+        elim it [ Some place ↦ table_rank place.table.now column.1 (picked picks column.0 row) floating | None ↦ keys-Rank.NullFirst ]
+          ≡ join_rank (elim it [ Some place ↦ cell-in place.table.now column.1 (picked picks column.0 row) | None ↦ Cell.Null ]) floating
+      go None = refl
+      go (Some place) = cell-rank place.table.now column.1 (picked picks column.0 row) floating
+
+  first-ranked : (columns : List (ℕ × ℕ)) (floating : Bool) →
+    first_rank places picks row floating columns ≡ join_rank (first-cell columns) floating
+  first-ranked [] _ = refl
+  first-ranked (column ∷ rest) floating =
+    let one = left-ranked column floating in
+    let none = ap is_null_rank one ∙ null-rank {𝓁} (left-cell column) floating ∙ ap is_null (left-plain column) in
+    let next = first-ranked rest floating in
+    go (is_null (left-cell column)) refl one none next
+    where
+      go : (it : Bool) → is_null (left-cell column) ≡ it →
+        source_rank places picks column row floating ≡ join_rank (left-cell column) floating →
+        is_null_rank (source_rank places picks column row floating) ≡ is_null (left-cell column) →
+        first_rank places picks row floating rest ≡ join_rank (first-cell rest) floating →
+        first_rank places picks row floating (column ∷ rest) ≡ join_rank (first-cell (column ∷ rest)) floating
+      go true is _ none next = grind (auto, is, none, next)
+      go false is one none _ = grind (auto, is, one, none)
+
+  first-join : (a b : List (ℕ × ℕ)) → first-cell (a ++ b) ≡ cond (is_null (first-cell a)) (first-cell b) (first-cell a)
+  first-join [] _ = refl
+  first-join (column ∷ rest) b = go (is_null (left-cell column)) refl (first-join rest b)
+    where
+      go : (it : Bool) → is_null (left-cell column) ≡ it → first-cell (rest ++ b) ≡ cond (is_null (first-cell rest)) (first-cell b) (first-cell rest) →
+        first-cell ((column ∷ rest) ++ b) ≡ cond (is_null (first-cell (column ∷ rest))) (first-cell b) (first-cell (column ∷ rest))
+      go true is next = grind (auto, is, next)
+      go false is _ = grind (auto, is)
+
+  left-real : (source column : ℕ) → is_real {𝓁} (left-cell (source, column)) ≡ true → floating_column (column_kind places source column) ≡ true
+  left-real source column real = go (get_elem? places source) refl real
+    where
+      go : (it : Option binder-Place) → get_elem? places source ≡ it →
+        is_real {𝓁} (elim it [ Some place ↦ cell-in place.table.now column (picked picks source row) | None ↦ Cell.Null ]) ≡ true →
+        floating_column (elim it [ None ↦ None | Some place ↦ elim (get_elem? place.table.now.columns column) [ Some found ↦ Some found.kind | None ↦ None ] ]) ≡ true
+      go None _ bad = absurd (grind only bad)
+      go (Some place) is real = cell-kind place.table.now column (picked picks source row) (sound source place is) real
+
+  inside : {A : Type 0} (xs : List A) (n : ℕ) → ltb n (length xs) ≡ true → (x : A) × (get_elem? xs n ≡ Some x)
+  inside [] _ bad = absurd (grind only bad)
+  inside (x ∷ _) zero _ = (x, refl)
+  inside (_ ∷ xs) (suc n) less = inside xs n (grind (auto, less))
+
+  beyond : {A : Type 0} (xs : List A) → get_elem? xs (length xs) ≡ None
+  beyond [] = refl
+  beyond (_ ∷ xs) = beyond xs
+
+  left-known : (source column : ℕ) → ltb source right ≡ true →
+    known (cell_at places source column (row_of pair-env source row)) ≡ Ok (left-cell (source, column))
+  left-known source column less =
+    let (rows, has) = inside picks source less in
+    let same : row_of pair-env source row ≡ picked picks source row = grind (auto, has) in
+    ap (λ at. known (cell_at places source column at)) same ∙ go (get_elem? places source) refl
+    where
+      go : (it : Option binder-Place) → get_elem? places source ≡ it →
+        known (cell_at places source column (picked picks source row)) ≡ Ok (left-cell (source, column))
+      go (Some place) is = cell-known places source column (picked picks source row) place is ∙ grind (auto, is)
+      go None is = missing (picked picks source row) is
+        where
+          missing : (at : Option ℕ) → get_elem? places source ≡ None →
+            known (cell_at places source column at) ≡ Ok (left-cell (source, column))
+          missing None is = grind (auto, is)
+          missing (Some _) is = grind (auto, is)
+
+  column-means : (source column : ℕ) →
+    Means (join_column source column places right) (cell_at places source column (row_of pair-env source row))
+  column-means source column = go (ltb source right) refl (eqb source right) refl
+    where
+      go : (a : Bool) → ltb source right ≡ a → (b : Bool) → eqb source right ≡ b →
+        Means (cond a (binder-Clue.Left [ (source, column) ] (floating_column (column_kind places source column)))
+          (cond b (binder-Clue.Right column (floating_column (column_kind places source column))) (binder-Clue.Pairs [])))
+          (cell_at places source column (row_of pair-env source row))
+      go true less _ _ =
+        let one : first-cell [ (source, column) ] ≡ left-cell (source, column) = single (is_null (left-cell (source, column))) refl in
+        (left-known source column less ∙ ap (λ cell. Ok cell) (sym one), λ real. left-real source column (ap (is_real {𝓁}) (sym one) ∙ real))
+        where
+          single : (it : Bool) → is_null (left-cell (source, column)) ≡ it → first-cell [ (source, column) ] ≡ left-cell (source, column)
+          single true is = let none = null-is (left-cell (source, column)) is in grind (auto, is, none)
+          single false is = grind (auto, is)
+      go false _ true is =
+        let same : source ≡ right = grind only is in
+        let row-is : row_of pair-env source row ≡ Some other = let end = beyond picks in grind (auto, same, end) in
+        let own-is : get_elem? places source ≡ Some own = ap (get_elem? places) same ∙ here in
+        (ap (λ at. known (cell_at places source column at)) row-is ∙ cell-known places source column (Some other) own own-is,
+          λ real. ap (λ (it : Option binder-Place). floating_column (elim it [ None ↦ None | Some place ↦ elim (get_elem? place.table.now.columns column) [ Some found ↦ Some found.kind | None ↦ None ] ])) own-is
+            ∙ cell-kind own.table.now column (Some other) (sound right own here) real)
+      go false _ false _ = λ _. tt
+
+  -- A clue for each value on the stack.
+  abbrev Agree : List binder-Clue → List cells-Item → Type 0
+  Agree [] [] = Unit {0}
+  Agree (clue ∷ clues) (item ∷ items) = Means clue item × Agree clues items
+  Agree _ _ = ⊥
+
+  agree-size : (clues : List binder-Clue) (items : List cells-Item) → Agree clues items → length clues ≡ length items
+  agree-size [] [] _ = refl
+  agree-size (_ ∷ clues) (_ ∷ items) both = ap suc (agree-size clues items both.1)
+  agree-size [] (_ ∷ _) bad = absurd bad
+  agree-size (_ ∷ _) [] bad = absurd bad
+
+  agree-take : (n : ℕ) (clues : List binder-Clue) (items : List cells-Item) → Agree clues items → Agree (take n clues) (take n items)
+  agree-take zero _ _ _ = tt
+  agree-take (suc _) [] [] _ = tt
+  agree-take (suc n) (_ ∷ clues) (_ ∷ items) both = (both.0, agree-take n clues items both.1)
+  agree-take (suc _) [] (_ ∷ _) bad = absurd bad
+  agree-take (suc _) (_ ∷ _) [] bad = absurd bad
+
+  agree-drop : (n : ℕ) (clues : List binder-Clue) (items : List cells-Item) → Agree clues items → Agree (drop n clues) (drop n items)
+  agree-drop zero _ _ both = both
+  agree-drop (suc _) [] [] _ = tt
+  agree-drop (suc n) (_ ∷ clues) (_ ∷ items) both = agree-drop n clues items both.1
+  agree-drop (suc _) [] (_ ∷ _) bad = absurd bad
+  agree-drop (suc _) (_ ∷ _) [] bad = absurd bad
+
+  agree-push : (clues : List binder-Clue) (items : List cells-Item) (clue : binder-Clue) (item : cells-Item) →
+    Agree clues items → Means clue item → Agree (clues ++ [ clue ]) (items ++ [ item ])
+  agree-push [] [] _ _ _ one = (one, tt)
+  agree-push (_ ∷ clues) (_ ∷ items) clue item both one = (both.0, agree-push clues items clue item both.1 one)
+  agree-push [] (_ ∷ _) _ _ bad _ = absurd bad
+  agree-push (_ ∷ _) [] _ _ bad _ = absurd bad
+
+  -- COALESCE over columns of the left side is the first of them that isn't null.
+  first-means : (columns : List (ℕ × ℕ)) (floating : Bool) (clues : List binder-Clue) (items : List cells-Item) →
+    (is_real {𝓁} (first-cell columns) ≡ true → floating ≡ true) → Agree clues items →
+    Means (first_key_from columns floating clues) (settled (cond (is_null (first-cell columns)) (coalesce items) (Ok (first-cell columns))))
+  first-means columns floating [] [] real _ = (go (is_null (first-cell columns)) refl, real)
+    where
+      go : (it : Bool) → is_null (first-cell columns) ≡ it →
+        known (settled (cond (is_null (first-cell columns)) (Ok Cell.Null) (Ok (first-cell columns)))) ≡ Ok (first-cell columns)
+      go true is = let none = null-is (first-cell columns) is in grind (auto, is, none)
+      go false is = grind (auto, is)
+  first-means columns floating (binder-Clue.Left more real ∷ clues) (item ∷ items) valid both =
+    subst (λ value. Means (first_key_from (columns ++ more) (floating || real) clues) (settled value)) (sym (go (is_null (first-cell columns)) refl))
+      (first-means (columns ++ more) (floating || real) clues items (still (is_null (first-cell columns)) refl) both.1)
+    where
+      go : (it : Bool) → is_null (first-cell columns) ≡ it →
+        cond (is_null (first-cell columns)) (coalesce (item ∷ items)) (Ok (first-cell columns))
+          ≡ cond (is_null (first-cell (columns ++ more))) (coalesce items) (Ok (first-cell (columns ++ more)))
+      go true is = let join = first-join columns more in let value = both.0.0 in grind (auto, is, join, value)
+      go false is = let join = first-join columns more in grind (auto, is, join)
+      still : (it : Bool) → is_null (first-cell columns) ≡ it → is_real {𝓁} (first-cell (columns ++ more)) ≡ true → (floating || real) ≡ true
+      still true is found =
+        let join = first-join columns more in
+        let one = both.0.1 (grind (auto, is, join, found)) in grind (auto, one)
+      still false is found =
+        let join = first-join columns more in
+        let one = valid (grind (auto, is, join, found)) in grind (auto, one)
+  first-means _ _ (binder-Clue.Right _ _ ∷ _) (_ ∷ _) _ _ = λ _. tt
+  first-means _ _ (binder-Clue.Pairs _ ∷ _) (_ ∷ _) _ _ = λ _. tt
+  first-means _ _ [] (_ ∷ _) _ bad = absurd bad
+  first-means _ _ (_ ∷ _) [] _ bad = absurd bad
+
+  hits-join : (a b : Pairs) → Hits a → Hits b → Hits (a ++ b)
+  hits-join [] _ _ two = two
+  hits-join (_ ∷ rest) b one two = (one.0, hits-join rest b one.1 two)
+
+  held-pairs : (clue : binder-Clue) (item : cells-Item) → Means clue item → truth item ≡ cells-Truth.Yes → Hits (pairs_of clue)
+  held-pairs (binder-Clue.Pairs _) _ means sure = means sure
+  held-pairs (binder-Clue.Left _ _) _ _ _ = tt
+  held-pairs (binder-Clue.Right _ _) _ _ _ = tt
+
+  -- An equality that holds has two cells, neither null, that compare as equal.
+  equal-cells : (x y : cells-Item) (at : ℕ) (a b : Cell) → known x ≡ Ok a → known y ≡ Ok b →
+    truth (binary syntax-Binary.Equal x y at) ≡ cells-Truth.Yes →
+    (is_null a ≡ false) × (is_null b ≡ false) × (compare a b ≡ Some Ordering.Equal)
+  equal-cells x y at a b is-a is-b sure = go (is_null a) refl (is_null b) refl (compare a b) refl
+    where
+      go : (n : Bool) → is_null a ≡ n → (m : Bool) → is_null b ≡ m → (it : Option Ordering) → compare a b ≡ it →
+        (is_null a ≡ false) × (is_null b ≡ false) × (compare a b ≡ Some Ordering.Equal)
+      go true n _ _ _ _ = absurd (grind (auto, is-a, is-b, n, sure))
+      go false n true m _ _ = absurd (grind (auto, is-a, is-b, n, m, sure))
+      go false n false m None it = absurd (grind (auto, is-a, is-b, n, m, it, sure))
+      go false n false m (Some Ordering.Equal) it = (n, m, it)
+      go false n false m (Some Ordering.Less) it = absurd (grind (auto, is-a, is-b, n, m, it, sure))
+      go false n false m (Some Ordering.Greater) it = absurd (grind (auto, is-a, is-b, n, m, it, sure))
+
+  turned : (a b : Cell) → compare b a ≡ Some Ordering.Equal → compare a b ≡ Some Ordering.Equal
+  turned a b is = flip a b (grind only is)
+    where
+      flip : (a b : Cell) → compare b a ≡ Some Ordering.Equal → compare a b ≡ Some Ordering.Equal
+      flip (Cell.Int a) (Cell.Int b) is = grind (auto, is)
+      flip (Cell.Int a) (Cell.Float b) is = grind (auto, is)
+      flip (Cell.Float a) (Cell.Int b) is = grind (auto, is)
+      flip (Cell.Float a) (Cell.Float b) is = grind (auto, is)
+      flip (Cell.Text a) (Cell.Text b) is = let back = text_total.antisymm a b in grind (auto, is, back)
+      flip (Cell.Bool a) (Cell.Bool b) is = grind (auto, is)
+      flip Cell.Null _ bad = absurd (nothing-equal _ bad)
+        where
+          nothing-equal : (b : Cell) → compare b Cell.Null ≡ Some Ordering.Equal → ⊥
+          nothing-equal Cell.Null bad = grind only bad
+          nothing-equal (Cell.Int _) bad = grind only bad
+          nothing-equal (Cell.Float _) bad = grind only bad
+          nothing-equal (Cell.Text _) bad = grind only bad
+          nothing-equal (Cell.Bool _) bad = grind only bad
+      flip (Cell.Int _) Cell.Null bad = absurd (grind only bad)
+      flip (Cell.Int _) (Cell.Text _) bad = absurd (grind only bad)
+      flip (Cell.Int _) (Cell.Bool _) bad = absurd (grind only bad)
+      flip (Cell.Float _) Cell.Null bad = absurd (grind only bad)
+      flip (Cell.Float _) (Cell.Text _) bad = absurd (grind only bad)
+      flip (Cell.Float _) (Cell.Bool _) bad = absurd (grind only bad)
+      flip (Cell.Text _) Cell.Null bad = absurd (grind only bad)
+      flip (Cell.Text _) (Cell.Int _) bad = absurd (grind only bad)
+      flip (Cell.Text _) (Cell.Float _) bad = absurd (grind only bad)
+      flip (Cell.Text _) (Cell.Bool _) bad = absurd (grind only bad)
+      flip (Cell.Bool _) Cell.Null bad = absurd (grind only bad)
+      flip (Cell.Bool _) (Cell.Int _) bad = absurd (grind only bad)
+      flip (Cell.Bool _) (Cell.Float _) bad = absurd (grind only bad)
+      flip (Cell.Bool _) (Cell.Text _) bad = absurd (grind only bad)
+
+  -- The pair that a column of each side gives.
+  pair-hit : (columns : List (ℕ × ℕ)) (column : ℕ) (f g : Bool) →
+    (is_real {𝓁} (first-cell columns) ≡ true → f ≡ true) → (is_real {𝓁} (right-cell column) ≡ true → g ≡ true) →
+    is_null (first-cell columns) ≡ false → is_null (right-cell column) ≡ false →
+    compare (first-cell columns) (right-cell column) ≡ Some Ordering.Equal →
+    Hit (record { left = columns; right = column; floating = f || g })
+  pair-hit columns column f g real-l real-r some-l some-r same =
+    let floating = f || g in
+    let one = first-ranked columns floating in
+    let two = cell-rank own.table.now column (Some other) floating in
+    let plain-l = first-plain columns in
+    let plain-r = cell-plain own.table.now column (Some other) in
+    let tie = equal-ranks {𝓁} (first-cell columns) (right-cell column) floating plain-l plain-r same
+          (λ real. let is = real-l real in grind (auto, is)) (λ real. let is = real-r real in either-true f g is) in
+    (ap is_null_rank one ∙ null-rank {𝓁} (first-cell columns) floating ∙ ap is_null plain-l ∙ some-l,
+      ap is_null_rank two ∙ null-rank {𝓁} (right-cell column) floating ∙ ap is_null plain-r ∙ some-r,
+      ap (λ rank. rank_cmp rank (table_rank own.table.now column (Some other) floating)) one
+        ∙ ap (rank_cmp (join_rank (first-cell columns) floating)) two ∙ tie)
+    where
+      either-true : (f g : Bool) → g ≡ true → (f || g) ≡ true
+      either-true true _ _ = refl
+      either-true false _ is = is
+
+  equal-means : (a b : binder-Clue) (x y : cells-Item) (at : ℕ) → Means a x → Means b y →
+    truth (binary syntax-Binary.Equal x y at) ≡ cells-Truth.Yes → Hits (equal_pair a b)
+  equal-means (binder-Clue.Left columns f) (binder-Clue.Right column g) x y at one two sure =
+    let (some-l, some-r, same) = equal-cells x y at (first-cell columns) (right-cell column) one.0 two.0 sure in
+    (pair-hit columns column f g one.1 two.1 some-l some-r same, tt)
+  equal-means (binder-Clue.Right column g) (binder-Clue.Left columns f) x y at one two sure =
+    let (some-r, some-l, same) = equal-cells x y at (right-cell column) (first-cell columns) one.0 two.0 sure in
+    (pair-hit columns column f g two.1 one.1 some-l some-r (turned (first-cell columns) (right-cell column) same), tt)
+  equal-means (binder-Clue.Left _ _) (binder-Clue.Left _ _) _ _ _ _ _ _ = tt
+  equal-means (binder-Clue.Left _ _) (binder-Clue.Pairs _) _ _ _ _ _ _ = tt
+  equal-means (binder-Clue.Right _ _) (binder-Clue.Right _ _) _ _ _ _ _ _ = tt
+  equal-means (binder-Clue.Right _ _) (binder-Clue.Pairs _) _ _ _ _ _ _ = tt
+  equal-means (binder-Clue.Pairs _) (binder-Clue.Left _ _) _ _ _ _ _ _ = tt
+  equal-means (binder-Clue.Pairs _) (binder-Clue.Right _ _) _ _ _ _ _ _ = tt
+  equal-means (binder-Clue.Pairs _) (binder-Clue.Pairs _) _ _ _ _ _ _ = tt
+
+  both-yes : (a b : cells-Truth) → truth (both a b) ≡ cells-Truth.Yes → (a ≡ cells-Truth.Yes) × (b ≡ cells-Truth.Yes)
+  both-yes cells-Truth.Yes cells-Truth.Yes _ = (refl, refl)
+  both-yes cells-Truth.Yes cells-Truth.No bad = absurd (grind only bad)
+  both-yes cells-Truth.Yes cells-Truth.Unknown bad = absurd (grind only bad)
+  both-yes cells-Truth.Yes (cells-Truth.Fault _) bad = absurd (grind only bad)
+  both-yes cells-Truth.No _ bad = absurd (grind only bad)
+  both-yes cells-Truth.Unknown cells-Truth.Yes bad = absurd (grind only bad)
+  both-yes cells-Truth.Unknown cells-Truth.No bad = absurd (grind only bad)
+  both-yes cells-Truth.Unknown cells-Truth.Unknown bad = absurd (grind only bad)
+  both-yes cells-Truth.Unknown (cells-Truth.Fault _) bad = absurd (grind only bad)
+  both-yes (cells-Truth.Fault _) cells-Truth.No bad = absurd (grind only bad)
+  both-yes (cells-Truth.Fault _) cells-Truth.Yes bad = absurd (grind only bad)
+  both-yes (cells-Truth.Fault _) cells-Truth.Unknown bad = absurd (grind only bad)
+  both-yes (cells-Truth.Fault _) (cells-Truth.Fault _) bad = absurd (grind only bad)
+
+  and-means : (a b : binder-Clue) (x y : cells-Item) (at : ℕ) → Means a x → Means b y →
+    truth (binary syntax-Binary.And x y at) ≡ cells-Truth.Yes → Hits (pairs_of a ++ pairs_of b)
+  and-means a b x y at one two sure =
+    let (first, second) = both-yes (truth x) (truth y) sure in
+    hits-join (pairs_of a) (pairs_of b) (held-pairs a x one first) (held-pairs b y two second)
+
+  step-means : (step : syntax-Step) (clues : List binder-Clue) (items : List cells-Item) → Agree clues items →
+    Means (clue step.op clues places right) (step_value step pair-env row items)
+  step-means step clues items both = go step.op refl
+    where
+      go : (op : syntax-Op) → step.op ≡ op → Means (clue step.op clues places right) (step_value step pair-env row items)
+      go op is = subst (λ op. Means (clue op clues places right) (step_value (record { op = op; at = step.at }) pair-env row items)) (sym is) (each-op op clues items both)
+        where
+          each-op : (op : syntax-Op) (clues : List binder-Clue) (items : List cells-Item) → Agree clues items →
+            Means (clue op clues places right) (step_value (record { op = op; at = step.at }) pair-env row items)
+          each-op (syntax-Op.Column source column) _ _ _ = column-means source column
+          each-op (syntax-Op.Call syntax-Function.Coalesce _) clues items both = first-means [] false clues items (λ bad. absurd (grind only bad)) both
+          each-op (syntax-Op.Binary syntax-Binary.Equal) (a ∷ b ∷ _) (x ∷ y ∷ _) both = equal-means a b x y step.at both.0 both.1.0
+          each-op (syntax-Op.Binary syntax-Binary.And) (a ∷ b ∷ _) (x ∷ y ∷ _) both = and-means a b x y step.at both.0 both.1.0
+          each-op (syntax-Op.Binary syntax-Binary.Equal) [] _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Equal) (_ ∷ []) _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Equal) (_ ∷ _ ∷ _) [] bad = absurd bad
+          each-op (syntax-Op.Binary syntax-Binary.Equal) (_ ∷ _ ∷ _) (_ ∷ []) bad = absurd bad.1
+          each-op (syntax-Op.Binary syntax-Binary.And) [] _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.And) (_ ∷ []) _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.And) (_ ∷ _ ∷ _) [] bad = absurd bad
+          each-op (syntax-Op.Binary syntax-Binary.And) (_ ∷ _ ∷ _) (_ ∷ []) bad = absurd bad.1
+          each-op (syntax-Op.Binary syntax-Binary.Or) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.NotEqual) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Same) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Like) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.ILike) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Less) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.LessEqual) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Greater) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.GreaterEqual) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Add) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Subtract) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Multiply) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Divide) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Remainder) _ _ _ = λ _. tt
+          each-op (syntax-Op.Binary syntax-Binary.Concat) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Abs _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Ceil _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Concat _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Floor _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Greatest _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Least _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Length _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Lower _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.LTrim _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.NullIf _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Replace _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Round _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.RTrim _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Sqrt _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Substr _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Trim _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Upper _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.Instr _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.EscapedLike _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.EscapedILike _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Name _ _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Literal _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Parameter _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Unary _) _ _ _ = λ _. tt
+          each-op syntax-Op.Between _ _ _ = λ _. tt
+          each-op (syntax-Op.In _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Case _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Match _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Cast _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Window _ _ _) _ _ _ = λ _. tt
+          each-op syntax-Op.Divider _ _ _ = λ _. tt
+          each-op (syntax-Op.Summary _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Scalar _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Exists _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Within _ _) _ _ _ = λ _. tt
+
+  steps-means : (steps : Steps) (clues : List binder-Clue) (items : List cells-Item) → Agree clues items →
+    Agree (clues_from places right clues steps) (stack_from pair-env row items steps)
+  steps-means [] _ _ both = both
+  steps-means (step ∷ rest) clues items both =
+    let count = takes step.op in
+    let same = agree-size clues items both in
+    let n = cond (leb count (length clues)) (length clues - count) 0 in
+    let m = cond (leb count (length items)) (length items - count) 0 in
+    let place : n ≡ m = ap (λ (size : ℕ). cond (leb count size) (size - count) 0) same in
+    let front = subst (λ k. Agree (take n clues) (take k items)) place (agree-take n clues items both) in
+    let back = subst (λ k. Agree (drop n clues) (drop k items)) place (agree-drop n clues items both) in
+    steps-means rest (take n clues ++ [ clue step.op (drop n clues) places right ]) (take m items ++ [ step_value step pair-env row (drop m items) ])
+      (agree-push (take n clues) (take m items) (clue step.op (drop n clues) places right) (step_value step pair-env row (drop m items)) front
+        (step-means step (drop n clues) (drop m items) back))
+
+  agree-at : (n : ℕ) (clues : List binder-Clue) (items : List cells-Item) → Agree clues items →
+    truth (elim (get_elem? items n) [ Some it ↦ it | None ↦ cells-Item.Own Cell.Null ]) ≡ cells-Truth.Yes →
+    Hits (elim (get_elem? clues n) [ Some it ↦ pairs_of it | None ↦ [] ])
+  agree-at _ [] _ _ _ = tt
+  agree-at zero (clue ∷ _) (item ∷ _) both sure = held-pairs clue item both.0 sure
+  agree-at (suc n) (_ ∷ clues) (_ ∷ items) both sure = agree-at n clues items both.1 sure
+  agree-at _ (_ ∷ _) [] bad _ = absurd bad
+
+  -- If the condition holds for these two rows, every key pair read from it ties, and no key is null.
+  pub condition-hits : (on : Steps) → holds on pair-env row ≡ Ok true → Hits (equal_columns on places right)
+  condition-hits [] _ = tt
+  condition-hits (step ∷ rest) sure =
+    let on = step ∷ rest in
+    let clues = clues_from places right [] on in
+    let items = stack_from pair-env row [] on in
+    let both = steps-means on [] [] tt in
+    let same = agree-size clues items both in
+    let found : truth (value_of on pair-env row) ≡ cells-Truth.Yes = said (truth (value_of on pair-env row)) (grind (auto, sure)) in
+    agree-at (length clues - 1) clues items both (ap (λ n. truth (elim (get_elem? items (n - 1)) [ Some it ↦ it | None ↦ cells-Item.Own Cell.Null ])) same ∙ found)
+    where
+      said : (it : cells-Truth) → (let got : Result Bool Error = elim it [ cells-Truth.Yes ↦ Ok true | cells-Truth.Fault error ↦ Err error | cells-Truth.No ↦ Ok false | cells-Truth.Unknown ↦ Ok false ] in got ≡ Ok true) →
+        it ≡ cells-Truth.Yes
+      said cells-Truth.Yes _ = refl
+      said cells-Truth.No bad = absurd (grind only bad)
+      said cells-Truth.Unknown bad = absurd (grind only bad)
+      said (cells-Truth.Fault _) bad = absurd (grind only bad)
+
+  abbrev left-ranks : Pairs → Key
+  left-ranks pairs = map (λ pair. left_rank places picks pair row) pairs
+
+  abbrev right-ranks : Pairs → Key
+  right-ranks pairs = map (λ (pair : binder-Pair). table_rank own.table.now pair.right (Some other) pair.floating) pairs
+
+  ranks-tie : (pairs : Pairs) → Hits pairs →
+    (has_null (left-ranks pairs) ≡ false) × (has_null (right-ranks pairs) ≡ false) × (key_cmp (left-ranks pairs) (right-ranks pairs) ≡ Ordering.Equal)
+  ranks-tie [] _ = (refl, refl, refl)
+  ranks-tie (pair ∷ rest) hits =
+    let next = ranks-tie rest hits.1 in
+    let (one, two, three) = hits.0 in
+    (grind (auto, one, next.0), grind (auto, two, next.1), grind (auto, three, next.2))
+
+  -- Then the left row's key exists and ties with the right row's.
+  pub keys-tie : (on : Steps) → holds on pair-env row ≡ Ok true →
+    let pairs = equal_columns on places right in
+    (a b : Key) × (left_key places picks pairs row ≡ Some a) × (right_key own.table.now pairs other ≡ Some b) × (key_cmp a b ≡ Ordering.Equal)
+  keys-tie on sure =
+    let pairs = equal_columns on places right in
+    let (some-l, some-r, tie) = ranks-tie pairs (condition-hits on sure) in
+    (left-ranks pairs, right-ranks pairs, grind (auto, some-l), grind (auto, some-r), tie)

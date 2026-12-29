@@ -950,7 +950,8 @@ pub(crate) fn equal_columns(steps: &[Step], places: &[Place<'_>], right: usize) 
         stack = rest;
         stack.push(found);
     }
-    match pick(&stack, 0) { Some(it) => pairs_of(it), None => Vec::new() }
+    if stack.is_empty() { return Vec::new(); }
+    match pick(&stack, stack.len() - 1) { Some(it) => pairs_of(it), None => Vec::new() }
 }
 
 /// The condition that USING stands for.
