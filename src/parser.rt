@@ -1,5 +1,6 @@
 //! Tokens to queries. Every function takes the draft so far and gives it back with more in it.
 
+use crate::dates::field_named;
 use crate::lexer::{Key, Lexeme, Mark, Token, go, pick, raised, same, same_name, spelling};
 use crate::syntax::{
     Binary, Body, Bound, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, Total, Unary, WindowFn,
@@ -591,7 +592,7 @@ fn worded(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<Draf
         // LEFT and RIGHT are joins, so only free words can be functions.
         _ => {
             if is_free(key) && is_mark(tokens, one, Mark::Open) { return call(tokens, depth, from); }
-            named(tokens, from)
+            moment(tokens, from)
         }
     }
 }
@@ -625,7 +626,46 @@ fn kind_at(tokens: &[Lexeme], at: usize) -> Result<Kind, Error>
     if same(name, "REAL") || same(name, "DOUBLE") || same(name, "FLOAT") { return Ok(Kind::Float); }
     if same(name, "TEXT") || same(name, "VARCHAR") || same(name, "STRING") { return Ok(Kind::Text); }
     if same(name, "BOOLEAN") || same(name, "BOOL") { return Ok(Kind::Bool); }
-    Err(fail(tokens, at, Problem::Expected(Wanted::Type)))
+    match moment_kind(name) {
+        Some(kind) => Ok(kind),
+        None => Err(fail(tokens, at, Problem::Expected(Wanted::Type))),
+    }
+}
+
+fn moment_kind(name: &str) -> Option<Kind>
+    ensures { result ≡ specs.moment_kind name.now }
+{
+    if same(name, "DATE") { return Some(Kind::Date); }
+    if same(name, "TIMESTAMP") || same(name, "DATETIME") { return Some(Kind::Timestamp); }
+    None
+}
+
+/// DATE '2026-12-28' and TIMESTAMP '2026-12-28 09:30:00', or a column.
+fn moment(tokens: &[Lexeme], from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_moment tokens.now from }
+{
+    let place = from.at;
+    let one = next(tokens, place);
+    let Token::Text(text) = token(tokens, one) else { return named(tokens, from); };
+    match moment_kind(word(tokens, place).as_str()) {
+        Some(kind) => match crate::cells::cast(&Cell::Text(text.clone()), kind) {
+            Ok(cell) => Ok(moved(push(from, Op::Literal(cell), offset(tokens, place)), next(tokens, one))),
+            Err(problem) => Err(fail(tokens, one, problem)),
+        },
+        None => named(tokens, from),
+    }
+}
+
+/// After EXTRACT and its opening parenthesis: a part, FROM and a date or time.
+fn extracted(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_extract tokens.now (specs.readers tokens.now depth) at from }
+{
+    let place = from.at;
+    let Some(field) = field_named(word(tokens, place).as_bytes()) else { return Err(fail(tokens, place, Problem::UnknownPart)); };
+    let start = want_key(tokens, next(tokens, place), Key::From, Wanted::From)?;
+    let value = expression(tokens, depth, 0, moved(from, start))?;
+    let end = want_mark(tokens, value.at, Mark::Close, Wanted::Close)?;
+    Ok(moved(push(value, Op::Call(Function::Extract(field), 1), at), end))
 }
 
 /// A column, with its table's name before a dot if there is one.
@@ -722,6 +762,7 @@ fn function_named(name: &str) -> Option<Function>
     if same(name, "TRIM") { return Some(Function::Trim); }
     if same(name, "UPPER") { return Some(Function::Upper); }
     if same(name, "INSTR") { return Some(Function::Instr); }
+    if same(name, "DATE_TRUNC") { return Some(Function::DateTrunc); }
     None
 }
 
@@ -754,6 +795,7 @@ fn call(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
     let name = word(tokens, place);
     let inside = next(tokens, next(tokens, place));
     if same(name.as_str(), "GROUPING") { return indicator(tokens, depth, at, moved(from, inside)); }
+    if same(name.as_str(), "EXTRACT") { return extracted(tokens, depth, at, moved(from, inside)); }
     match total_named(name.as_str()) {
         Some(total) => aggregate(tokens, depth, total, at, moved(from, inside)),
         None => match function_named(name.as_str()) {

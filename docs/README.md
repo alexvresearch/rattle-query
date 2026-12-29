@@ -27,11 +27,13 @@ LIMIT count OFFSET count
 | Float | `1.5`, `.5`, `1.5e2` |
 | Text | `'it''s'` |
 | Boolean | `TRUE`, `FALSE` |
+| Date | `DATE '2028-02-29'` |
+| UTC time | `TIMESTAMP '2028-02-29 13:45:00.5'` |
 | Null | `NULL` belongs to every kind |
 
 Integers turn into floats where the two meet. Other kinds don't mix, so
 `1 + 'a'` is an error before any row is read. Use `CAST(value AS kind)` with
-`INTEGER`, `REAL`, `TEXT` or `BOOLEAN`.
+`INTEGER`, `REAL`, `TEXT`, `BOOLEAN`, `DATE` or `TIMESTAMP`.
 
 On `main`, NaN from a column, a parameter or a cast gives SQL `NULL`, just
 as it does in arithmetic. For example, `CAST('nan' AS REAL) = 1` gives
@@ -175,6 +177,39 @@ text, and a null in either gives null.
 SELECT TRIM(' /reports/2026/ ', ' /'), LTRIM('00042', '0'), RTRIM('café…', '…')
 -- reports/2026, 42, café
 ```
+
+## Dates and times
+
+On `main`, a date is a day in the years 1 through 9999, and a timestamp is a
+microsecond of such a day in UTC.
+
+```sql
+SELECT DATE_TRUNC('month', due) AS month, SUM(cents)
+FROM invoices
+WHERE due + 14 < DATE '2028-03-15'
+GROUP BY DATE_TRUNC('month', due)
+```
+
+| Expression | Result |
+| --- | --- |
+| `DATE '2028-02-29'` | A date. The month and the day need two digits, the year four |
+| `TIMESTAMP '2028-02-29 13:45:00.5'` | A time with up to six decimal places. `T`, a final `Z` and no seconds or time at all are fine too. Also `DATETIME` |
+| `date + 7`, `7 + date`, `date - 7` | A date some days away |
+| `date - date` | The days between, as an integer |
+| `EXTRACT(part FROM value)` | An integer for `YEAR`, `QUARTER`, `MONTH`, `WEEK`, `DAY`, `ISODOW`, `DOY`, `HOUR`, `MINUTE`, `SECOND` or `EPOCH` |
+| `DATE_TRUNC('part', value)` | The start of the `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute` or `second`, as the same kind |
+
+`WEEK` is the ISO week, in which weeks begin on Monday and `ISODOW` is 1. `EPOCH`
+counts whole seconds since 1970-01-01. A date counts as its midnight.
+
+`MIN`, `MAX`, `COUNT`, comparisons, joins, groups and `ORDER BY` take both kinds. A
+date and a timestamp don't compare, so cast one, as in
+`CAST(sent AS DATE) = DATE '2028-02-29'`. Text needs a cast too.
+
+`DATE '2023-02-29'` and offsets such as `+02:00` are `Cast` errors. A result
+outside the years 1 through 9999 is `Overflow`. Every date and time reads back
+from its own text, which is proved in [Calendar.antt](../proofs/Calendar.antt).
+The [dates example](../examples/dates.rt) prints a report as JSON.
 
 ## Aggregates
 
@@ -476,6 +511,7 @@ proved in [Pages.antt](../proofs/Pages.antt).
 first gave each.
 
 - `LAG` and `LEAD` reject negative offsets and text offsets such as `'1'`.
+- SQLite keeps dates as text. Here they are kinds of their own.
 - Values of different kinds are an error. SQLite compares and adds them anyway.
 - `LIKE` tells capitals apart. Use `ILIKE` for ASCII case-insensitive matching.
 - A trailing unpaired escape raises `InvalidEscape`. SQLite 3.49.1

@@ -6,6 +6,8 @@ from Rattle.query.types use
     syntax-Function, syntax-Item, syntax-JoinKind, syntax-Label, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking,
     syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary, syntax-Bound, syntax-WindowFn
 from Rattle.query.specs.Binder use has_name, only
+from Rattle.query.specs.Cells use cast
+from Rattle.query.specs.Dates use field_named
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
 from Rattle.query.specs.Keys use count_from
 from Rattle.query.specs.Rows use Steps
@@ -276,6 +278,12 @@ negated draft denied at = cond denied (pushed draft (syntax-Op.Unary syntax-Unar
 abbrev pub past_not : Tokens → ℕ → Bool → ℕ
 past_not tokens at denied = cond denied (next_at tokens at) at
 
+abbrev pub moment_kind : Text → Option Kind
+moment_kind name =
+  cond (same name [ 68, 65, 84, 69 ]) (Some Kind.Date) (  -- DATE
+  cond (same name [ 84, 73, 77, 69, 83, 84, 65, 77, 80 ] || same name [ 68, 65, 84, 69, 84, 73, 77, 69 ]) (Some Kind.Timestamp) (  -- TIMESTAMP, DATETIME
+  None))
+
 abbrev pub parse_kind : Tokens → ℕ → Parsed Kind
 parse_kind tokens at =
   let name = word_at tokens at in
@@ -283,7 +291,7 @@ parse_kind tokens at =
   cond (same name [ 82, 69, 65, 76 ] || same name [ 68, 79, 85, 66, 76, 69 ] || same name [ 70, 76, 79, 65, 84 ]) (Ok Kind.Float) (  -- REAL, DOUBLE, FLOAT
   cond (same name [ 84, 69, 88, 84 ] || same name [ 86, 65, 82, 67, 72, 65, 82 ] || same name [ 83, 84, 82, 73, 78, 71 ]) (Ok Kind.Text) (  -- TEXT, VARCHAR, STRING
   cond (same name [ 66, 79, 79, 76, 69, 65, 78 ] || same name [ 66, 79, 79, 76 ]) (Ok Kind.Bool) (  -- BOOLEAN, BOOL
-  expected tokens at Wanted.Type))))
+  elim (moment_kind name) [ Some kind ↦ Ok kind | None ↦ expected tokens at Wanted.Type ]))))
 
 abbrev pub total_named : Text → Option syntax-Total
 total_named name =
@@ -317,7 +325,8 @@ function_named name =
   cond (same name [ 84, 82, 73, 77 ]) (Some syntax-Function.Trim) (  -- TRIM
   cond (same name [ 85, 80, 80, 69, 82 ]) (Some syntax-Function.Upper) (  -- UPPER
   cond (same name [ 73, 78, 83, 84, 82 ]) (Some syntax-Function.Instr) (  -- INSTR
-  None)))))))))))))))))))
+  cond (same name [ 68, 65, 84, 69, 95, 84, 82, 85, 78, 67 ]) (Some syntax-Function.DateTrunc) (  -- DATE_TRUNC
+  None))))))))))))))))))))
 
 -- Expressions. Each rule takes how to read the expressions and the queries inside it.
 
@@ -442,6 +451,13 @@ parse_cast tokens read at draft = then_ok (read.0 0 draft) (λ value.
   then_ok (parse_kind tokens place) (λ kind.
   then_ok (want_close tokens (next_at tokens place)) (λ end. Ok (moved (pushed value (syntax-Op.Cast kind) at) end)))))
 
+abbrev pub parse_extract : Tokens → Readers → ℕ → Draft → Parsed Draft
+parse_extract tokens read at draft = elim (field_named (word_at tokens draft.at)) [
+    None ↦ Err (mistake tokens draft.at Problem.UnknownPart)
+  | Some field ↦ then_ok (want_key tokens (next_at tokens draft.at) lexer-Key.From Wanted.From) (λ start.
+      then_ok (read.0 0 (moved draft start)) (λ value.
+      then_ok (want_close tokens value.at) (λ end. Ok (moved (pushed value (syntax-Op.Call (syntax-Function.Extract field) 1) at) end)))) ]
+
 -- An expression on its own, which leaves the current steps alone.
 abbrev pub parse_aside : Readers → Draft → Parsed (Draft × Steps)
 parse_aside read draft = then_ok (read.0 0 (given_steps draft [])) (λ done. Ok (with_steps done draft.steps))
@@ -509,17 +525,30 @@ parse_call tokens read draft =
   let name = word_at tokens draft.at in
   let inside = moved draft (next_at tokens (next_at tokens draft.at)) in
   cond (same name [ 71, 82, 79, 85, 80, 73, 78, 71 ]) (parse_indicator tokens read at inside)  -- GROUPING
+  (cond (same name [ 69, 88, 84, 82, 65, 67, 84 ]) (parse_extract tokens read at inside)  -- EXTRACT
   (elim (total_named name) [
       Some total ↦ parse_aggregate tokens read total at inside
     | None ↦ elim (function_named name) [
         Some function ↦ parse_applied tokens read function at inside
       | None ↦ elim (window_named name) [
           Some _ ↦ Err (mistake tokens draft.at Problem.MisplacedWindow)
-        | None ↦ Err (mistake tokens draft.at Problem.UnknownFunction) ] ] ])
+        | None ↦ Err (mistake tokens draft.at Problem.UnknownFunction) ] ] ]))
+
+-- DATE or TIMESTAMP before text, or a column.
+abbrev pub parse_moment : Tokens → Draft → Parsed Draft
+parse_moment tokens draft =
+  let one = next_at tokens draft.at in
+  elim (token_at tokens one) [
+      lexer-Token.Text text ↦ elim (moment_kind (word_at tokens draft.at)) [
+          Some kind ↦ elim (cast (Cell.Text text) kind) [
+              Ok cell ↦ Ok (moved (pushed draft (syntax-Op.Literal cell) (offset_at tokens draft.at)) (next_at tokens one))
+            | Err problem ↦ Err (mistake tokens one problem) ]
+        | None ↦ parse_named tokens draft ]
+    | _ ↦ parse_named tokens draft ]
 
 abbrev pub parse_free : Tokens → Readers → lexer-Key → Draft → Parsed Draft
 parse_free tokens read key draft = cond (is_free key && is_mark tokens (next_at tokens draft.at) lexer-Mark.Open)
-  (parse_call tokens read draft) (parse_named tokens draft)
+  (parse_call tokens read draft) (parse_moment tokens draft)
 
 -- An expression that starts with a word.
 abbrev pub parse_worded : Tokens → Readers → lexer-Key → Draft → Parsed Draft

@@ -13,6 +13,7 @@ from Rattle.query.specs.Cells use joined, known, rounded, settle
 from Rattle.query.specs.Functions use join_kinds
 from Rattle.query.specs.Keys use
     Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, order_at, rank, row_keys, sorted, leading, paired
+from Rattle.query.specs.Dates use is_day, is_tick
 from Rattle.query.specs.Lexing use Parsed, Text, fault, same_name, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, held, holds, passing, value_of, values_of
 from Rattle.query.specs.Summary use total
@@ -37,6 +38,8 @@ fits (Cell.Bool _) Kind.Bool = true
 fits (Cell.Int _) Kind.Int = true
 fits (Cell.Float _) Kind.Float = true
 fits (Cell.Text _) Kind.Text = true
+fits (Cell.Date it) Kind.Date = is_day it
+fits (Cell.Timestamp it) Kind.Timestamp = is_tick it
 fits _ _ = false
 
 abbrev pub all_fit : List Cell → Kind → Bool

@@ -48,6 +48,16 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | `SELECT SUBSTR('Zoë', 2), SUBSTR('Zoë', -1)` | `oë, ë` | 0.1.0 | Same |
 | `SELECT INSTR('Zoë', 'ë'), TRIM('ëaë', 'ë')` | `3, a` | 0.2.0 | Same |
 
+## Dates
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `SELECT DATE '2024-02-29' + 365, DATE '2026-12-28' - DATE '2026-01-01'` | `2025-02-28, 361` | main | Error |
+| `SELECT CAST('2026-12-28T09:30Z' AS TIMESTAMP)` | `2026-12-28 09:30:00` | main | `2026` |
+| `SELECT EXTRACT(WEEK FROM DATE '2027-01-01'), DATE_TRUNC('quarter', DATE '2026-12-28')` | `53, 2026-10-01` | main | Error |
+| `SELECT DATE '2023-02-29'` | `Cast at 12` | main | Same |
+| `SELECT DATE '2026-12-28' = '2026-12-28'` | `WrongKind at 25` | main | Same |
+
 ## Aggregates
 
 | Query | Answer | Since | SQLite |

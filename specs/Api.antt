@@ -1,6 +1,7 @@
 -- The public functions.
 from Rattle.query.types use Cell, Column-Type, Kind, Statement, Table
 from Rattle.query.specs.Cells use is_null, show
+from Rattle.query.specs.Dates use dated, day_value, or_none, tick_value
 from Rattle.query.specs.Lexing use Parsed, Text, lex, same_name, then_ok
 from Rattle.query.specs.Parsing use parse
 from Rattle.query.specs.Runner use run
@@ -8,6 +9,7 @@ from RattleGenerated.Prelude use Ok, Some, None, Option
 from RattleIeee.Float use Float
 from RattleIntegers.Integer use ℤ
 from Prim.Native.Nat use ℕ
+from native.Bool use leb
 from native.List use get_elem?
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌, ◌++◌, map
@@ -39,6 +41,19 @@ text_column name values = new_column name Kind.Text (optional_cells Cell.Text va
 
 abbrev pub bool_column : Text → List (Option Bool) → Column-Type
 bool_column name values = new_column name Kind.Bool (optional_cells Cell.Bool values)
+
+abbrev pub date_column : Text → List (Option ℤ) → Column-Type
+date_column name values = new_column name Kind.Date (optional_cells Cell.Date values)
+
+abbrev pub time_column : Text → List (Option ℤ) → Column-Type
+time_column name values = new_column name Kind.Timestamp (optional_cells Cell.Timestamp values)
+
+abbrev pub date_cell : ℕ → ℕ → ℕ → Option Cell
+date_cell year month day = or_none (dated year month day) (λ found. Some (Cell.Date (day_value found)))
+
+abbrev pub time_cell : ℕ → ℕ → ℕ → ℕ → Option Cell
+time_cell year month day microseconds =
+  or_none (dated year month day) (λ found. cond (leb 86400000000 microseconds) None (Some (Cell.Timestamp (tick_value found microseconds))))
 
 abbrev pub new_table : Text → List Column-Type → Table
 new_table name columns = record { name = name; columns = columns }

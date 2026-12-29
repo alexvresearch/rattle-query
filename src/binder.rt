@@ -164,7 +164,10 @@ fn bind_step(step: &Step, scope: Scope<'_>) -> Result<Vec<Step>, Error>
     match &step.op {
         Op::Name(table, name) => Ok(columns_of(&resolve(scope.places, table.as_ref(), name.as_str(), at)?, at)),
         Op::Parameter(index) => match pick(scope.values, *index) {
-            Some(cell) => Ok(only(Op::Literal(cell.clone()), at)),
+            Some(cell) => {
+                if !crate::cells::in_range(cell) { return fault(at, Problem::Overflow); }
+                Ok(only(Op::Literal(cell.clone()), at))
+            }
             None => fault(at, Problem::MissingParameter),
         },
         Op::Scalar(index) => Ok(only(Op::Literal(scalar(scope.done, *index, at)?), at)),
@@ -200,6 +203,8 @@ pub(crate) fn kind_of(cell: &Cell) -> Option<Kind>
         Cell::Int(_) => Some(Kind::Int),
         Cell::Float(_) => Some(Kind::Float),
         Cell::Text(_) => Some(Kind::Text),
+        Cell::Date(_) => Some(Kind::Date),
+        Cell::Timestamp(_) => Some(Kind::Timestamp),
     }
 }
 
@@ -244,6 +249,42 @@ fn arithmetic(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
     join_kinds(left, right)
 }
 
+/// A date moves by whole days.
+fn added(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.added a b }
+{
+    if is_date(a) {
+        is_or_null(b, Kind::Int)?;
+        return Ok(Some(Kind::Date));
+    }
+    if is_date(b) {
+        is_or_null(a, Kind::Int)?;
+        return Ok(Some(Kind::Date));
+    }
+    arithmetic(a, b)
+}
+
+/// Two dates are a number of days apart.
+fn subtracted(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
+    ensures { result ≡ specs.subtracted a b }
+{
+    if is_date(b) {
+        is_or_null(a, Kind::Date)?;
+        return Ok(Some(Kind::Int));
+    }
+    if is_date(a) {
+        is_or_null(b, Kind::Int)?;
+        return Ok(Some(Kind::Date));
+    }
+    arithmetic(a, b)
+}
+
+fn is_date(kind: Option<Kind>) -> bool
+    ensures { result ≡ specs.is_date_kind kind }
+{
+    match kind { Some(Kind::Date) => true, _ => false }
+}
+
 fn matching(a: Option<Kind>, b: Option<Kind>) -> Result<Option<Kind>, Problem>
     ensures { result ≡ specs.matching a b }
 {
@@ -261,8 +302,8 @@ fn binary_kind(op: Binary, a: Option<Kind>, b: Option<Kind>) -> Result<Option<Ki
         Binary::Like => matching(a, b),
         Binary::ILike => matching(a, b),
         Binary::Concat => Ok(Some(Kind::Text)),
-        Binary::Add => arithmetic(a, b),
-        Binary::Subtract => arithmetic(a, b),
+        Binary::Add => added(a, b),
+        Binary::Subtract => subtracted(a, b),
         Binary::Multiply => arithmetic(a, b),
         Binary::Divide => arithmetic(a, b),
         Binary::Remainder => {
@@ -703,6 +744,8 @@ fn function_number(it: Function) -> usize
         Function::Instr => 18,
         Function::EscapedLike => 19,
         Function::EscapedILike => 20,
+        Function::DateTrunc => 21,
+        Function::Extract(field) => 22 + crate::dates::field_number(field),
     }
 }
 
@@ -726,6 +769,8 @@ fn same_cell(a: &Cell, b: &Cell) -> bool
         // A grouping expression must match its own bound parameters, even a typed null.
         (Cell::Float(x), Cell::Float(y)) => *x == *y || (crate::cells::nan(*x) && crate::cells::nan(*y)),
         (Cell::Text(x), Cell::Text(y)) => same(x.as_str(), y.as_str()),
+        (Cell::Date(x), Cell::Date(y)) => *x == *y,
+        (Cell::Timestamp(x), Cell::Timestamp(y)) => *x == *y,
         _ => false,
     }
 }

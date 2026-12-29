@@ -8,6 +8,7 @@ fn shown(cell: &Cell) -> String {
         Cell::Int(it) => it.to_string(),
         Cell::Float(it) => format!("{it:?}"),
         Cell::Text(it) => it.clone(),
+        _ => cell.to_text(),
     }
 }
 
@@ -59,6 +60,11 @@ fn main() {
     case(t, "0.1.0", "Text", "SELECT LENGTH('Zoë'), UPPER('Zoë')", "3, ZOë");
     case(t, "0.1.0", "Text", "SELECT SUBSTR('Zoë', 2), SUBSTR('Zoë', -1)", "oë, ë");
     case(t, "0.2.0", "Text", "SELECT INSTR('Zoë', 'ë'), TRIM('ëaë', 'ë')", "3, a");
+    case(t, "main", "Dates", "SELECT DATE '2024-02-29' + 365, DATE '2026-12-28' - DATE '2026-01-01'", "2025-02-28, 361");
+    case(t, "main", "Dates", "SELECT CAST('2026-12-28T09:30Z' AS TIMESTAMP)", "2026-12-28 09:30:00");
+    case(t, "main", "Dates", "SELECT EXTRACT(WEEK FROM DATE '2027-01-01'), DATE_TRUNC('quarter', DATE '2026-12-28')", "53, 2026-10-01");
+    case(t, "main", "Dates", "SELECT DATE '2023-02-29'", "Cast at 12");
+    case(t, "main", "Dates", "SELECT DATE '2026-12-28' = '2026-12-28'", "WrongKind at 25");
     case(t, "0.1.0", "Aggregates", "SELECT COUNT(*), COUNT(n), SUM(n), AVG(n) FROM t", "4, 3, 17, 5.666666666666667");
     case(t, "0.1.0", "Aggregates", "SELECT COUNT(DISTINCT n) FROM t", "2");
     case(t, "0.1.0", "Aggregates", "SELECT SUM(n) FROM t WHERE id > 9", "NULL");

@@ -40,6 +40,7 @@ endless loops and panics in the library's own code.
 | [Parsing](specs/Parsing.antt) | The grammar, with the order in which operators apply |
 | [Binder](specs/Binder.antt) | Which column each name means, the kind of each expression, and which rows a join may match |
 | [Cells](specs/Cells.antt), [Functions](specs/Functions.antt) | Every operator, cast and function, with nulls |
+| [Dates](specs/Dates.antt) | The calendar, dates and times as text, and their parts |
 | [Rows](specs/Rows.antt), [Summary](specs/Summary.antt) | An expression for one row, and an aggregate for a group |
 | [Keys](specs/Keys.antt) | The order of rows, groups and distinct rows |
 | [Runner](specs/Runner.antt) | Joins, filters, groups, set operations, `ORDER BY` and `LIMIT` |
@@ -48,6 +49,9 @@ endless loops and panics in the library's own code.
 [Lookup](proofs/Lookup.antt) proves that probing the index built from
 a subquery returns the same result as scanning its cells, including
 nulls and errors.
+
+[Calendar](proofs/Calendar.antt) proves that every date and time in the years
+1 through 9999 reads back from its own text.
 
 [Pages](proofs/Pages.antt) proves that bounded insertion keeps exactly
 the first requested positions of the existing grouped sort and that

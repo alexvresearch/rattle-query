@@ -14,6 +14,7 @@ fn show(index: usize, sql: &str, tables: &[Table]) {
                         Cell::Int(it) => print!("i{}", it),
                         Cell::Float(it) => print!("f{:?}", it),
                         Cell::Text(it) => print!("t{}", it),
+                        other => print!("t{}", other.to_text()),
                     }
                 }
                 println!("");

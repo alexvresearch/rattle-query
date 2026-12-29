@@ -1,0 +1,237 @@
+-- Dates and UTC times in the years 1 through 9999. Days count from 0001-01-01,
+-- which is a Monday, and years from zero, so that year number 0 is the year 1.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.query.types use dates-Civil, dates-Field
+from Rattle.query.specs.Lexing use Text, between, byte_at, raised, same, spelling, strip
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use leb_ℤ, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+-- Days and microseconds since 1970-01-01 that give one of these years.
+abbrev pub is_day : ℤ → Bool
+is_day value = leb_ℤ (neg_ℤ (pos 719162)) value && leb_ℤ value (pos 2932896)
+
+abbrev pub is_tick : ℤ → Bool
+is_tick value = leb_ℤ (neg_ℤ (pos 62135596800000000)) value && leb_ℤ value (pos 253402300799999999)
+
+abbrev pub day_index : ℤ → ℕ
+day_index value = cond (is_day value) (positive_part (value +ℤ pos 719162)) 0
+
+abbrev pub tick_index : ℤ → ℕ
+tick_index value = cond (is_tick value) (positive_part (value +ℤ pos 62135596800000000)) 0
+
+abbrev pub tick_day : ℤ → ℕ
+tick_day value = tick_index value / 86400000000
+
+abbrev pub tick_time : ℤ → ℕ
+tick_time value = tick_index value % 86400000000
+
+abbrev pub day_value : ℕ → ℤ
+day_value day = pos day -ℤ pos 719162
+
+abbrev pub tick_value : ℕ → ℕ → ℤ
+tick_value day time = pos (day * 86400000000 + time) -ℤ pos 62135596800000000
+
+-- Year number 3 is the year 4.
+abbrev pub is_leap : ℕ → Bool
+is_leap year = eqb (year % 4) 3 && (not (eqb (year % 100) 99) || eqb (year % 400) 399)
+
+abbrev pub year_start : ℕ → ℕ
+year_start year = year * 365 + year / 4 + year / 400 - year / 100
+
+abbrev pub at_most_3 : ℕ → ℕ
+at_most_3 count = cond (ltb count 3) count 3
+
+abbrev pub year_at : ℕ → ℕ
+year_at day =
+  let rest = day % 146097 in
+  let centuries = at_most_3 (rest / 36524) in
+  let left = rest - centuries * 36524 in
+  day / 146097 * 400 + centuries * 100 + left / 1461 * 4 + at_most_3 (left % 1461 / 365)
+
+-- Days of a year before a month. Month 13 is the start of the next year.
+abbrev pub month_start : Bool → ℕ → ℕ
+month_start leap month =
+  cond (leb 1 month && leb month 12) (get_or [ 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 ] (month - 1) 0) 365
+    + cond (leap && ltb 2 month) 1 0
+
+abbrev pub month_at : Bool → ℕ → ℕ
+month_at leap day = cond (leb (month_start leap (day / 31 + 2)) day) (day / 31 + 2) (day / 31 + 1)
+
+abbrev pub civil : ℕ → dates-Civil
+civil day =
+  let year = year_at day in
+  let rest = day - year_start year in
+  let month = month_at (is_leap year) rest in
+  record { year = year; month = month; day = rest - month_start (is_leap year) month + 1 }
+
+abbrev pub is_date : dates-Civil → Bool
+is_date it =
+  leb it.year 9998 && leb 1 it.month && leb it.month 12 && leb 1 it.day
+    && leb (month_start (is_leap it.year) it.month + it.day) (month_start (is_leap it.year) (it.month + 1))
+
+abbrev pub day_of : dates-Civil → Option ℕ
+day_of it = cond (is_date it) (Some (year_start it.year + month_start (is_leap it.year) it.month + it.day - 1)) None
+
+-- The day with this date, in years as people count them.
+abbrev pub dated : ℕ → ℕ → ℕ → Option ℕ
+dated year month day = cond (eqb year 0) None (day_of (record { year = year - 1; month = month; day = day }))
+
+-- Text
+
+abbrev pub two : ℕ → Text
+two value = [ 48 + value / 10 % 10, 48 + value % 10 ]
+
+abbrev pub day_bytes : ℕ → Text
+day_bytes day =
+  let it = civil day in
+  two ((it.year + 1) / 100) ++ two ((it.year + 1) % 100) ++ [ 45 ] ++ two it.month ++ [ 45 ] ++ two it.day
+
+abbrev pub time_bytes : ℕ → Text
+time_bytes time =
+  let seconds = time / 1000000 in
+  let rest = time % 1000000 in
+  two (seconds / 3600) ++ [ 58 ] ++ two (seconds % 3600 / 60) ++ [ 58 ] ++ two (seconds % 60)
+    ++ cond (eqb rest 0) [] ([ 46 ] ++ two (rest / 10000) ++ two (rest / 100 % 100) ++ two (rest % 100))
+
+abbrev pub date_text : ℤ → Text
+date_text value = spelling (day_bytes (day_index value))
+
+abbrev pub time_text : ℤ → Text
+time_text value = spelling ((day_bytes (tick_day value) ++ [ 32 ]) ++ time_bytes (tick_time value))
+
+abbrev pub digit_at : Text → ℕ → Option ℕ
+digit_at bytes at = elim (get_elem? bytes at) [ Some b ↦ cond (leb 48 b && leb b 57) (Some (b - 48)) None | None ↦ None ]
+
+abbrev pub or_none : {A B : Type 0} → Option A → (A → Option B) → Option B
+or_none None _ = None
+or_none (Some it) next = next it
+
+abbrev pub two_at : Text → ℕ → Option ℕ
+two_at bytes at = or_none (digit_at bytes at) (λ tens. or_none (digit_at bytes (at + 1)) (λ ones. Some (tens * 10 + ones)))
+
+abbrev pub read_day : Text → Option ℕ
+read_day bytes =
+  cond (eqb (length bytes) 10 && eqb (byte_at bytes 4) 45 && eqb (byte_at bytes 7) 45)
+    (or_none (two_at bytes 0) (λ high. or_none (two_at bytes 2) (λ low. or_none (two_at bytes 5) (λ month. or_none (two_at bytes 8) (λ day.
+      dated (high * 100 + low) month day)))))
+    None
+
+abbrev pub read_fraction : Text → Option ℕ
+read_fraction bytes =
+  let padded = bytes ++ [ 48, 48, 48, 48, 48, 48 ] in
+  cond (eqb (length bytes) 0 || ltb 6 (length bytes)) None
+    (or_none (two_at padded 0) (λ high. or_none (two_at padded 2) (λ middle. or_none (two_at padded 4) (λ low.
+      Some (high * 10000 + middle * 100 + low)))))
+
+abbrev pub read_time : Text → Option ℕ
+read_time bytes = or_none (two_at bytes 0) (λ hour. or_none (two_at bytes 3) (λ minute.
+  cond (ltb 23 hour || ltb 59 minute || not (eqb (byte_at bytes 2) 58)) None
+    (let start = (hour * 3600 + minute * 60) * 1000000 in
+     cond (eqb (length bytes) 5) (Some start)
+       (or_none (two_at bytes 6) (λ second.
+         cond (ltb 59 second || not (eqb (byte_at bytes 5) 58)) None
+           (cond (eqb (length bytes) 8) (Some (start + second * 1000000))
+             (cond (eqb (byte_at bytes 8) 46)
+               (or_none (read_fraction (between bytes 9 (length bytes))) (λ rest. Some (start + second * 1000000 + rest)))
+               None)))))))
+
+abbrev pub read_date : Text → Option ℤ
+read_date text = or_none (read_day (strip true true text)) (λ day. Some (day_value day))
+
+-- A final Z says that the time is UTC, as it is without one.
+abbrev pub without_zone : Text → Text
+without_zone bytes = cond (ltb 10 (length bytes) && eqb (byte_at bytes (length bytes - 1)) 90) (take (length bytes - 1) bytes) bytes
+
+abbrev pub read_stamp : Text → Option ℤ
+read_stamp text =
+  let bytes = without_zone (strip true true text) in
+  or_none (read_day (take 10 bytes)) (λ day.
+    cond (eqb (length bytes) 10) (Some (tick_value day 0))
+      (cond (eqb (byte_at bytes 10) 32 || eqb (byte_at bytes 10) 84)
+        (or_none (read_time (between bytes 11 (length bytes))) (λ time. Some (tick_value day time)))
+        None))
+
+-- Parts
+
+abbrev pub field_of : Text → Option dates-Field
+field_of name =
+  cond (same name [ 89, 69, 65, 82 ]) (Some dates-Field.Year) (
+  cond (same name [ 81, 85, 65, 82, 84, 69, 82 ]) (Some dates-Field.Quarter) (
+  cond (same name [ 77, 79, 78, 84, 72 ]) (Some dates-Field.Month) (
+  cond (same name [ 87, 69, 69, 75 ]) (Some dates-Field.Week) (
+  cond (same name [ 68, 65, 89 ]) (Some dates-Field.Day) (
+  cond (same name [ 73, 83, 79, 68, 79, 87 ]) (Some dates-Field.Weekday) (
+  cond (same name [ 68, 79, 89 ]) (Some dates-Field.YearDay) (
+  cond (same name [ 72, 79, 85, 82 ]) (Some dates-Field.Hour) (
+  cond (same name [ 77, 73, 78, 85, 84, 69 ]) (Some dates-Field.Minute) (
+  cond (same name [ 83, 69, 67, 79, 78, 68 ]) (Some dates-Field.Second) (
+  cond (same name [ 69, 80, 79, 67, 72 ]) (Some dates-Field.Epoch) (
+  None)))))))))))
+
+abbrev pub field_named : Text → Option dates-Field
+field_named text = field_of (spelling (raised text))
+
+abbrev pub week_of : ℕ → ℕ
+week_of day =
+  let next = day - day % 7 + 3 in
+  let thursday = cond (ltb next 3652058) next 3652058 in
+  (thursday - year_start (year_at thursday)) / 7 + 1
+
+abbrev pub part : dates-Field → ℕ → ℕ → ℤ
+part field day time =
+  let it = civil day in
+  let seconds = time / 1000000 in
+  elim field [
+    dates-Field.Year ↦ pos (it.year + 1)
+  | dates-Field.Quarter ↦ pos ((it.month - 1) / 3 + 1)
+  | dates-Field.Month ↦ pos it.month
+  | dates-Field.Week ↦ pos (week_of day)
+  | dates-Field.Day ↦ pos it.day
+  | dates-Field.Weekday ↦ pos (day % 7 + 1)
+  | dates-Field.YearDay ↦ pos (day - year_start (year_at day) + 1)
+  | dates-Field.Hour ↦ pos (seconds / 3600)
+  | dates-Field.Minute ↦ pos (seconds % 3600 / 60)
+  | dates-Field.Second ↦ pos (seconds % 60)
+  | dates-Field.Epoch ↦ pos (day * 86400 + seconds) -ℤ pos 62135596800 ]
+
+abbrev pub floor_day : dates-Field → ℕ → ℕ
+floor_day field day =
+  let year = year_at day in
+  let start = year_start year in
+  let month = month_at (is_leap year) (day - start) in
+  elim field [
+    dates-Field.Year ↦ start
+  | dates-Field.Quarter ↦ start + month_start (is_leap year) ((month - 1) / 3 * 3 + 1)
+  | dates-Field.Month ↦ start + month_start (is_leap year) month
+  | dates-Field.Week ↦ day - day % 7
+  | _ ↦ day ]
+
+abbrev pub floor_time : dates-Field → ℕ → ℕ
+floor_time field time = elim field [
+    dates-Field.Hour ↦ time - time % 3600000000
+  | dates-Field.Minute ↦ time - time % 60000000
+  | dates-Field.Second ↦ time - time % 1000000
+  | _ ↦ 0 ]
+
+abbrev pub is_unit : dates-Field → Bool
+is_unit dates-Field.Weekday = false
+is_unit dates-Field.YearDay = false
+is_unit dates-Field.Epoch = false
+is_unit _ = true
+
+abbrev pub field_number : dates-Field → ℕ
+field_number dates-Field.Year = 0
+field_number dates-Field.Quarter = 1
+field_number dates-Field.Month = 2
+field_number dates-Field.Week = 3
+field_number dates-Field.Day = 4
+field_number dates-Field.Weekday = 5
+field_number dates-Field.YearDay = 6
+field_number dates-Field.Hour = 7
+field_number dates-Field.Minute = 8
+field_number dates-Field.Second = 9
+field_number dates-Field.Epoch = 10

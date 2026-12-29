@@ -1066,6 +1066,9 @@ parser-arm-size = λ _ depth _. depth * 14 + 1
 abbrev pub parser-aside-size : goal.parser-aside-size-type
 parser-aside-size = λ _ depth _. depth * 14 + 1
 
+abbrev pub parser-extracted-size : goal.parser-extracted-size-type
+parser-extracted-size = λ _ depth _ _. depth * 14 + 1
+
 abbrev pub parser-cast-size : goal.parser-cast-size-type
 parser-cast-size = λ _ depth _ _. depth * 14 + 1
 
@@ -1213,6 +1216,16 @@ impl-Column-texts = record {
 abbrev pub impl-Column-bools : goal.impl-Column-bools-given {0}
 impl-Column-bools = record {
   loop-value = λ now. now.cells ++ specs.optional_cells Cell.Bool now.value-iterator ≡ specs.optional_cells Cell.Bool now.args.values;
+}
+
+abbrev pub impl-Column-dates : goal.impl-Column-dates-given {0}
+impl-Column-dates = record {
+  loop-value = λ now. now.cells ++ specs.optional_cells Cell.Date now.value-iterator ≡ specs.optional_cells Cell.Date now.args.values;
+}
+
+abbrev pub impl-Column-timestamps : goal.impl-Column-timestamps-given {0}
+impl-Column-timestamps = record {
+  loop-value = λ now. now.cells ++ specs.optional_cells Cell.Timestamp now.value-iterator ≡ specs.optional_cells Cell.Timestamp now.args.values;
 }
 
 abbrev pub impl-Table-column : goal.impl-Table-column-given {0}

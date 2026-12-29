@@ -25,6 +25,8 @@ fn fits(cell: &Cell, kind: Kind) -> bool
         (Cell::Int(_), Kind::Int) => true,
         (Cell::Float(_), Kind::Float) => true,
         (Cell::Text(_), Kind::Text) => true,
+        (Cell::Date(it), Kind::Date) => crate::dates::is_day(*it),
+        (Cell::Timestamp(it), Kind::Timestamp) => crate::dates::is_tick(*it),
         _ => false,
     }
 }

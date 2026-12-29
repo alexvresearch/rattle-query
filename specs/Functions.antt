@@ -7,6 +7,7 @@ from Rattle.core.specs.Traits.Cmp use Ordering, list_eq
 from Rattle.query.types use Cell, Error, Kind, Problem
 from Rattle.query.types use cells-Item, syntax-Function
 from Rattle.query.specs.Cells use Answer, Outcome, after_any, after_byte, after_char, first_reached, flag, char_size, compare, concat, give, is_null, known, maybe, real, rounded, starts
+from Rattle.query.specs.Dates use day_index, day_value, field_named, floor_day, floor_time, is_unit, part, tick_day, tick_time, tick_value
 from Rattle.query.specs.Lexing use Text, between, go, raise, raised, spelling, strip, then_ok
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIeee.Compare use lt
@@ -30,6 +31,7 @@ accepts syntax-Function.Least n = leb 1 n
 accepts syntax-Function.EscapedLike n = eqb n 3
 accepts syntax-Function.EscapedILike n = eqb n 3
 accepts syntax-Function.Instr n = eqb n 2
+accepts syntax-Function.DateTrunc n = eqb n 2
 accepts syntax-Function.NullIf n = eqb n 2
 accepts syntax-Function.Replace n = eqb n 3
 accepts syntax-Function.Substr n = eqb n 2 || eqb n 3
@@ -134,11 +136,18 @@ on_int syntax-Function.Floor n = Ok (Cell.Int n)
 on_int syntax-Function.Round n = Ok (Cell.Int n)
 on_int _ _ = Err Problem.WrongKind
 
+-- A part of a day and the microseconds since it began.
+abbrev pub on_moment : syntax-Function → ℕ → ℕ → Outcome
+on_moment (syntax-Function.Extract field) day time = Ok (Cell.Int (part field day time))
+on_moment _ _ _ = Err Problem.WrongKind
+
 abbrev pub single : syntax-Function → Cell → Outcome
 single _ Cell.Null = Ok Cell.Null
 single f (Cell.Int it) = on_int f it
 single f (Cell.Float it) = on_float f it
 single f (Cell.Text it) = on_text f it
+single f (Cell.Date it) = on_moment f (day_index it) 0
+single f (Cell.Timestamp it) = on_moment f (tick_day it) (tick_time it)
 single _ (Cell.Bool _) = Err Problem.WrongKind
 
 abbrev pub cut : Text → ℤ → Option ℤ → Outcome
@@ -292,6 +301,24 @@ trim f cells left right = elim (get_elem? cells 1) [
       None ↦ Err Problem.WrongKind
     | Some text ↦ trim_cells text.now chars.now left right ] ]
 
+-- The start of the year, month, hour or other part that holds a date or time.
+abbrev pub cut_to : Cell → Text → Outcome
+cut_to value name = elim (field_named name) [
+    None ↦ Err Problem.UnknownPart
+  | Some field ↦ cond (is_unit field)
+      (elim value [
+          Cell.Date it ↦ Ok (Cell.Date (day_value (floor_day field (day_index it))))
+        | Cell.Timestamp it ↦ Ok (Cell.Timestamp (tick_value (floor_day field (tick_day it)) (floor_time field (tick_time it))))
+        | _ ↦ Err Problem.WrongKind ])
+      (Err Problem.UnknownPart) ]
+
+abbrev pub date_trunc : Cells → Outcome
+date_trunc cells = elim (get_elem? cells 0) [
+    None ↦ Err Problem.WrongKind
+  | Some first ↦ elim (get_elem? cells 1) [
+        None ↦ Err Problem.WrongKind
+      | Some value ↦ elim first.now [ Cell.Text name ↦ cut_to value.now name | _ ↦ Err Problem.WrongKind ] ] ]
+
 abbrev pub on_arguments : syntax-Function → Cells → Outcome
 on_arguments syntax-Function.Concat cells = Ok (concatenated cells)
 on_arguments syntax-Function.Greatest cells = Ok (extreme cells Ordering.Greater)
@@ -300,6 +327,7 @@ on_arguments syntax-Function.NullIf cells = Ok (null_if cells)
 on_arguments syntax-Function.EscapedLike cells = cond (any_null cells) (Ok Cell.Null) (escaped cells false)
 on_arguments syntax-Function.EscapedILike cells = cond (any_null cells) (Ok Cell.Null) (escaped cells true)
 on_arguments syntax-Function.Instr cells = cond (any_null cells) (Ok Cell.Null) (instr cells)
+on_arguments syntax-Function.DateTrunc cells = cond (any_null cells) (Ok Cell.Null) (date_trunc cells)
 on_arguments syntax-Function.Substr cells = cond (any_null cells) (Ok Cell.Null) (substr cells)
 on_arguments syntax-Function.Replace cells = cond (any_null cells) (Ok Cell.Null) (replace cells)
 on_arguments syntax-Function.Trim cells = cond (any_null cells) (Ok Cell.Null) (trim syntax-Function.Trim cells true true)
@@ -331,6 +359,8 @@ same_kind Kind.Bool Kind.Bool = true
 same_kind Kind.Int Kind.Int = true
 same_kind Kind.Float Kind.Float = true
 same_kind Kind.Text Kind.Text = true
+same_kind Kind.Date Kind.Date = true
+same_kind Kind.Timestamp Kind.Timestamp = true
 same_kind _ _ = false
 
 abbrev pub is_or_null : Option Kind → Kind → Result ⊤ Problem
@@ -347,6 +377,8 @@ texts kinds result = then_ok (all_are kinds Kind.Text) (λ _. Ok (Some result))
 abbrev pub numeric : Option Kind → Wide
 numeric (Some Kind.Bool) = Err Problem.WrongKind
 numeric (Some Kind.Text) = Err Problem.WrongKind
+numeric (Some Kind.Date) = Err Problem.WrongKind
+numeric (Some Kind.Timestamp) = Err Problem.WrongKind
 numeric other = Ok other
 
 -- The kind that holds both. An integer fits in a float.
@@ -363,6 +395,12 @@ shared_from found (kind ∷ rest) = then_ok (join_kinds found kind) (λ next. sh
 
 abbrev pub shared : Kinds → Wide
 shared = shared_from None
+
+abbrev pub is_moment : Option Kind → Result ⊤ Problem
+is_moment None = Ok tt
+is_moment (Some Kind.Date) = Ok tt
+is_moment (Some Kind.Timestamp) = Ok tt
+is_moment (Some _) = Err Problem.WrongKind
 
 abbrev pub answer : syntax-Function → Kinds → Wide
 answer syntax-Function.Concat _ = Ok (Some Kind.Text)
@@ -382,5 +420,8 @@ answer syntax-Function.Upper kinds = texts kinds Kind.Text
 answer syntax-Function.Trim kinds = texts kinds Kind.Text
 answer syntax-Function.LTrim kinds = texts kinds Kind.Text
 answer syntax-Function.RTrim kinds = texts kinds Kind.Text
+answer syntax-Function.DateTrunc kinds =
+  then_ok (is_or_null (kind_at kinds 0) Kind.Text) (λ _. then_ok (is_moment (kind_at kinds 1)) (λ _. Ok (kind_at kinds 1)))
+answer (syntax-Function.Extract _) kinds = then_ok (is_moment (kind_at kinds 0)) (λ _. Ok (Some Kind.Int))
 answer syntax-Function.Sqrt kinds = then_ok (numeric (kind_at kinds 0)) (λ _. Ok (Some Kind.Float))
 answer _ kinds = numeric (kind_at kinds 0)

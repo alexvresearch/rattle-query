@@ -4,7 +4,8 @@ from Rattle.query.types use Cell, Column-Type, Error, Kind, Problem, Table
 from Rattle.query.types use
     binder-Clue, binder-Output, binder-Pair, binder-Place, binder-Scope, syntax-Binary, syntax-Function,
     syntax-Item, syntax-Label, syntax-Op, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary
-from Rattle.query.specs.Cells use nan
+from Rattle.query.specs.Cells use in_range, nan
+from Rattle.query.specs.Dates use field_number
 from Rattle.query.specs.Functions use Kinds, Wide, accepts, answer, is_or_null, join_kinds, kind_at, numeric, same_kind, shared
 from Rattle.query.specs.Lexing use Parsed, Text, between, fault, same, same_name, spelling, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, first_cells, membership, plus, split_last, takes
@@ -103,7 +104,8 @@ abbrev pub bind_step : syntax-Step → binder-Scope → Parsed Steps
 bind_step it scope = elim it.op [
     syntax-Op.Name table name ↦ then_ok (resolve scope.places.now (written table) name it.at) (λ found. Ok (columns_of found it.at))
   | syntax-Op.Parameter index ↦ elim (get_elem? scope.values.now index) [
-        Some cell ↦ Ok (only (syntax-Op.Literal cell) it.at) | None ↦ fault it.at Problem.MissingParameter ]
+        Some cell ↦ cond (in_range cell) (Ok (only (syntax-Op.Literal cell) it.at)) (fault it.at Problem.Overflow)
+      | None ↦ fault it.at Problem.MissingParameter ]
   | syntax-Op.Scalar index ↦ then_ok (scalar scope.done.now index it.at) (λ cell. Ok (only (syntax-Op.Literal cell) it.at))
   | syntax-Op.Within index _ ↦ Ok (only (syntax-Op.Within index (membership (first_cells scope.done.now index))) it.at)
   | syntax-Op.Exists index ↦ Ok (only (syntax-Op.Literal (Cell.Bool (has_rows scope.done.now index))) it.at)
@@ -130,6 +132,8 @@ kind_of (Cell.Bool _) = Some Kind.Bool
 kind_of (Cell.Int _) = Some Kind.Int
 kind_of (Cell.Float _) = Some Kind.Float
 kind_of (Cell.Text _) = Some Kind.Text
+kind_of (Cell.Date _) = Some Kind.Date
+kind_of (Cell.Timestamp _) = Some Kind.Timestamp
 
 abbrev pub column_kind : List binder-Place → ℕ → ℕ → Option Kind
 column_kind places source column = elim (get_elem? places source) [
@@ -153,14 +157,27 @@ matching = both_are Kind.Text Kind.Bool
 abbrev pub arithmetic : Option Kind → Option Kind → Wide
 arithmetic a b = then_ok (numeric a) (λ x. then_ok (numeric b) (λ y. join_kinds x y))
 
+abbrev pub is_date_kind : Option Kind → Bool
+is_date_kind (Some Kind.Date) = true
+is_date_kind _ = false
+
+-- A date moves by whole days, and two dates are a number of days apart.
+abbrev pub added : Option Kind → Option Kind → Wide
+added a b = cond (is_date_kind a) (then_ok (is_or_null b Kind.Int) (λ _. Ok (Some Kind.Date)))
+  (cond (is_date_kind b) (then_ok (is_or_null a Kind.Int) (λ _. Ok (Some Kind.Date))) (arithmetic a b))
+
+abbrev pub subtracted : Option Kind → Option Kind → Wide
+subtracted a b = cond (is_date_kind b) (then_ok (is_or_null a Kind.Date) (λ _. Ok (Some Kind.Int)))
+  (cond (is_date_kind a) (then_ok (is_or_null b Kind.Int) (λ _. Ok (Some Kind.Date))) (arithmetic a b))
+
 abbrev pub binary_kind : syntax-Binary → Option Kind → Option Kind → Wide
 binary_kind syntax-Binary.And a b = logical a b
 binary_kind syntax-Binary.Or a b = logical a b
 binary_kind syntax-Binary.Like a b = matching a b
 binary_kind syntax-Binary.ILike a b = matching a b
 binary_kind syntax-Binary.Concat _ _ = Ok (Some Kind.Text)
-binary_kind syntax-Binary.Add a b = arithmetic a b
-binary_kind syntax-Binary.Subtract a b = arithmetic a b
+binary_kind syntax-Binary.Add a b = added a b
+binary_kind syntax-Binary.Subtract a b = subtracted a b
 binary_kind syntax-Binary.Multiply a b = arithmetic a b
 binary_kind syntax-Binary.Divide a b = arithmetic a b
 binary_kind syntax-Binary.Remainder a b = both_are Kind.Int Kind.Int a b
@@ -403,6 +420,8 @@ function_number syntax-Function.Upper = 17
 function_number syntax-Function.Instr = 18
 function_number syntax-Function.EscapedLike = 19
 function_number syntax-Function.EscapedILike = 20
+function_number syntax-Function.DateTrunc = 21
+function_number (syntax-Function.Extract field) = 22 + field_number field
 
 abbrev pub same_text : Option Text → Option Text → Bool
 same_text (Some a) (Some b) = same a b
@@ -418,6 +437,8 @@ same_cell (Cell.Bool a) (Cell.Bool b) = same_bool a b
 same_cell (Cell.Int a) (Cell.Int b) = eqb_ℤ a b
 same_cell (Cell.Float a) (Cell.Float b) = eq a b || (nan a && nan b)
 same_cell (Cell.Text a) (Cell.Text b) = same a b
+same_cell (Cell.Date a) (Cell.Date b) = eqb_ℤ a b
+same_cell (Cell.Timestamp a) (Cell.Timestamp b) = eqb_ℤ a b
 same_cell _ _ = false
 
 abbrev pub same_op : syntax-Op → syntax-Op → Bool

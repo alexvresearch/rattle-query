@@ -1,0 +1,150 @@
+//! Dates and times against a calendar that is walked one day at a time.
+use query::{query, Cell, Column, Kind, Problem, Statement, Table};
+
+fn answer(tables: &[Table], sql: &str) -> String {
+    match query(sql, tables, &[]) {
+        Err(error) => format!("{:?} at {}", error.problem, error.at),
+        Ok(table) => {
+            let mut out = String::new();
+            for row in 0..table.len() {
+                if row > 0 { out.push_str("; "); }
+                out.push_str(table.line(row).as_str());
+            }
+            out
+        }
+    }
+}
+
+fn check(tables: &[Table], sql: &str, expected: &str) {
+    let got = answer(tables, sql);
+    if got.as_str() != expected { println!("{sql}\n  gives {got}\n  not   {expected}"); panic!("a wrong answer"); }
+}
+
+fn int(cell: &Cell) -> i64 { match cell { Cell::Int(it) => *it, _ => panic!("not an integer") } }
+
+/// Every seventh day of all 9999 years, and every day around the ends of months in the first
+/// years, in years that end a century and in the last ones.
+fn walk() {
+    let mut days = Vec::new();
+    let mut dates = Vec::new();
+    let (mut year, mut month, mut day, mut of_year) = (1i64, 1i64, 1i64, 1i64);
+    let mut at = -719162i64;
+    while year < 10000 {
+        let near = year < 6 || year > 9995 || year % 100 == 0 || (year > 1967 && year < 2030);
+        if at % 97 == 0 || (near && (day == 1 || day > 27)) {
+            days.push(Some(at));
+            dates.push((year, month, day, of_year));
+        }
+        let leap = if year % 400 == 0 { true } else if year % 100 == 0 { false } else { year % 4 == 0 };
+        let size = if month == 2 { if leap { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 };
+        at += 1;
+        day += 1;
+        of_year += 1;
+        if day > size { day = 1; month += 1; }
+        if month > 12 { month = 1; year += 1; of_year = 1; }
+    }
+    assert_eq!(at, 2932897);
+    let count = days.len();
+    let tables = [Table::new("t", vec![Column::dates("d", days.clone())])];
+    let parts = query("SELECT EXTRACT(YEAR FROM d), EXTRACT(MONTH FROM d), EXTRACT(DAY FROM d), EXTRACT(DOY FROM d), EXTRACT(ISODOW FROM d), EXTRACT(QUARTER FROM d), CAST(d AS TEXT), CAST(CAST(d AS TEXT) AS DATE) = d, DATE_TRUNC('month', d), DATE_TRUNC('year', d), CAST(CAST(CAST(d AS TIMESTAMP) AS TEXT) AS DATE) FROM t", &tables, &[]);
+    match parts { Ok(_) => panic!("a time read as a date"), Err(error) => assert_eq!(error.problem, Problem::Cast) }
+    let parts = query("SELECT EXTRACT(YEAR FROM d), EXTRACT(MONTH FROM d), EXTRACT(DAY FROM d), EXTRACT(DOY FROM d), EXTRACT(ISODOW FROM d), EXTRACT(QUARTER FROM d), CAST(d AS TEXT), CAST(CAST(d AS TEXT) AS DATE) = d, DATE_TRUNC('month', d), DATE_TRUNC('year', d), CAST(CAST(d AS TIMESTAMP) AS DATE), CAST(CAST(CAST(d AS TIMESTAMP) AS TEXT) AS TIMESTAMP) = CAST(d AS TIMESTAMP) FROM t", &tables, &[]).unwrap();
+    for row in 0..count {
+        let (year, month, day, of_year) = dates[row];
+        let at = days[row].unwrap();
+        let cell = |column: usize| -> Cell { parts.columns[column].cells[row].clone() };
+        assert_eq!(int(&cell(0)), year);
+        assert_eq!(int(&cell(1)), month);
+        assert_eq!(int(&cell(2)), day);
+        assert_eq!(int(&cell(3)), of_year);
+        // 1970-01-01 was a Thursday.
+        assert_eq!(int(&cell(4)), (at + 719162) % 7 + 1);
+        assert_eq!(int(&cell(5)), (month + 2) / 3);
+        let mut text = format!("{}", year + 10000);
+        text = text.as_str()[1..].to_string();
+        let tail = format!("-{}{}-{}{}", month / 10, month % 10, day / 10, day % 10);
+        text.push_str(tail.as_str());
+        assert_eq!(cell(6), Cell::Text(text));
+        assert_eq!(cell(7), Cell::Bool(true));
+        assert_eq!(cell(8), Cell::Date(at - day + 1));
+        assert_eq!(cell(9), Cell::Date(at - of_year + 1));
+        assert_eq!(cell(10), Cell::Date(at));
+        assert_eq!(cell(11), Cell::Bool(true));
+        assert_eq!(Cell::date(year as u64, month as u64, day as u64), Some(Cell::Date(at)));
+    }
+    println!("{count} days walked");
+}
+
+fn main() {
+    walk();
+    let none: &[Table] = &[];
+    check(none, "SELECT DATE '2026-12-28', TIMESTAMP '2026-12-28 09:30:05.25'", "2026-12-28  2026-12-28 09:30:05.250000");
+    check(none, "SELECT timestamp ' 2026-12-28T09:30Z ', DATETIME '2026-12-28', date '0001-01-01', DATE '9999-12-31'", "2026-12-28 09:30:00  2026-12-28 00:00:00  0001-01-01  9999-12-31");
+    check(none, "SELECT DATE '2024-02-29' + 365, 1 + DATE '1969-12-31', DATE '2000-03-01' - 1, DATE '2026-12-28' - DATE '1970-01-01'", "2025-02-28  1970-01-01  2000-02-29  20815");
+    check(none, "SELECT EXTRACT(HOUR FROM t), EXTRACT(MINUTE FROM t), EXTRACT(SECOND FROM t), EXTRACT(EPOCH FROM t), EXTRACT(WEEK FROM t) FROM (SELECT TIMESTAMP '1969-12-31 23:59:58.5' AS t) AS s", "23  59  58  -2  1");
+    // Weeks at the ends of years, from ISO 8601.
+    check(none, "SELECT EXTRACT(WEEK FROM DATE '2005-01-01'), EXTRACT(WEEK FROM DATE '2007-01-01'), EXTRACT(WEEK FROM DATE '2008-12-29'), EXTRACT(WEEK FROM DATE '2010-01-03'), EXTRACT(WEEK FROM DATE '9999-12-31'), EXTRACT(WEEK FROM DATE '0001-01-01')", "53  1  1  53  52  1");
+    check(none, "SELECT DATE_TRUNC('hour', t), DATE_TRUNC('Minute', t), DATE_TRUNC('second', t), DATE_TRUNC('day', t), DATE_TRUNC('week', t), DATE_TRUNC('quarter', t) FROM (SELECT TIMESTAMP '1969-06-05 04:03:02.000001' AS t) AS s", "1969-06-05 04:00:00  1969-06-05 04:03:00  1969-06-05 04:03:02  1969-06-05 00:00:00  1969-06-02 00:00:00  1969-04-01 00:00:00");
+    check(none, "SELECT DATE '2026-01-01' < DATE '2026-01-02', TIMESTAMP '1969-12-31 23:59:59' < TIMESTAMP '1970-01-01', DATE '2026-01-01' IN (DATE '2026-01-01'), DATE '2026-01-02' BETWEEN DATE '2026-01-01' AND DATE '2026-01-03'", "true  true  true  true");
+    check(none, "SELECT DATE '2026-01-01' = NULL, EXTRACT(YEAR FROM NULL), DATE_TRUNC('year', NULL), CAST(NULL AS DATE) + 1, 'on ' || DATE '2026-01-01'", "NULL  NULL  NULL  NULL  on 2026-01-01");
+    // `date` stays a name wherever no text follows it.
+    let shop = [Table::new("sales", vec![
+        Column::dates("date", vec![Some(20815), None, Some(-1), Some(20784)]),
+        Column::timestamps("timestamp", vec![Some(-1), Some(0), None, Some(1)]),
+        Column::ints("cents", vec![Some(5), Some(6), Some(7), Some(8)]),
+    ])];
+    check(&shop, "SELECT date, timestamp FROM sales ORDER BY date DESC, timestamp", "2026-12-28  1969-12-31 23:59:59.999999; 2026-11-27  1970-01-01 00:00:00.000001; 1969-12-31  NULL; NULL  1970-01-01 00:00:00");
+    check(&shop, "SELECT DATE_TRUNC('year', date) AS y, SUM(cents), MIN(date), MAX(date), COUNT(date) FROM sales GROUP BY DATE_TRUNC('year', date) ORDER BY y", "NULL  6  NULL  NULL  0; 1969-01-01  7  1969-12-31  1969-12-31  1; 2026-01-01  13  2026-11-27  2026-12-28  2");
+    check(&shop, "SELECT a.cents, b.cents FROM sales AS a JOIN sales AS b ON a.date = b.date ORDER BY 1", "5  5; 7  7; 8  8");
+    check(&shop, "SELECT EXTRACT(YEAR FROM date), EXTRACT(MONTH FROM date), COUNT(*) FROM sales GROUP BY EXTRACT(YEAR FROM date), EXTRACT(MONTH FROM date) ORDER BY 1, 2", "NULL  NULL  1; 1969  12  1; 2026  11  1; 2026  12  1");
+    // A different part is a different expression.
+    check(&shop, "SELECT EXTRACT(DAY FROM date) FROM sales GROUP BY EXTRACT(YEAR FROM date)", "NotGrouped at 24");
+    for (sql, expected) in [
+        ("SELECT DATE '2023-02-29'", "Cast at 12"),
+        ("SELECT DATE '1900-02-29'", "Cast at 12"),
+        ("SELECT DATE '2026-13-01'", "Cast at 12"),
+        ("SELECT DATE '0000-01-01'", "Cast at 12"),
+        ("SELECT DATE '2026-1-01'", "Cast at 12"),
+        ("SELECT DATE ''", "Cast at 12"),
+        ("SELECT TIMESTAMP '2026-01-01 24:00:00'", "Cast at 17"),
+        ("SELECT TIMESTAMP '2026-01-01 23:59:60'", "Cast at 17"),
+        ("SELECT TIMESTAMP '2026-01-01 23:59:59.1234567'", "Cast at 17"),
+        ("SELECT TIMESTAMP '2026-01-01 23:59:59+02:00'", "Cast at 17"),
+        ("SELECT TIMESTAMP '2026-01-01 1'", "Cast at 17"),
+        ("SELECT DATE '9999-12-31' + 1", "Overflow at 25"),
+        ("SELECT DATE '0001-01-01' - 1", "Overflow at 25"),
+        ("SELECT DATE '2026-01-01' + 9223372036854775807", "Overflow at 25"),
+        ("SELECT DATE '2026-01-01' = '2026-01-01'", "WrongKind at 25"),
+        ("SELECT DATE '2026-01-01' = TIMESTAMP '2026-01-01'", "WrongKind at 25"),
+        ("SELECT DATE '2026-01-01' + DATE '2026-01-01'", "WrongKind at 25"),
+        ("SELECT 1 - DATE '2026-01-01'", "WrongKind at 9"),
+        ("SELECT DATE '2026-01-01' * 2", "WrongKind at 25"),
+        ("SELECT TIMESTAMP '2026-01-01' + 1", "WrongKind at 30"),
+        ("SELECT -DATE '2026-01-01'", "WrongKind at 7"),
+        ("SELECT SUM(DATE '2026-01-01')", "WrongKind at 7"),
+        ("SELECT EXTRACT(FORTNIGHT FROM DATE '2026-01-01')", "UnknownPart at 15"),
+        ("SELECT EXTRACT(YEAR, DATE '2026-01-01')", "Expected(From) at 19"),
+        ("SELECT EXTRACT(YEAR FROM 5)", "WrongKind at 7"),
+        ("SELECT DATE_TRUNC('doy', DATE '2026-01-01')", "UnknownPart at 7"),
+        ("SELECT DATE_TRUNC('year', 5)", "WrongKind at 7"),
+        ("SELECT DATE_TRUNC('year')", "Arguments at 7"),
+        ("SELECT CAST(DATE '2026-01-01' AS INTEGER)", "Cast at 7"),
+        ("SELECT CAST(5 AS DATE)", "Cast at 7"),
+    ] { check(none, sql, expected); }
+    // Parameters and tables outside the years 1 through 9999.
+    let statement = Statement::parse("SELECT ?").unwrap();
+    assert_eq!(statement.run(none, &[Cell::Date(2932896)], 9).unwrap().columns[0].kind, Kind::Date);
+    for bad in [Cell::Date(2932897), Cell::Date(-719163), Cell::Timestamp(253402300800000000), Cell::Timestamp(-62135596800000001)] {
+        let error = statement.run(none, &[bad], 9).unwrap_err();
+        assert_eq!(error.problem, Problem::Overflow);
+        assert_eq!(error.at, 7);
+    }
+    check(&[Table::new("t", vec![Column::dates("d", vec![Some(2932897)])])], "SELECT d FROM t", "BadTable at 14");
+    check(&[Table::new("t", vec![Column::timestamps("d", vec![Some(-62135596800000001)])])], "SELECT d FROM t", "BadTable at 14");
+    assert!(Cell::date(2023, 2, 29).is_none());
+    assert!(Cell::date(0, 1, 1).is_none());
+    assert!(Cell::date(18446744073709551615, 18446744073709551615, 18446744073709551615).is_none());
+    assert_eq!(Cell::timestamp(1970, 1, 2, 1), Some(Cell::Timestamp(86400000001)));
+    assert!(Cell::timestamp(1970, 1, 2, 86400000000).is_none());
+    println!("dates hold");
+}

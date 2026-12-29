@@ -19,7 +19,7 @@ what a complete `SELECT` covers.
 | Common table expressions | [`WITH name(columns) AS (query)`](docs/README.md#name-the-columns-of-a-common-table-expression) | One distinct name per output column |
 | Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value | An inner query can't use the outer row. No `WITH RECURSIVE` |
 | Sets | [`UNION`, `INTERSECT` and `EXCEPT`](docs/README.md#set-operations), each with or without `ALL` | Both sides need the same number of columns |
-| Types | 64-bit integers and floats, text, booleans | No dates or decimals |
+| Types | 64-bit integers and floats, text, booleans, [dates and UTC times](docs/README.md#dates-and-times) | No decimals or intervals |
 | Text | [Find text with `INSTR`](docs/README.md#functions) and trim character sets with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
 | Patterns | [`LIKE` and `ILIKE` with `ESCAPE`](docs/README.md#literal-wildcards) | One Unicode code point as the escape |
 | Speed | [Ordering only the rows of a page](docs/README.md#order) | Still builds all sort keys |
@@ -29,9 +29,8 @@ what a complete `SELECT` covers.
 ## Next
 
 1. Multiple window keys and incremental running aggregates.
-2. Dates and timestamps.
-3. Subqueries that use the outer row.
-4. More functions and aggregates.
+2. Subqueries that use the outer row.
+3. More functions and aggregates.
 
 ## Not planned
 

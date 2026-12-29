@@ -1,0 +1,225 @@
+-- Every date and time in range reads back from its own text, and dates rise with the calendar.
+from RattleGenerated.Prelude use ThisTarget, Some, None, Option
+mod Calendar {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Text.Str use test_ascii
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.query.specs use
+  Text, between, byte_at, civil, date_text, day_bytes, day_index, day_of, day_value, digit_at, is_date, is_day, is_leap, is_tick, month_at, month_start, or_none,
+  read_date, read_day, read_fraction, read_stamp, read_time, spelling, strip, tick_day, tick_index, tick_time, tick_value, time_bytes, time_text, two, two_at,
+  without_zone, year_at, year_start
+from Rattle.query.types use dates-Civil
+from RattleIntegers.Integer use ℤ
+from native.Bool use eqb, leb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+year-holds : (day : ℕ) → day < 3652059 → (year_at day ≤ 9998) × (year_start (year_at day) ≤ day) × (day < year_start (year_at day + 1))
+year-holds day near = (grind (auto, near), grind (auto, near), grind (auto, near))
+
+year-size : (year : ℕ) → year ≤ 9998 → year_start (year + 1) ≡ year_start year + month_start (is_leap year) 13
+year-size year near = grind (auto, near)
+
+month-holds : (leap : Bool) (day : ℕ) → day < month_start leap 13 →
+  (1 ≤ month_at leap day) × (month_at leap day ≤ 12) × (month_start leap (month_at leap day) ≤ day) × (day < month_start leap (month_at leap day + 1))
+month-holds leap day near = (grind (auto, near), grind (auto, near), grind (auto, near), grind (auto, near))
+
+-- A day's date is in the calendar, and it is that day's.
+pub date-returns : (day : ℕ) → day < 3652059 → day_of (civil day) ≡ Some day
+date-returns day near =
+  let (some-year, starts, ends) = year-holds day near in
+  let size = year-size (year_at day) some-year in
+  let (low, high, from-it, to-it) = month-holds (is_leap (year_at day)) (day - year_start (year_at day)) (omega only (starts, ends, size)) in
+  grind (auto, some-year, starts, low, high, from-it, to-it)
+
+-- ---- Text
+
+-- Bytes that are neither spaces nor beyond ASCII.
+abbrev solid : ℕ → Bool
+solid b = ltb 32 b && ltb b 128
+
+abbrev all-ascii : Text → Bool
+all-ascii [] = true
+all-ascii (b ∷ rest) = ltb b 128 && all-ascii rest
+
+ascii-spells : (bytes : Text) → all-ascii bytes ≡ true → is_utf8 bytes ≡ true
+ascii-spells [] _ = refl
+ascii-spells (b ∷ rest) all-of =
+  let next = ascii-spells rest (grind (auto, all-of)) in
+  let step = test_ascii b rest (grind (auto, all-of)) in
+  step ∙ next
+
+spells : (bytes : Text) → all-ascii bytes ≡ true → spelling bytes ≡ bytes
+spells bytes all-of = let is = ascii-spells bytes all-of in grind (auto, is)
+
+digit-solid : (n : ℕ) → n ≤ 9 → (solid (48 + n) ≡ true) × (leb 48 (48 + n) ≡ true) × (leb (48 + n) 57 ≡ true)
+digit-solid n small = (grind (auto, small), grind (auto, small), grind (auto, small))
+
+day-shape : (a b c d e f g h : ℕ) → a ≤ 9 → b ≤ 9 → c ≤ 9 → d ≤ 9 → e ≤ 9 → f ≤ 9 → g ≤ 9 → h ≤ 9 →
+  let bytes = [ 48 + a, 48 + b, 48 + c, 48 + d, 45, 48 + e, 48 + f, 45, 48 + g, 48 + h ] in
+  let year = (a * 10 + b) * 100 + (c * 10 + d) in
+  read_day bytes ≡ cond (eqb year 0) None (day_of (record { year = year - 1; month = e * 10 + f; day = g * 10 + h }))
+day-shape a b c d e f g h sa sb sc sd se sf sg sh = grind (auto, sa, sb, sc, sd, se, sf, sg, sh)
+
+two-back : (n : ℕ) → n < 100 → n / 10 % 10 * 10 + n % 10 ≡ n
+two-back n small = omega only small
+
+pub day-reads : (day : ℕ) → day < 3652059 → read_day (day_bytes day) ≡ Some day
+day-reads day near =
+  let it = civil day in
+  let (some-year, starts, ends) = year-holds day near in
+  let size = year-size (year_at day) some-year in
+  let (low, high, from-it, to-it) = month-holds (is_leap (year_at day)) (day - year_start (year_at day)) (omega only (starts, ends, size)) in
+  let y = it.year + 1 in
+  let short : it.day < 100 = grind (auto, from-it, to-it, low, high) in
+  let shape = day-shape (y / 100 / 10 % 10) (y / 100 % 10) (y % 100 / 10 % 10) (y % 100 % 10) (it.month / 10 % 10) (it.month % 10) (it.day / 10 % 10) (it.day % 10)
+        omega omega omega omega omega omega omega omega in
+  let one = two-back (y / 100) (omega only some-year) in
+  let two-of = two-back (y % 100) omega in
+  let three = two-back it.month (omega only high) in
+  let four = two-back it.day short in
+  let back = date-returns day near in
+  shape ∙ grind (auto, one, two-of, three, four, back)
+
+clock-shape : (a b c d e f : ℕ) → a ≤ 9 → b ≤ 9 → c ≤ 9 → d ≤ 9 → e ≤ 9 → f ≤ 9 →
+  a * 10 + b ≤ 23 → c * 10 + d ≤ 59 → e * 10 + f ≤ 59 →
+  read_time [ 48 + a, 48 + b, 58, 48 + c, 48 + d, 58, 48 + e, 48 + f ]
+    ≡ Some (((a * 10 + b) * 3600 + (c * 10 + d) * 60) * 1000000 + (e * 10 + f) * 1000000)
+clock-shape a b c d e f sa sb sc sd se sf hours minutes seconds = grind (auto, sa, sb, sc, sd, se, sf, hours, minutes, seconds)
+
+fraction-shape : (a b c d e f : ℕ) → a ≤ 9 → b ≤ 9 → c ≤ 9 → d ≤ 9 → e ≤ 9 → f ≤ 9 →
+  read_fraction [ 48 + a, 48 + b, 48 + c, 48 + d, 48 + e, 48 + f ] ≡ Some ((a * 10 + b) * 10000 + (c * 10 + d) * 100 + (e * 10 + f))
+fraction-shape a b c d e f sa sb sc sd se sf = grind (auto, sa, sb, sc, sd, se, sf)
+
+long-shape : (a b c d e f g h i j k l rest : ℕ) → a ≤ 9 → b ≤ 9 → c ≤ 9 → d ≤ 9 → e ≤ 9 → f ≤ 9 →
+  a * 10 + b ≤ 23 → c * 10 + d ≤ 59 → e * 10 + f ≤ 59 → read_fraction [ g, h, i, j, k, l ] ≡ Some rest →
+  read_time [ 48 + a, 48 + b, 58, 48 + c, 48 + d, 58, 48 + e, 48 + f, 46, g, h, i, j, k, l ]
+    ≡ Some (((a * 10 + b) * 3600 + (c * 10 + d) * 60) * 1000000 + (e * 10 + f) * 1000000 + rest)
+long-shape a b c d e f g h i j k l rest sa sb sc sd se sf hours minutes seconds part-is =
+  grind (auto, sa, sb, sc, sd, se, sf, hours, minutes, seconds, part-is)
+
+pub time-reads : (time : ℕ) → time < 86400000000 → read_time (time_bytes time) ≡ Some time
+time-reads time near = go (eqb rest 0) refl
+  where
+    seconds : ℕ
+    seconds = time / 1000000
+    rest : ℕ
+    rest = time % 1000000
+    hour : ℕ
+    hour = seconds / 3600
+    minute : ℕ
+    minute = seconds % 3600 / 60
+    second : ℕ
+    second = seconds % 60
+    one : hour / 10 % 10 * 10 + hour % 10 ≡ hour
+    one = two-back hour (omega only near)
+    two-of : minute / 10 % 10 * 10 + minute % 10 ≡ minute
+    two-of = two-back minute omega
+    three : second / 10 % 10 * 10 + second % 10 ≡ second
+    three = two-back second omega
+    go : (it : Bool) → eqb rest 0 ≡ it → read_time (time_bytes time) ≡ Some time
+    go true is =
+      let shape = clock-shape (hour / 10 % 10) (hour % 10) (minute / 10 % 10) (minute % 10) (second / 10 % 10) (second % 10)
+            omega omega omega omega omega omega (omega only (one, near)) (omega only two-of) (omega only three) in
+      let bytes : time_bytes time ≡ [ 48 + hour / 10 % 10, 48 + hour % 10, 58, 48 + minute / 10 % 10, 48 + minute % 10, 58, 48 + second / 10 % 10, 48 + second % 10 ]
+            = grind (auto, is) in
+      let whole : rest ≡ 0 = grind only is in
+      let total : ((hour / 10 % 10 * 10 + hour % 10) * 3600 + (minute / 10 % 10 * 10 + minute % 10) * 60) * 1000000 + (second / 10 % 10 * 10 + second % 10) * 1000000 ≡ time
+            = omega only (one, two-of, three, whole) in
+      ap read_time bytes ∙ shape ∙ ap (λ n. Some n) total
+    go false is =
+      let high = rest / 10000 in
+      let middle = rest / 100 % 100 in
+      let low = rest % 100 in
+      let a = two-back high (omega only []) in
+      let b = two-back middle omega in
+      let c = two-back low omega in
+      let part-is = fraction-shape (high / 10 % 10) (high % 10) (middle / 10 % 10) (middle % 10) (low / 10 % 10) (low % 10) omega omega omega omega omega omega in
+      let shape = long-shape (hour / 10 % 10) (hour % 10) (minute / 10 % 10) (minute % 10) (second / 10 % 10) (second % 10)
+            (48 + high / 10 % 10) (48 + high % 10) (48 + middle / 10 % 10) (48 + middle % 10) (48 + low / 10 % 10) (48 + low % 10)
+            ((high / 10 % 10 * 10 + high % 10) * 10000 + (middle / 10 % 10 * 10 + middle % 10) * 100 + (low / 10 % 10 * 10 + low % 10))
+            omega omega omega omega omega omega (omega only (one, near)) (omega only two-of) (omega only three) part-is in
+      let bytes : time_bytes time ≡ [ 48 + hour / 10 % 10, 48 + hour % 10, 58, 48 + minute / 10 % 10, 48 + minute % 10, 58, 48 + second / 10 % 10, 48 + second % 10, 46,
+              48 + high / 10 % 10, 48 + high % 10, 48 + middle / 10 % 10, 48 + middle % 10, 48 + low / 10 % 10, 48 + low % 10 ]
+            = grind (auto, is) in
+      let total : ((hour / 10 % 10 * 10 + hour % 10) * 3600 + (minute / 10 % 10 * 10 + minute % 10) * 60) * 1000000 + (second / 10 % 10 * 10 + second % 10) * 1000000
+            + ((high / 10 % 10 * 10 + high % 10) * 10000 + (middle / 10 % 10 * 10 + middle % 10) * 100 + (low / 10 % 10 * 10 + low % 10)) ≡ time
+            = omega only (one, two-of, three, a, b, c) in
+      ap read_time bytes ∙ shape ∙ ap (λ n. Some n) total
+
+-- Taking spaces off the ends changes nothing here.
+strip-day : (a b c d e f g h i j : ℕ) → solid a ≡ true → solid j ≡ true → strip true true [ a, b, c, d, e, f, g, h, i, j ] ≡ [ a, b, c, d, e, f, g, h, i, j ]
+strip-day a b c d e f g h i j sa sj = grind (auto, sa, sj)
+
+-- A date in the years 1 through 9999 reads back from its text.
+pub date-reads : (value : ℤ) → is_day value ≡ true → read_date (date_text value) ≡ Some value
+date-reads value inside =
+  let day = day_index value in
+  let near : day < 3652059 = grind (auto, inside) in
+  let it = civil day in
+  let bytes = day_bytes day in
+  let plain : spelling bytes ≡ bytes = spells bytes (grind auto) in
+  let kept : strip true true bytes ≡ bytes =
+        strip-day (48 + (it.year + 1) / 100 / 10 % 10) (48 + (it.year + 1) / 100 % 10) (48 + (it.year + 1) % 100 / 10 % 10) (48 + (it.year + 1) % 100 % 10) 45
+          (48 + it.month / 10 % 10) (48 + it.month % 10) 45 (48 + it.day / 10 % 10) (48 + it.day % 10) (grind auto) (grind auto) in
+  let read = day-reads day near in
+  let back : day_value day ≡ value = grind (auto, inside) in
+  grind (auto, plain, kept, read, back)
+
+stamp-8 : (a b c d e f g h i j t0 t1 t2 t3 t4 t5 t6 t7 : ℕ) → solid a ≡ true → solid t7 ≡ true → eqb t7 90 ≡ false →
+  read_stamp [ a, b, c, d, e, f, g, h, i, j, 32, t0, t1, t2, t3, t4, t5, t6, t7 ]
+    ≡ or_none (read_day [ a, b, c, d, e, f, g, h, i, j ]) (λ day. or_none (read_time [ t0, t1, t2, t3, t4, t5, t6, t7 ]) (λ time. Some (tick_value day time)))
+stamp-8 a b c d e f g h i j t0 t1 t2 t3 t4 t5 t6 t7 sa sl plain =
+  let bytes = [ a, b, c, d, e, f, g, h, i, j, 32, t0, t1, t2, t3, t4, t5, t6, t7 ] in
+  let kept : strip true true bytes ≡ bytes = grind (auto, sa, sl) in
+  let whole : without_zone bytes ≡ bytes = grind (auto, plain) in
+  let front : take 10 bytes ≡ [ a, b, c, d, e, f, g, h, i, j ] = refl in
+  let back : between bytes 11 19 ≡ [ t0, t1, t2, t3, t4, t5, t6, t7 ] = grind auto in
+  grind (auto, kept, whole, front, back)
+
+stamp-15 : (a b c d e f g h i j t0 t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12 t13 t14 : ℕ) → solid a ≡ true → solid t14 ≡ true → eqb t14 90 ≡ false →
+  read_stamp [ a, b, c, d, e, f, g, h, i, j, 32, t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14 ]
+    ≡ or_none (read_day [ a, b, c, d, e, f, g, h, i, j ]) (λ day. or_none (read_time [ t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14 ]) (λ time. Some (tick_value day time)))
+stamp-15 a b c d e f g h i j t0 t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12 t13 t14 sa sl plain =
+  let bytes = [ a, b, c, d, e, f, g, h, i, j, 32, t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14 ] in
+  let kept : strip true true bytes ≡ bytes = grind (auto, sa, sl) in
+  let whole : without_zone bytes ≡ bytes = grind (auto, plain) in
+  let front : take 10 bytes ≡ [ a, b, c, d, e, f, g, h, i, j ] = refl in
+  let back : between bytes 11 26 ≡ [ t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14 ] = grind auto in
+  grind (auto, kept, whole, front, back)
+
+-- So does a time in those years, to the microsecond.
+pub time-text-reads : (value : ℤ) → is_tick value ≡ true → read_stamp (time_text value) ≡ Some value
+time-text-reads value inside =
+  let day = tick_day value in
+  let time = tick_time value in
+  let near : day < 3652059 = grind (auto, inside) in
+  let within : time < 86400000000 = grind auto in
+  let back : tick_value day time ≡ value = grind (auto, inside) in
+  go day time near within (day-reads day near) (time-reads time within) (eqb (time % 1000000) 0) refl ∙ ap (λ n. Some n) back
+  where
+    go : (day time : ℕ) → day < 3652059 → time < 86400000000 → read_day (day_bytes day) ≡ Some day → read_time (time_bytes time) ≡ Some time →
+      (it : Bool) → eqb (time % 1000000) 0 ≡ it → read_stamp (spelling ((day_bytes day ++ [ 32 ]) ++ time_bytes time)) ≡ Some (tick_value day time)
+    go day time near within day-is time-is true is =
+      let it = civil day in
+      let bytes = [ 48 + ((it.year + 1) / 100) / 10 % 10, 48 + ((it.year + 1) / 100) % 10, 48 + ((it.year + 1) % 100) / 10 % 10, 48 + ((it.year + 1) % 100) % 10, 45, 48 + it.month / 10 % 10, 48 + it.month % 10, 45, 48 + it.day / 10 % 10, 48 + it.day % 10, 32, 48 + ((time / 1000000) / 3600) / 10 % 10, 48 + ((time / 1000000) / 3600) % 10, 58, 48 + ((time / 1000000) % 3600 / 60) / 10 % 10, 48 + ((time / 1000000) % 3600 / 60) % 10, 58, 48 + ((time / 1000000) % 60) / 10 % 10, 48 + ((time / 1000000) % 60) % 10 ] in
+      let same : (day_bytes day ++ [ 32 ]) ++ time_bytes time ≡ bytes = grind (auto, is) in
+      let plain : spelling bytes ≡ bytes = spells bytes (grind (auto, within)) in
+      let shape = stamp-8 (48 + ((it.year + 1) / 100) / 10 % 10) (48 + ((it.year + 1) / 100) % 10) (48 + ((it.year + 1) % 100) / 10 % 10) (48 + ((it.year + 1) % 100) % 10) 45 (48 + it.month / 10 % 10) (48 + it.month % 10) 45 (48 + it.day / 10 % 10) (48 + it.day % 10) (48 + ((time / 1000000) / 3600) / 10 % 10) (48 + ((time / 1000000) / 3600) % 10) 58 (48 + ((time / 1000000) % 3600 / 60) / 10 % 10) (48 + ((time / 1000000) % 3600 / 60) % 10) 58 (48 + ((time / 1000000) % 60) / 10 % 10) (48 + ((time / 1000000) % 60) % 10) (grind auto) (grind auto) (grind auto) in
+      let clock : [ 48 + ((time / 1000000) / 3600) / 10 % 10, 48 + ((time / 1000000) / 3600) % 10, 58, 48 + ((time / 1000000) % 3600 / 60) / 10 % 10, 48 + ((time / 1000000) % 3600 / 60) % 10, 58, 48 + ((time / 1000000) % 60) / 10 % 10, 48 + ((time / 1000000) % 60) % 10 ] ≡ time_bytes time = grind (auto, is) in
+      ap (λ xs. read_stamp (spelling xs)) same ∙ ap read_stamp plain ∙ shape
+        ∙ ap (λ xs. or_none (read_day (day_bytes day)) (λ day. or_none (read_time xs) (λ time. Some (tick_value day time)))) clock
+        ∙ grind (auto, day-is, time-is)
+    go day time near within day-is time-is false is =
+      let it = civil day in
+      let bytes = [ 48 + ((it.year + 1) / 100) / 10 % 10, 48 + ((it.year + 1) / 100) % 10, 48 + ((it.year + 1) % 100) / 10 % 10, 48 + ((it.year + 1) % 100) % 10, 45, 48 + it.month / 10 % 10, 48 + it.month % 10, 45, 48 + it.day / 10 % 10, 48 + it.day % 10, 32, 48 + ((time / 1000000) / 3600) / 10 % 10, 48 + ((time / 1000000) / 3600) % 10, 58, 48 + ((time / 1000000) % 3600 / 60) / 10 % 10, 48 + ((time / 1000000) % 3600 / 60) % 10, 58, 48 + ((time / 1000000) % 60) / 10 % 10, 48 + ((time / 1000000) % 60) % 10, 46, 48 + (time % 1000000 / 10000) / 10 % 10, 48 + (time % 1000000 / 10000) % 10, 48 + (time % 1000000 / 100 % 100) / 10 % 10, 48 + (time % 1000000 / 100 % 100) % 10, 48 + (time % 1000000 % 100) / 10 % 10, 48 + (time % 1000000 % 100) % 10 ] in
+      let same : (day_bytes day ++ [ 32 ]) ++ time_bytes time ≡ bytes = grind (auto, is) in
+      let plain : spelling bytes ≡ bytes = spells bytes (grind (auto, within)) in
+      let shape = stamp-15 (48 + ((it.year + 1) / 100) / 10 % 10) (48 + ((it.year + 1) / 100) % 10) (48 + ((it.year + 1) % 100) / 10 % 10) (48 + ((it.year + 1) % 100) % 10) 45 (48 + it.month / 10 % 10) (48 + it.month % 10) 45 (48 + it.day / 10 % 10) (48 + it.day % 10) (48 + ((time / 1000000) / 3600) / 10 % 10) (48 + ((time / 1000000) / 3600) % 10) 58 (48 + ((time / 1000000) % 3600 / 60) / 10 % 10) (48 + ((time / 1000000) % 3600 / 60) % 10) 58 (48 + ((time / 1000000) % 60) / 10 % 10) (48 + ((time / 1000000) % 60) % 10) 46 (48 + (time % 1000000 / 10000) / 10 % 10) (48 + (time % 1000000 / 10000) % 10) (48 + (time % 1000000 / 100 % 100) / 10 % 10) (48 + (time % 1000000 / 100 % 100) % 10) (48 + (time % 1000000 % 100) / 10 % 10) (48 + (time % 1000000 % 100) % 10) (grind auto) (grind auto) (grind auto) in
+      let clock : [ 48 + ((time / 1000000) / 3600) / 10 % 10, 48 + ((time / 1000000) / 3600) % 10, 58, 48 + ((time / 1000000) % 3600 / 60) / 10 % 10, 48 + ((time / 1000000) % 3600 / 60) % 10, 58, 48 + ((time / 1000000) % 60) / 10 % 10, 48 + ((time / 1000000) % 60) % 10, 46, 48 + (time % 1000000 / 10000) / 10 % 10, 48 + (time % 1000000 / 10000) % 10, 48 + (time % 1000000 / 100 % 100) / 10 % 10, 48 + (time % 1000000 / 100 % 100) % 10, 48 + (time % 1000000 % 100) / 10 % 10, 48 + (time % 1000000 % 100) % 10 ] ≡ time_bytes time = grind (auto, is) in
+      ap (λ xs. read_stamp (spelling xs)) same ∙ ap read_stamp plain ∙ shape
+        ∙ ap (λ xs. or_none (read_day (day_bytes day)) (λ day. or_none (read_time xs) (λ time. Some (tick_value day time)))) clock
+        ∙ grind (auto, day-is, time-is)

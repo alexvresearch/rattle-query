@@ -1,5 +1,6 @@
 //! What the operators do with single cells.
 
+use crate::dates::{date_text, day_index, day_value, is_day, is_tick, read_date, read_stamp, tick_day, tick_value, time_text};
 use crate::lexer::{between, pick, raised, same, spelling, whole};
 use crate::syntax::{Binary, Unary};
 use crate::{Cell, Error, Kind, Problem};
@@ -115,6 +116,37 @@ fn on_floats(op: Binary, a: f64, b: f64) -> Result<Cell, Problem>
     }
 }
 
+/// A date this many days after 1970-01-01, if it lies in the years 1 through 9999.
+fn on_calendar(value: Option<i64>) -> Result<Cell, Problem>
+    ensures { result ≡ specs.on_calendar value }
+{
+    match value {
+        Some(it) => if is_day(it) { Ok(Cell::Date(it)) } else { Err(Problem::Overflow) },
+        None => Err(Problem::Overflow),
+    }
+}
+
+/// A date and a number of days.
+fn days_moved(op: Binary, date: i64, days: i64) -> Result<Cell, Problem>
+    ensures { result ≡ specs.days_moved op date days }
+{
+    match op {
+        Binary::Add => on_calendar(date.checked_add(days)),
+        Binary::Subtract => on_calendar(date.checked_sub(days)),
+        _ => Err(Problem::WrongKind),
+    }
+}
+
+/// The days from one date to another.
+fn apart(op: Binary, a: i64, b: i64) -> Result<Cell, Problem>
+    ensures { result ≡ specs.apart op a b }
+{
+    match op {
+        Binary::Subtract => integer(a.checked_sub(b)),
+        _ => Err(Problem::WrongKind),
+    }
+}
+
 fn calculate(op: Binary, a: &Cell, b: &Cell) -> Result<Cell, Problem>
     ensures { result ≡ specs.calculate op a.now b.now }
 {
@@ -123,6 +155,12 @@ fn calculate(op: Binary, a: &Cell, b: &Cell) -> Result<Cell, Problem>
         (Cell::Float(x), Cell::Float(y)) => on_floats(op, *x, *y),
         (Cell::Int(x), Cell::Float(y)) => on_floats(op, rounded(*x), *y),
         (Cell::Float(x), Cell::Int(y)) => on_floats(op, *x, rounded(*y)),
+        (Cell::Date(x), Cell::Int(y)) => days_moved(op, *x, *y),
+        (Cell::Int(x), Cell::Date(y)) => match op {
+            Binary::Add => days_moved(op, *y, *x),
+            _ => Err(Problem::WrongKind),
+        },
+        (Cell::Date(x), Cell::Date(y)) => apart(op, *x, *y),
         _ => Err(Problem::WrongKind),
     }
 }
@@ -147,6 +185,8 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Option<Ordering>
         (Cell::Float(x), Cell::Int(y)) => Some(order_floats(*x, rounded(*y))),
         (Cell::Text(x), Cell::Text(y)) => Some(Ord::cmp(&x.as_str(), &y.as_str())),
         (Cell::Bool(x), Cell::Bool(y)) => Some(Ord::cmp(x, y)),
+        (Cell::Date(x), Cell::Date(y)) => Some(Ord::cmp(x, y)),
+        (Cell::Timestamp(x), Cell::Timestamp(y)) => Some(Ord::cmp(x, y)),
         _ => None,
     }
 }
@@ -206,6 +246,8 @@ pub(crate) fn show(cell: &Cell) -> String
         Cell::Int(it) => (*it).to_string(),
         Cell::Float(it) => (*it).to_string(),
         Cell::Text(it) => it.clone(),
+        Cell::Date(it) => date_text(*it),
+        Cell::Timestamp(it) => time_text(*it),
     }
 }
 
@@ -515,6 +557,7 @@ fn to_int(cell: &Cell) -> Option<i64>
         Cell::Int(it) => Some(*it),
         Cell::Float(it) => truncated(*it),
         Cell::Text(it) => read_int(it.as_bytes()),
+        _ => None,
     }
 }
 
@@ -527,6 +570,7 @@ fn to_float(cell: &Cell) -> Option<f64>
         Cell::Int(it) => Some(rounded(*it)),
         Cell::Float(it) => Some(*it),
         Cell::Text(it) => read_float(it.as_bytes()),
+        _ => None,
     }
 }
 
@@ -539,6 +583,41 @@ fn to_bool(cell: &Cell) -> Option<bool>
         Cell::Int(it) => Some(*it != 0),
         Cell::Float(it) => Some(*it != 0.0),
         Cell::Text(it) => read_bool(it.as_bytes()),
+        _ => None,
+    }
+}
+
+fn to_date(cell: &Cell) -> Option<i64>
+    ensures { result ≡ specs.to_date cell.now }
+{
+    match cell {
+        Cell::Date(it) => Some(*it),
+        Cell::Timestamp(it) => Some(day_value(tick_day(*it))),
+        Cell::Text(it) => read_date(it.as_bytes()),
+        _ => None,
+    }
+}
+
+/// A date becomes its midnight.
+fn to_stamp(cell: &Cell) -> Option<i64>
+    ensures { result ≡ specs.to_stamp cell.now }
+{
+    match cell {
+        Cell::Date(it) => Some(tick_value(day_index(*it), 0)),
+        Cell::Timestamp(it) => Some(*it),
+        Cell::Text(it) => read_stamp(it.as_bytes()),
+        _ => None,
+    }
+}
+
+/// Whether a date or time lies in the years 1 through 9999. Other cells always pass.
+pub(crate) fn in_range(cell: &Cell) -> bool
+    ensures { result ≡ specs.in_range cell.now }
+{
+    match cell {
+        Cell::Date(it) => is_day(*it),
+        Cell::Timestamp(it) => is_tick(*it),
+        _ => true,
     }
 }
 
@@ -551,6 +630,8 @@ pub(crate) fn cast(cell: &Cell, kind: Kind) -> Result<Cell, Problem>
         Kind::Float => match to_float(cell) { Some(it) => Ok(real(maybe(it))), None => Err(Problem::Cast) },
         Kind::Bool => match to_bool(cell) { Some(it) => Ok(Cell::Bool(it)), None => Err(Problem::Cast) },
         Kind::Text => Ok(Cell::Text(show(cell))),
+        Kind::Date => match to_date(cell) { Some(it) => Ok(Cell::Date(it)), None => Err(Problem::Cast) },
+        Kind::Timestamp => match to_stamp(cell) { Some(it) => Ok(Cell::Timestamp(it)), None => Err(Problem::Cast) },
     }
 }
 

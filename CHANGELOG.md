@@ -2,6 +2,13 @@
 
 ## Unreleased on main
 
+- [Dates and UTC times](docs/README.md#dates-and-times): `DATE` and `TIMESTAMP`
+  literals and casts, day arithmetic, `EXTRACT` and `DATE_TRUNC`. `Kind` has two
+  new variants, `Cell` has two and `Problem` has `UnknownPart`, so the next
+  release is 0.3.0. If you match every `Cell`, add arms for `Cell::Date` and
+  `Cell::Timestamp`, as [dates.rt](examples/dates.rt) does. `cell.to_text()`
+  works for both.
+
 - Subtotals with [`ROLLUP`, `GROUPING SETS` and `GROUPING`](docs/README.md#subtotals).
 
 - [`INTERSECT ALL` and `EXCEPT ALL`](docs/README.md#set-operations) count the

@@ -6,6 +6,7 @@ ghost { from std.Path use ◌≡◌ };
 
 mod binder;
 mod cells;
+mod dates;
 mod functions;
 mod keys;
 mod lexer;
@@ -17,7 +18,7 @@ mod syntax;
 
 /// The type of a column. Null belongs to every type.
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub enum Kind { Bool, Int, Float, Text }
+pub enum Kind { Bool, Int, Float, Text, Date, Timestamp }
 
 /// One value of a row.
 #[derive(Clone, Debug, PartialEq, Drop)]
@@ -27,6 +28,10 @@ pub enum Cell {
     Int(i64),
     Float(f64),
     Text(String),
+    /// Days since 1970-01-01, in the years 1 through 9999.
+    Date(i64),
+    /// Microseconds since 1970-01-01 in UTC, in the same years.
+    Timestamp(i64),
 }
 
 /// A named column. Every cell is null or has the column's kind.
@@ -89,14 +94,17 @@ pub enum Problem {
     MissingParameter,
     /// A limit or offset, including in LAG or LEAD, that is not a nonnegative integer.
     Limit,
-    /// An integer result that doesn't fit in 64 bits.
+    /// An integer result that doesn't fit in 64 bits, or a date outside the years 1 through 9999.
     Overflow,
     /// Text that isn't a value of the kind it is cast to, or a number that doesn't fit it.
     Cast,
     /// A join with more candidate pairs than the query may use.
     TooManyRows,
-    /// An input table whose columns differ in length, or hold a cell of another kind.
+    /// An input table whose columns differ in length, or hold a cell of another kind
+    /// or a date outside the years 1 through 9999.
     BadTable,
+    /// A part of a date or time that EXTRACT or DATE_TRUNC doesn't have.
+    UnknownPart,
 }
 
 /// Why a query failed, and the byte in the SQL text where that shows.
@@ -141,6 +149,24 @@ pub fn query(sql: &str, tables: &[Table], values: &[Cell]) -> Result<Table, Erro
 }
 
 impl Cell {
+    /// A date in the years 1 through 9999, if the calendar has it.
+    pub fn date(year: u64, month: u64, day: u64) -> Option<Cell>
+        ensures { result ≡ specs.date_cell year month day }
+    {
+        let found = dates::dated(year, month, day)?;
+        Some(Cell::Date(dates::day_value(found)))
+    }
+
+    /// A UTC time this many microseconds after a date begins, if the calendar has the date
+    /// and the day is that long.
+    pub fn timestamp(year: u64, month: u64, day: u64, microseconds: u64) -> Option<Cell>
+        ensures { result ≡ specs.time_cell year month day microseconds }
+    {
+        let found = dates::dated(year, month, day)?;
+        if microseconds >= 86_400_000_000 { return None; }
+        Some(Cell::Timestamp(dates::tick_value(found, microseconds)))
+    }
+
     /// The value as text, with NULL for null.
     pub fn to_text(&self) -> String
         ensures { result ≡ specs.printed self.now }
@@ -189,6 +215,28 @@ impl Column {
             cells.push(match value { Some(it) => Cell::Bool(it), None => Cell::Null });
         }
         Column { name: String::from(name), kind: Kind::Bool, cells }
+    }
+
+    /// Days since 1970-01-01.
+    pub fn dates(name: &str, values: Vec<Option<i64>>) -> Column
+        ensures { result ≡ specs.date_column name.now values }
+    {
+        let mut cells = Vec::with_capacity(values.len());
+        for value in values {
+            cells.push(match value { Some(it) => Cell::Date(it), None => Cell::Null });
+        }
+        Column { name: String::from(name), kind: Kind::Date, cells }
+    }
+
+    /// Microseconds since 1970-01-01 in UTC.
+    pub fn timestamps(name: &str, values: Vec<Option<i64>>) -> Column
+        ensures { result ≡ specs.time_column name.now values }
+    {
+        let mut cells = Vec::with_capacity(values.len());
+        for value in values {
+            cells.push(match value { Some(it) => Cell::Timestamp(it), None => Cell::Null });
+        }
+        Column { name: String::from(name), kind: Kind::Timestamp, cells }
     }
 }
 

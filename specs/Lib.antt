@@ -1,6 +1,7 @@
 pub mod Api
 pub mod Binder
 pub mod Cells
+pub mod Dates
 pub mod Functions
 pub mod Keys
 pub mod Lexing
@@ -9,6 +10,7 @@ pub mod Rows
 pub mod Runner
 pub mod Summary
 pub from Rattle.query.specs.Cells use *
+pub from Rattle.query.specs.Dates use *
 pub from Rattle.query.specs.Functions use *
 pub from Rattle.query.specs.Keys use *
 pub from Rattle.query.specs.Lexing use *

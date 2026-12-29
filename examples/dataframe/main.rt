@@ -1,17 +1,17 @@
 //! Run a prepared SQL report on a DataFrame batch, and get a batch back.
-use dataframe::{BatchError, Column, DataType, RecordBatch};
+use dataframe::{BatchError, Column, DataType, RecordBatch, TimeUnit, TimeZone};
 use query::{Cell, Kind, Statement, Table};
 
 mod adapter;
 use adapter::{ConversionError, table, batch};
 
 fn check_conversions() {
-    let dated = RecordBatch::new(vec![
+    let short = RecordBatch::new(vec![
         ("cents".to_string(), Column::Int64(vec![Some(100)])),
-        ("issued".to_string(), Column::Date32(vec![Some(42)])),
+        ("copies".to_string(), Column::Int32(vec![Some(42)])),
     ]).unwrap();
-    assert_eq!(table("invoices", &dated).unwrap_err(),
-        ConversionError::Unsupported { column: "issued".to_string(), data_type: DataType::Date32 });
+    assert_eq!(table("invoices", &short).unwrap_err(),
+        ConversionError::Unsupported { column: "copies".to_string(), data_type: DataType::Int32 });
 
     let broken = Table::new("broken", vec![query::Column {
         name: "paid".to_string(), kind: Kind::Bool, cells: vec![Cell::Null, Cell::Int(1)],
@@ -24,6 +24,8 @@ fn check_conversions() {
         ("rate".to_string(), Column::Float64(vec![None, Some(0.5)])),
         ("customer".to_string(), Column::Utf8(vec![Some("Zoë".to_string()), None])),
         ("paid".to_string(), Column::Boolean(vec![None, Some(false)])),
+        ("due".to_string(), Column::Date32(vec![Some(-1), None])),
+        ("sent".to_string(), Column::Timestamp(TimeUnit::Microsecond, TimeZone::Utc, vec![None, Some(-1)])),
     ]).unwrap();
     let tables = [table("invoices", &rows).unwrap()];
     let result = query::query("SELECT * FROM invoices", &tables, &[]).unwrap();

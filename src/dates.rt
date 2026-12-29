@@ -1,0 +1,459 @@
+//! Dates and UTC times. Days count from 0001-01-01 here, which is a Monday, and
+//! years from zero, so that year number 0 is the year 1.
+
+use crate::lexer::{before, between, byte_at, pick, same, spelling, strip, raised};
+
+ghost { from Prim.Native.Nat use ◌+◌, ◌*◌, ◌≤◌, ◌<◌ };
+ghost { from std.Path use ◌≡◌ };
+ghost { from std.Bool use true };
+ghost { from RattleGenerated.Prelude use Some, None, [], ◌∷◌ };
+ghost { from std.List use ◌++◌ };
+
+/// Days from 0001-01-01 through 9999-12-31.
+const DAYS: u64 = 3652059;
+
+/// Microseconds in a day.
+const DAY: u64 = 86_400_000_000;
+
+/// A part of a date or time.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Field { Year, Quarter, Month, Week, Day, Weekday, YearDay, Hour, Minute, Second, Epoch }
+
+/// A date in the calendar.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) struct Civil {
+    pub year: u64,
+    pub month: u64,
+    pub day: u64,
+}
+
+/// Whether days since 1970-01-01 give a date in the years 1 through 9999.
+pub(crate) fn is_day(value: i64) -> bool
+    ensures { result ≡ specs.is_day value }
+{
+    value >= -719162 && value <= 2932896
+}
+
+/// Whether microseconds since 1970-01-01 give a time in the years 1 through 9999.
+pub(crate) fn is_tick(value: i64) -> bool
+    ensures { result ≡ specs.is_tick value }
+{
+    value >= -62_135_596_800_000_000 && value <= 253_402_300_799_999_999
+}
+
+pub(crate) fn day_index(value: i64) -> u64
+    ensures value { result ≡ specs.day_index value }
+    ensures near { result < 3652059 }
+{
+    if is_day(value) { (value + 719162) as u64 } else { 0 }
+}
+
+fn tick_index(value: i64) -> u64
+    ensures value { result ≡ specs.tick_index value }
+    ensures near { result < 315537897600000000 }
+{
+    if is_tick(value) { (value + 62_135_596_800_000_000) as u64 } else { 0 }
+}
+
+/// The day that holds a time.
+pub(crate) fn tick_day(value: i64) -> u64
+    ensures value { result ≡ specs.tick_day value }
+    ensures near { result < 3652059 }
+{
+    tick_index(value) / DAY
+}
+
+/// Microseconds since that day began.
+pub(crate) fn tick_time(value: i64) -> u64
+    ensures value { result ≡ specs.tick_time value }
+    ensures near { result < 86400000000 }
+{
+    tick_index(value) % DAY
+}
+
+pub(crate) fn day_value(day: u64) -> i64
+    requires { day < 3652059 }
+    ensures { result ≡ specs.day_value day }
+{
+    day as i64 - 719162
+}
+
+pub(crate) fn tick_value(day: u64, time: u64) -> i64
+    requires days { day < 3652059 }
+    requires times { time < 86400000000 }
+    ensures { result ≡ specs.tick_value day time }
+{
+    (day * DAY + time) as i64 - 62_135_596_800_000_000
+}
+
+fn is_leap(year: u64) -> bool
+    ensures { result ≡ specs.is_leap year }
+{
+    year % 4 == 3 && (year % 100 != 99 || year % 400 == 399)
+}
+
+/// Days before a year.
+fn year_start(year: u64) -> u64
+    requires { year ≤ 100000 }
+    ensures value { result ≡ specs.year_start year }
+    ensures near { result ≤ 36600000 }
+{
+    year * 365 + year / 4 + year / 400 - year / 100
+}
+
+/// The year that holds a day.
+fn year_at(day: u64) -> u64
+    requires { day < 3652059 }
+    ensures value { result ≡ specs.year_at day }
+    ensures near { result ≤ 9998 }
+    ensures starts { specs.year_start result ≤ day }
+    ensures ends { day < specs.year_start (result + 1) }
+{
+    let rest = day % 146097;
+    // The last day of 400 years belongs to its last century and year.
+    let centuries = (rest / 36524).min(3);
+    let left = rest - centuries * 36524;
+    let years = (left % 1461 / 365).min(3);
+    day / 146097 * 400 + centuries * 100 + left / 1461 * 4 + years
+}
+
+/// Days in a year before a month. Month 13 starts the next year.
+fn month_start(leap: bool, month: u64) -> u64
+    ensures value { result ≡ specs.month_start leap month }
+    ensures near { result ≤ 366 }
+{
+    let days = match month {
+        1 => 0,
+        2 => 31,
+        3 => 59,
+        4 => 90,
+        5 => 120,
+        6 => 151,
+        7 => 181,
+        8 => 212,
+        9 => 243,
+        10 => 273,
+        11 => 304,
+        12 => 334,
+        _ => 365,
+    };
+    if leap && month > 2 { days + 1 } else { days }
+}
+
+/// The month that holds a day of the year, which counts from zero.
+fn month_at(leap: bool, day: u64) -> u64
+    requires near { day < specs.month_start leap 13 }
+    ensures value { result ≡ specs.month_at leap day }
+    ensures months { (1 ≤ result) × (result ≤ 12) }
+    ensures starts { specs.month_start leap result ≤ day }
+    ensures ends { day < specs.month_start leap (result + 1) }
+{
+    // Counting 31 days for each month is at most one month behind.
+    let month = day / 31 + 1;
+    if day >= month_start(leap, month + 1) { month + 1 } else { month }
+}
+
+pub(crate) fn civil(day: u64) -> Civil
+    requires { day < 3652059 }
+    ensures value { result ≡ specs.civil day }
+    ensures year { result.year ≤ 9998 }
+    ensures month { (1 ≤ result.month) × (result.month ≤ 12) }
+    ensures day { (1 ≤ result.day) × (result.day ≤ 31) }
+{
+    let year = year_at(day);
+    let leap = is_leap(year);
+    let rest = day - year_start(year);
+    let month = month_at(leap, rest);
+    Civil { year, month, day: rest - month_start(leap, month) + 1 }
+}
+
+/// The day with this date, if the calendar has it.
+pub(crate) fn day_of(date: Civil) -> Option<u64>
+    ensures value { result ≡ specs.day_of date }
+    ensures near { elim result [ Some it ↦ it < 3652059 | None ↦ ⊤ ] }
+{
+    if date.year > 9998 || date.month < 1 || date.month > 12 || date.day < 1 || date.day > 31 { return None; }
+    let leap = is_leap(date.year);
+    let start = month_start(leap, date.month);
+    if start + date.day > month_start(leap, date.month + 1) { return None; }
+    Some(year_start(date.year) + start + date.day - 1)
+}
+
+/// The day with this date, in years as people count them.
+pub(crate) fn dated(year: u64, month: u64, day: u64) -> Option<u64>
+    ensures value { result ≡ specs.dated year month day }
+    ensures near { elim result [ Some it ↦ it < 3652059 | None ↦ ⊤ ] }
+{
+    if year == 0 { return None; }
+    day_of(Civil { year: year - 1, month, day })
+}
+
+// ---- Text
+
+fn two(value: u64) -> Vec<u8>
+    ensures { result ≡ specs.two value }
+{
+    let mut out = Vec::with_capacity(2);
+    out.push(b'0' + (value / 10 % 10) as u8);
+    out.push(b'0' + (value % 10) as u8);
+    out
+}
+
+/// YYYY-MM-DD
+fn day_bytes(day: u64) -> Vec<u8>
+    requires { day < 3652059 }
+    ensures { result ≡ specs.day_bytes day }
+{
+    let date = civil(day);
+    let mut out = two((date.year + 1) / 100);
+    out.extend_from_slice(&two((date.year + 1) % 100));
+    out.push(b'-');
+    out.extend_from_slice(&two(date.month));
+    out.push(b'-');
+    out.extend_from_slice(&two(date.day));
+    out
+}
+
+/// HH:MM:SS, with six more digits unless they are all zero.
+fn time_bytes(time: u64) -> Vec<u8>
+    ensures { result ≡ specs.time_bytes time }
+{
+    let seconds = time / 1000000;
+    let rest = time % 1000000;
+    let mut out = two(seconds / 3600);
+    out.push(b':');
+    out.extend_from_slice(&two(seconds % 3600 / 60));
+    out.push(b':');
+    out.extend_from_slice(&two(seconds % 60));
+    if rest == 0 { return out; }
+    out.push(b'.');
+    out.extend_from_slice(&two(rest / 10000));
+    out.extend_from_slice(&two(rest / 100 % 100));
+    out.extend_from_slice(&two(rest % 100));
+    out
+}
+
+pub(crate) fn date_text(value: i64) -> String
+    ensures { result ≡ specs.date_text value }
+{
+    spelling(&day_bytes(day_index(value)))
+}
+
+pub(crate) fn time_text(value: i64) -> String
+    ensures { result ≡ specs.time_text value }
+{
+    spelling(&stamp_bytes(tick_day(value), tick_time(value)))
+}
+
+fn stamp_bytes(day: u64, time: u64) -> Vec<u8>
+    requires { day < 3652059 }
+    ensures { result ≡ (specs.day_bytes day ++ [ 32 ]) ++ specs.time_bytes time }
+{
+    let mut out = day_bytes(day);
+    let clock = time_bytes(time);
+    out.push(b' ');
+    out.extend_from_slice(&clock);
+    out
+}
+
+fn digit_at(bytes: &[u8], at: usize) -> Option<u64>
+    ensures value { result ≡ specs.digit_at bytes.now at }
+    ensures near { elim result [ Some it ↦ it ≤ 9 | None ↦ ⊤ ] }
+{
+    match pick(bytes, at) {
+        Some(byte) => if *byte >= b'0' && *byte <= b'9' { Some((*byte - b'0') as u64) } else { None },
+        None => None,
+    }
+}
+
+/// The number that two digits in a row spell.
+fn two_at(bytes: &[u8], at: usize) -> Option<u64>
+    requires { at ≤ 1000 }
+    ensures value { result ≡ specs.two_at bytes.now at }
+    ensures near { elim result [ Some it ↦ it ≤ 99 | None ↦ ⊤ ] }
+{
+    let tens = digit_at(bytes, at)?;
+    let ones = digit_at(bytes, at + 1)?;
+    Some(tens * 10 + ones)
+}
+
+fn read_day(bytes: &[u8]) -> Option<u64>
+    ensures value { result ≡ specs.read_day bytes.now }
+    ensures near { elim result [ Some it ↦ it < 3652059 | None ↦ ⊤ ] }
+{
+    if bytes.len() != 10 || byte_at(bytes, 4) != b'-' || byte_at(bytes, 7) != b'-' { return None; }
+    let high = two_at(bytes, 0)?;
+    let low = two_at(bytes, 2)?;
+    let month = two_at(bytes, 5)?;
+    let day = two_at(bytes, 8)?;
+    dated(high * 100 + low, month, day)
+}
+
+/// Up to six digits after the decimal point, in microseconds.
+fn read_fraction(bytes: &[u8]) -> Option<u64>
+    ensures value { result ≡ specs.read_fraction bytes.now }
+    ensures near { elim result [ Some it ↦ it < 1000000 | None ↦ ⊤ ] }
+{
+    if bytes.is_empty() || bytes.len() > 6 { return None; }
+    let mut padded = Vec::with_capacity(12);
+    padded.extend_from_slice(bytes);
+    padded.extend_from_slice("000000".as_bytes());
+    let high = two_at(&padded, 0)?;
+    let middle = two_at(&padded, 2)?;
+    let low = two_at(&padded, 4)?;
+    Some(high * 10000 + middle * 100 + low)
+}
+
+/// HH:MM, then maybe :SS and a decimal point with up to six digits.
+fn read_time(bytes: &[u8]) -> Option<u64>
+    ensures value { result ≡ specs.read_time bytes.now }
+    ensures near { elim result [ Some it ↦ it < 86400000000 | None ↦ ⊤ ] }
+{
+    let hour = two_at(bytes, 0)?;
+    let minute = two_at(bytes, 3)?;
+    if hour > 23 || minute > 59 || byte_at(bytes, 2) != b':' { return None; }
+    let start = (hour * 3600 + minute * 60) * 1000000;
+    if bytes.len() == 5 { return Some(start); }
+    let second = two_at(bytes, 6)?;
+    if second > 59 || byte_at(bytes, 5) != b':' { return None; }
+    if bytes.len() == 8 { return Some(start + second * 1000000); }
+    if byte_at(bytes, 8) != b'.' { return None; }
+    let rest = read_fraction(between(bytes, 9, bytes.len()))?;
+    Some(start + second * 1000000 + rest)
+}
+
+/// Days since 1970-01-01, from YYYY-MM-DD with white space around it.
+pub(crate) fn read_date(text: &[u8]) -> Option<i64>
+    ensures { result ≡ specs.read_date text.now }
+{
+    let day = read_day(strip(text, true, true))?;
+    Some(day_value(day))
+}
+
+/// Microseconds since 1970-01-01, from a date, a space or T, a time and maybe Z.
+/// A date alone is its midnight.
+pub(crate) fn read_stamp(text: &[u8]) -> Option<i64>
+    ensures { result ≡ specs.read_stamp text.now }
+{
+    let all = strip(text, true, true);
+    let bytes = if all.len() > 10 && byte_at(all, all.len() - 1) == b'Z' { before(all, all.len() - 1) } else { all };
+    let day = read_day(before(bytes, 10))?;
+    if bytes.len() == 10 { return Some(tick_value(day, 0)); }
+    let mark = byte_at(bytes, 10);
+    if mark != b' ' && mark != b'T' { return None; }
+    let time = read_time(between(bytes, 11, bytes.len()))?;
+    Some(tick_value(day, time))
+}
+
+// ---- Parts
+
+/// The name of a part in EXTRACT or DATE_TRUNC, in any case.
+pub(crate) fn field_named(text: &[u8]) -> Option<Field>
+    ensures { result ≡ specs.field_named text.now }
+{
+    let name = spelling(&raised(text));
+    let name = name.as_str();
+    if same(name, "YEAR") { return Some(Field::Year); }
+    if same(name, "QUARTER") { return Some(Field::Quarter); }
+    if same(name, "MONTH") { return Some(Field::Month); }
+    if same(name, "WEEK") { return Some(Field::Week); }
+    if same(name, "DAY") { return Some(Field::Day); }
+    if same(name, "ISODOW") { return Some(Field::Weekday); }
+    if same(name, "DOY") { return Some(Field::YearDay); }
+    if same(name, "HOUR") { return Some(Field::Hour); }
+    if same(name, "MINUTE") { return Some(Field::Minute); }
+    if same(name, "SECOND") { return Some(Field::Second); }
+    if same(name, "EPOCH") { return Some(Field::Epoch); }
+    None
+}
+
+/// The ISO week of a day. A week belongs to the year that holds its Thursday.
+fn week_of(day: u64) -> u64
+    requires { day < 3652059 }
+    ensures value { result ≡ specs.week_of day }
+    ensures near { result ≤ 53 }
+{
+    // 9999-12-31 is a Friday, so its Thursday still lies in range.
+    let thursday = (day - day % 7 + 3).min(DAYS - 1);
+    (thursday - year_start(year_at(thursday))) / 7 + 1
+}
+
+/// One part of a day and the microseconds since it began.
+pub(crate) fn part(field: Field, day: u64, time: u64) -> i64
+    requires days { day < 3652059 }
+    requires times { time < 86400000000 }
+    ensures { result ≡ specs.part field day time }
+{
+    let date = civil(day);
+    let seconds = time / 1000000;
+    match field {
+        Field::Year => date.year as i64 + 1,
+        Field::Quarter => ((date.month - 1) / 3) as i64 + 1,
+        Field::Month => date.month as i64,
+        Field::Week => week_of(day) as i64,
+        Field::Day => date.day as i64,
+        Field::Weekday => (day % 7) as i64 + 1,
+        Field::YearDay => (day - year_start(year_at(day))) as i64 + 1,
+        Field::Hour => (seconds / 3600) as i64,
+        Field::Minute => (seconds % 3600 / 60) as i64,
+        Field::Second => (seconds % 60) as i64,
+        Field::Epoch => (day * 86400 + seconds) as i64 - 62_135_596_800,
+    }
+}
+
+/// The first day of the year, quarter, month or week that holds a day.
+pub(crate) fn floor_day(field: Field, day: u64) -> u64
+    requires { day < 3652059 }
+    ensures value { result ≡ specs.floor_day field day }
+    ensures near { result ≤ day }
+{
+    let year = year_at(day);
+    let start = year_start(year);
+    let leap = is_leap(year);
+    let month = month_at(leap, day - start);
+    match field {
+        Field::Year => start,
+        Field::Quarter => start + month_start(leap, (month - 1) / 3 * 3 + 1),
+        Field::Month => start + month_start(leap, month),
+        Field::Week => day - day % 7,
+        _ => day,
+    }
+}
+
+/// The start of the hour, minute or second that holds a time. Longer parts start at midnight.
+pub(crate) fn floor_time(field: Field, time: u64) -> u64
+    ensures value { result ≡ specs.floor_time field time }
+    ensures near { result ≤ time }
+{
+    match field {
+        Field::Hour => time - time % 3_600_000_000,
+        Field::Minute => time - time % 60_000_000,
+        Field::Second => time - time % 1_000_000,
+        _ => 0,
+    }
+}
+
+/// Whether DATE_TRUNC can cut to this part.
+pub(crate) fn is_unit(field: Field) -> bool
+    ensures { result ≡ specs.is_unit field }
+{
+    match field { Field::Weekday => false, Field::YearDay => false, Field::Epoch => false, _ => true }
+}
+
+pub(crate) fn field_number(it: Field) -> usize
+    ensures { result ≡ specs.field_number it }
+{
+    match it {
+        Field::Year => 0,
+        Field::Quarter => 1,
+        Field::Month => 2,
+        Field::Week => 3,
+        Field::Day => 4,
+        Field::Weekday => 5,
+        Field::YearDay => 6,
+        Field::Hour => 7,
+        Field::Minute => 8,
+        Field::Second => 9,
+        Field::Epoch => 10,
+    }
+}

@@ -9,6 +9,7 @@ from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.core.specs.Traits.Cmp use Ordering, bool_cmp, int_cmp, text_cmp
 from Rattle.query.types use Cell, Error, Kind, Problem
 from Rattle.query.types use cells-Item, cells-Truth, syntax-Binary, syntax-Unary
+from Rattle.query.specs.Dates use date_text, day_index, day_value, is_day, is_tick, read_date, read_stamp, tick_day, tick_value, time_text
 from Rattle.query.specs.Lexing use Text, byte_at, between, raised, read_float, rest, same, spelling, strip, whole, nearest
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
 from RattleIeee.Arithmetic use add, div, mul, sub
@@ -79,11 +80,28 @@ on_floats op x y =
   | syntax-Binary.Divide ↦ cond (eq b (maybe float_zero)) (Ok Cell.Null) (Ok (real (div binary64 a b)))
   | _ ↦ Err Problem.WrongKind ]
 
+-- A date this many days after 1970-01-01, if it lies in the years 1 through 9999.
+abbrev pub on_calendar : Option ℤ → Outcome
+on_calendar (Some n) = cond (is_day n) (Ok (Cell.Date n)) (Err Problem.Overflow)
+on_calendar None = Err Problem.Overflow
+
+abbrev pub days_moved : syntax-Binary → ℤ → ℤ → Outcome
+days_moved syntax-Binary.Add date days = on_calendar (Some (date +ℤ days))
+days_moved syntax-Binary.Subtract date days = on_calendar (Some (date -ℤ days))
+days_moved _ _ _ = Err Problem.WrongKind
+
+abbrev pub apart : syntax-Binary → ℤ → ℤ → Outcome
+apart syntax-Binary.Subtract a b = exact (a -ℤ b)
+apart _ _ _ = Err Problem.WrongKind
+
 abbrev pub calculate : syntax-Binary → Cell → Cell → Outcome
 calculate op (Cell.Int a) (Cell.Int b) = on_ints op a b
 calculate op (Cell.Float a) (Cell.Float b) = on_floats op a b
 calculate op (Cell.Int a) (Cell.Float b) = on_floats op (rounded a) b
 calculate op (Cell.Float a) (Cell.Int b) = on_floats op a (rounded b)
+calculate op (Cell.Date a) (Cell.Int b) = days_moved op a b
+calculate op (Cell.Int a) (Cell.Date b) = elim op [ syntax-Binary.Add ↦ days_moved syntax-Binary.Add b a | _ ↦ Err Problem.WrongKind ]
+calculate op (Cell.Date a) (Cell.Date b) = apart op a b
 calculate _ _ _ = Err Problem.WrongKind
 
 abbrev pub order_floats : Float → Float → Ordering
@@ -96,6 +114,8 @@ compare (Cell.Int a) (Cell.Float b) = Some (order_floats (rounded a) b)
 compare (Cell.Float a) (Cell.Int b) = Some (order_floats a (rounded b))
 compare (Cell.Text a) (Cell.Text b) = Some (text_cmp a b)
 compare (Cell.Bool a) (Cell.Bool b) = Some (bool_cmp a b)
+compare (Cell.Date a) (Cell.Date b) = Some (int_cmp a b)
+compare (Cell.Timestamp a) (Cell.Timestamp b) = Some (int_cmp a b)
 compare _ _ = None
 
 abbrev pub passes : syntax-Binary → Ordering → Bool
@@ -127,6 +147,8 @@ show (Cell.Bool it) = cond it [ 116, 114, 117, 101 ] [ 102, 97, 108, 115, 101 ]
 show (Cell.Int it) = of_integer it
 show (Cell.Float it) = float_text binary64 (to_bits binary64 it)
 show (Cell.Text it) = it
+show (Cell.Date it) = date_text it
+show (Cell.Timestamp it) = time_text it
 
 abbrev pub joined : Text → Text → Text
 joined a b = spelling (a ++ b)
@@ -312,6 +334,7 @@ to_int (Cell.Bool it) = Some (cond it (pos 1) (pos 0))
 to_int (Cell.Int it) = Some it
 to_int (Cell.Float it) = truncated it
 to_int (Cell.Text it) = read_int it
+to_int _ = None
 
 abbrev pub to_float : Cell → Option Float
 to_float Cell.Null = None
@@ -319,6 +342,7 @@ to_float (Cell.Bool it) = Some (cond it (rounded (pos 1)) float_zero)
 to_float (Cell.Int it) = Some (rounded it)
 to_float (Cell.Float it) = Some it
 to_float (Cell.Text it) = read_float it
+to_float _ = None
 
 abbrev pub to_bool : Cell → Option Bool
 to_bool Cell.Null = None
@@ -326,6 +350,26 @@ to_bool (Cell.Bool it) = Some it
 to_bool (Cell.Int it) = Some (not (eqb_ℤ it (pos 0)))
 to_bool (Cell.Float it) = Some (not (eq it float_zero))
 to_bool (Cell.Text it) = read_bool it
+to_bool _ = None
+
+abbrev pub to_date : Cell → Option ℤ
+to_date (Cell.Date it) = Some it
+to_date (Cell.Timestamp it) = Some (day_value (tick_day it))
+to_date (Cell.Text it) = read_date it
+to_date _ = None
+
+-- A date becomes its midnight.
+abbrev pub to_stamp : Cell → Option ℤ
+to_stamp (Cell.Date it) = Some (tick_value (day_index it) 0)
+to_stamp (Cell.Timestamp it) = Some it
+to_stamp (Cell.Text it) = read_stamp it
+to_stamp _ = None
+
+-- Whether a date or time lies in the years 1 through 9999. Other cells always pass.
+abbrev pub in_range : Cell → Bool
+in_range (Cell.Date it) = is_day it
+in_range (Cell.Timestamp it) = is_tick it
+in_range _ = true
 
 abbrev pub cell_or : {A : Type 0} → (A → Cell) → Option A → Outcome
 cell_or make (Some it) = Ok (make it)
@@ -336,7 +380,9 @@ cast cell kind = cond (is_null cell) (Ok Cell.Null) (elim kind [
     Kind.Int ↦ cell_or Cell.Int (to_int cell)
   | Kind.Float ↦ cell_or (λ it. real (maybe it)) (to_float cell)
   | Kind.Bool ↦ cell_or Cell.Bool (to_bool cell)
-  | Kind.Text ↦ Ok (Cell.Text (show cell)) ])
+  | Kind.Text ↦ Ok (Cell.Text (show cell))
+  | Kind.Date ↦ cell_or Cell.Date (to_date cell)
+  | Kind.Timestamp ↦ cell_or Cell.Timestamp (to_stamp cell) ])
 
 abbrev pub casted : cells-Item → Kind → ℕ → cells-Item
 casted item kind at = on_known item (λ cell. give (cast cell kind) at)

@@ -40,12 +40,23 @@ Every table's rows and columns are checked before a query uses the table.
 | `Column::floats(name, values)` | From a `Vec<Option<f64>>`. |
 | `Column::texts(name, values)` | From a `Vec<Option<String>>`. |
 | `Column::bools(name, values)` | From a `Vec<Option<bool>>`. |
-| `name`, `kind`, `cells` | Public fields. `kind` is `Kind::Int`, `Float`, `Text` or `Bool`. |
+| `Column::dates(name, values)` | From a `Vec<Option<i64>>` of days since 1970-01-01. On `main`. |
+| `Column::timestamps(name, values)` | From a `Vec<Option<i64>>` of microseconds since 1970-01-01 in UTC. On `main`. |
+| `name`, `kind`, `cells` | Public fields. `kind` is `Kind::Int`, `Float`, `Text`, `Bool`, `Date` or `Timestamp`. |
 
 ## Cell
 
-`Cell` is `Null`, `Bool(bool)`, `Int(i64)`, `Float(f64)` or `Text(String)`.
+`Cell` is `Null`, `Bool(bool)`, `Int(i64)`, `Float(f64)`, `Text(String)`,
+`Date(i64)` or `Timestamp(i64)`.
 `to_text()` gives the value as text, with `NULL` for null.
+
+| Call | Result |
+| --- | --- |
+| `Cell::date(year, month, day)` | A date in the years 1 through 9999, or `None` if the calendar lacks it. |
+| `Cell::timestamp(year, month, day, microseconds)` | A UTC time this long after the day begins, or `None`. |
+
+A date or time outside those years is `BadTable` in a table and `Overflow` in a
+parameter.
 
 On `main`, queries read a NaN in a float column or a `Cell::Float` parameter
 as a null of kind `Float`. The input cells keep their original values.
@@ -76,7 +87,8 @@ Positive and negative infinity remain numbers.
 | `RowCount` | A subquery used as one value that returned several rows. |
 | `MissingParameter` | A `?` without a value. |
 | `Limit` | A negative or noninteger limit or offset, including offsets in [`LAG` and `LEAD`](docs/README.md#previous-and-next-values). |
-| `Overflow` | An integer result that doesn't fit in 64 bits. |
-| `Cast` | Text or a number that doesn't fit the kind it is cast to. |
+| `Overflow` | An integer result that doesn't fit in 64 bits, or a date outside the years 1 through 9999. |
+| `Cast` | Text or a number that doesn't fit the kind it is cast to, such as `DATE '2023-02-29'`. |
 | `TooManyRows` | A join with more pairs than the query may look at. |
-| `BadTable` | A table whose columns differ in length, or hold a cell of another kind. |
+| `BadTable` | A table whose columns differ in length, or hold a cell of another kind or a date outside the years 1 through 9999. |
+| `UnknownPart` | A part that [`EXTRACT` or `DATE_TRUNC`](docs/README.md#dates-and-times) doesn't have. |

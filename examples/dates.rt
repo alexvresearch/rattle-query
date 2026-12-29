@@ -1,0 +1,51 @@
+//! Invoices by month and how late they are, written as JSON.
+
+use query::{Cell, Column, Statement, Table};
+
+/// A match on every kind of cell. Before 0.3.0 the last two didn't exist.
+fn json(cell: &Cell) -> String {
+    match cell {
+        Cell::Null => "null".to_string(),
+        Cell::Bool(it) => format!("{it}"),
+        Cell::Int(it) => format!("{it}"),
+        Cell::Float(it) => format!("{it}"),
+        Cell::Text(it) => format!("{it:?}"),
+        Cell::Date(_) => format!("\"{}\"", cell.to_text()),
+        Cell::Timestamp(_) => format!("\"{}\"", cell.to_text()),
+    }
+}
+
+fn day(year: u64, month: u64, day: u64) -> Option<i64> {
+    match Cell::date(year, month, day) { Some(Cell::Date(it)) => Some(it), _ => None }
+}
+
+fn main() {
+    let invoices = [Table::new("invoices", vec![
+        Column::ints("id", vec![Some(1), Some(2), Some(3), Some(4)]),
+        Column::dates("due", vec![day(2028, 1, 31), day(2028, 2, 29), day(2028, 2, 10), None]),
+        Column::ints("cents", vec![Some(4200), Some(1250), Some(900), Some(75)]),
+    ])];
+    let months = Statement::parse(
+        "SELECT DATE_TRUNC('month', due) AS month, SUM(cents) AS cents FROM invoices
+         WHERE due < DATE '2028-03-01' GROUP BY DATE_TRUNC('month', due) ORDER BY month"
+    ).unwrap();
+    let late = Statement::parse(
+        "SELECT id, due, ? - due AS days, EXTRACT(QUARTER FROM due) AS quarter FROM invoices WHERE due + 14 < ? ORDER BY due"
+    ).unwrap();
+    let today = Cell::date(2028, 3, 1).unwrap();
+    let answers = [
+        months.run(&invoices, &[], 100).unwrap(),
+        late.run(&invoices, &[today.clone(), today], 100).unwrap(),
+    ];
+    for answer in &answers {
+        for row in 0..answer.len() {
+            let mut line = String::new();
+            for column in &answer.columns {
+                let start = if line.is_empty() { "{" } else { ", " };
+                let field = format!("{start}{:?}: {}", column.name, json(&column.cells[row]));
+                line.push_str(field.as_str());
+            }
+            println!("{line}}}");
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! The named functions.
 
 use crate::cells::{Item, after_any, after_byte, after_char, first_reached, flag, char_size, compare, concat, give, is_null, known, maybe, real};
+use crate::dates;
 use crate::lexer::{between, go, pick, raise, raised, spelling, strip};
 use crate::syntax::Function;
 use crate::{Cell, Error, Kind, Problem};
@@ -22,6 +23,7 @@ pub(crate) fn accepts(function: Function, count: usize) -> bool
         Function::EscapedLike => count == 3,
         Function::EscapedILike => count == 3,
         Function::Instr => count == 2,
+        Function::DateTrunc => count == 2,
         Function::NullIf => count == 2,
         Function::Replace => count == 3,
         Function::Round => count == 1,
@@ -171,6 +173,35 @@ fn on_int(function: Function, value: i64) -> Result<Cell, Problem>
     }
 }
 
+/// A part of a day and the microseconds since it began.
+fn on_moment(function: Function, day: u64, time: u64) -> Result<Cell, Problem>
+    requires days { day < 3652059 }
+    requires times { time < 86400000000 }
+    ensures { result ≡ specs.on_moment function day time }
+{
+    match function {
+        Function::Extract(field) => Ok(Cell::Int(dates::part(field, day, time))),
+        _ => Err(Problem::WrongKind),
+    }
+}
+
+/// The start of the year, month, hour or other part that holds a date or time.
+fn date_trunc(cells: &[&Cell]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.date_trunc cells.now }
+{
+    let (Some(Cell::Text(name)), Some(value)) = (cell_of(cells, 0), cell_of(cells, 1)) else { return Err(Problem::WrongKind); };
+    let Some(field) = dates::field_named(name.as_bytes()) else { return Err(Problem::UnknownPart); };
+    if !dates::is_unit(field) { return Err(Problem::UnknownPart); }
+    match value {
+        Cell::Date(it) => Ok(Cell::Date(dates::day_value(dates::floor_day(field, dates::day_index(*it))))),
+        Cell::Timestamp(it) => {
+            let day = dates::floor_day(field, dates::tick_day(*it));
+            Ok(Cell::Timestamp(dates::tick_value(day, dates::floor_time(field, dates::tick_time(*it)))))
+        }
+        _ => Err(Problem::WrongKind),
+    }
+}
+
 /// A function of one value, which gives null for null.
 fn single(function: Function, cell: &Cell) -> Result<Cell, Problem>
     ensures { result ≡ specs.single function cell.now }
@@ -180,6 +211,8 @@ fn single(function: Function, cell: &Cell) -> Result<Cell, Problem>
         Cell::Int(it) => on_int(function, *it),
         Cell::Float(it) => on_float(function, *it),
         Cell::Text(it) => on_text(function, it.as_bytes()),
+        Cell::Date(it) => on_moment(function, dates::day_index(*it), 0),
+        Cell::Timestamp(it) => on_moment(function, dates::tick_day(*it), dates::tick_time(*it)),
         Cell::Bool(_) => Err(Problem::WrongKind),
     }
 }
@@ -408,6 +441,7 @@ fn on_arguments(function: Function, cells: &[&Cell]) -> Result<Cell, Problem>
         Function::EscapedLike => escaped(cells, false),
         Function::EscapedILike => escaped(cells, true),
         Function::Instr => instr(cells),
+        Function::DateTrunc => date_trunc(cells),
         Function::Substr => substr(cells),
         Function::Replace => replace(cells),
         Function::Trim => trim(function, cells, true, true),
@@ -460,6 +494,15 @@ pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Optio
         Function::Trim => texts(kinds, Kind::Text),
         Function::LTrim => texts(kinds, Kind::Text),
         Function::RTrim => texts(kinds, Kind::Text),
+        Function::DateTrunc => {
+            is_or_null(kind_at(kinds, 0), Kind::Text)?;
+            is_moment(kind_at(kinds, 1))?;
+            Ok(kind_at(kinds, 1))
+        }
+        Function::Extract(_) => {
+            is_moment(kind_at(kinds, 0))?;
+            Ok(Some(Kind::Int))
+        }
         Function::Sqrt => {
             let _ = numeric(kind_at(kinds, 0))?;
             Ok(Some(Kind::Float))
@@ -515,7 +558,20 @@ pub(crate) fn numeric(kind: Option<Kind>) -> Result<Option<Kind>, Problem>
     match kind {
         Some(Kind::Bool) => Err(Problem::WrongKind),
         Some(Kind::Text) => Err(Problem::WrongKind),
+        Some(Kind::Date) => Err(Problem::WrongKind),
+        Some(Kind::Timestamp) => Err(Problem::WrongKind),
         other => Ok(other),
+    }
+}
+
+fn is_moment(kind: Option<Kind>) -> Result<(), Problem>
+    ensures { result ≡ specs.is_moment kind }
+{
+    match kind {
+        Some(Kind::Date) => Ok(()),
+        Some(Kind::Timestamp) => Ok(()),
+        Some(_) => Err(Problem::WrongKind),
+        None => Ok(()),
     }
 }
 

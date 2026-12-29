@@ -39,10 +39,14 @@ real-kind (Cell.Float _) Kind.Float _ _ = refl
 real-kind (Cell.Float _) Kind.Int bad _ = absurd (grind only bad)
 real-kind (Cell.Float _) Kind.Text bad _ = absurd (grind only bad)
 real-kind (Cell.Float _) Kind.Bool bad _ = absurd (grind only bad)
+real-kind (Cell.Float _) Kind.Date bad _ = absurd (grind only bad)
+real-kind (Cell.Float _) Kind.Timestamp bad _ = absurd (grind only bad)
 real-kind Cell.Null _ _ bad = absurd (grind only bad)
 real-kind (Cell.Int _) _ _ bad = absurd (grind only bad)
 real-kind (Cell.Text _) _ _ bad = absurd (grind only bad)
 real-kind (Cell.Bool _) _ _ bad = absurd (grind only bad)
+real-kind (Cell.Date _) _ _ bad = absurd (grind only bad)
+real-kind (Cell.Timestamp _) _ _ bad = absurd (grind only bad)
 
 plain-real : (cell : Cell) → is_real {𝓁} (plain {𝓁} cell) ≡ true → is_real {𝓁} cell ≡ true
 plain-real (Cell.Float _) _ = refl
@@ -50,6 +54,8 @@ plain-real Cell.Null bad = bad
 plain-real (Cell.Int _) bad = bad
 plain-real (Cell.Text _) bad = bad
 plain-real (Cell.Bool _) bad = bad
+plain-real (Cell.Date _) bad = bad
+plain-real (Cell.Timestamp _) bad = bad
 
 null-is : (cell : Cell) → is_null cell ≡ true → cell ≡ Cell.Null
 null-is Cell.Null _ = refl
@@ -57,6 +63,8 @@ null-is (Cell.Float _) bad = absurd (grind only bad)
 null-is (Cell.Int _) bad = absurd (grind only bad)
 null-is (Cell.Text _) bad = absurd (grind only bad)
 null-is (Cell.Bool _) bad = absurd (grind only bad)
+null-is (Cell.Date _) bad = absurd (grind only bad)
+null-is (Cell.Timestamp _) bad = absurd (grind only bad)
 
 abbrev pub Sound : List binder-Place → Type 0
 Sound places = (i : ℕ) (place : binder-Place) → get_elem? places i ≡ Some place → is_sound place.table.now ≡ true
@@ -372,6 +380,8 @@ mod _ (env : rows-Env) (row other : ℕ) (own : binder-Place)
           nothing-equal (Cell.Float _) bad = grind only bad
           nothing-equal (Cell.Text _) bad = grind only bad
           nothing-equal (Cell.Bool _) bad = grind only bad
+          nothing-equal (Cell.Date _) bad = grind only bad
+          nothing-equal (Cell.Timestamp _) bad = grind only bad
       flip (Cell.Int _) Cell.Null bad = absurd (grind only bad)
       flip (Cell.Int _) (Cell.Text _) bad = absurd (grind only bad)
       flip (Cell.Int _) (Cell.Bool _) bad = absurd (grind only bad)
@@ -383,6 +393,28 @@ mod _ (env : rows-Env) (row other : ℕ) (own : binder-Place)
       flip (Cell.Text _) (Cell.Float _) bad = absurd (grind only bad)
       flip (Cell.Text _) (Cell.Bool _) bad = absurd (grind only bad)
       flip (Cell.Bool _) Cell.Null bad = absurd (grind only bad)
+      flip (Cell.Date a) (Cell.Date b) is = grind (auto, is)
+      flip (Cell.Date _) Cell.Null bad = absurd (grind only bad)
+      flip (Cell.Date _) (Cell.Int _) bad = absurd (grind only bad)
+      flip (Cell.Date _) (Cell.Float _) bad = absurd (grind only bad)
+      flip (Cell.Date _) (Cell.Text _) bad = absurd (grind only bad)
+      flip (Cell.Date _) (Cell.Bool _) bad = absurd (grind only bad)
+      flip (Cell.Date _) (Cell.Timestamp _) bad = absurd (grind only bad)
+      flip (Cell.Int _) (Cell.Date _) bad = absurd (grind only bad)
+      flip (Cell.Float _) (Cell.Date _) bad = absurd (grind only bad)
+      flip (Cell.Text _) (Cell.Date _) bad = absurd (grind only bad)
+      flip (Cell.Bool _) (Cell.Date _) bad = absurd (grind only bad)
+      flip (Cell.Timestamp a) (Cell.Timestamp b) is = grind (auto, is)
+      flip (Cell.Timestamp _) Cell.Null bad = absurd (grind only bad)
+      flip (Cell.Timestamp _) (Cell.Int _) bad = absurd (grind only bad)
+      flip (Cell.Timestamp _) (Cell.Float _) bad = absurd (grind only bad)
+      flip (Cell.Timestamp _) (Cell.Text _) bad = absurd (grind only bad)
+      flip (Cell.Timestamp _) (Cell.Bool _) bad = absurd (grind only bad)
+      flip (Cell.Timestamp _) (Cell.Date _) bad = absurd (grind only bad)
+      flip (Cell.Int _) (Cell.Timestamp _) bad = absurd (grind only bad)
+      flip (Cell.Float _) (Cell.Timestamp _) bad = absurd (grind only bad)
+      flip (Cell.Text _) (Cell.Timestamp _) bad = absurd (grind only bad)
+      flip (Cell.Bool _) (Cell.Timestamp _) bad = absurd (grind only bad)
       flip (Cell.Bool _) (Cell.Int _) bad = absurd (grind only bad)
       flip (Cell.Bool _) (Cell.Float _) bad = absurd (grind only bad)
       flip (Cell.Bool _) (Cell.Text _) bad = absurd (grind only bad)
@@ -486,6 +518,8 @@ mod _ (env : rows-Env) (row other : ℕ) (own : binder-Place)
           each-op (syntax-Op.Call syntax-Function.Abs _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call syntax-Function.Ceil _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call syntax-Function.Concat _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call syntax-Function.DateTrunc _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call (syntax-Function.Extract _) _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call syntax-Function.Floor _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call syntax-Function.Greatest _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call syntax-Function.Least _) _ _ _ = λ _. tt

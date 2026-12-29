@@ -33,6 +33,8 @@ rank (Cell.Int it) order = ranked (keys-Value.Int it) order.descending
 rank (Cell.Float it) order = cond (nan it) (cond order.nulls_first keys-Rank.NullFirst keys-Rank.NullLast)
   (ranked (keys-Value.Float (float_place it)) order.descending)
 rank (Cell.Text it) order = ranked (keys-Value.Text (record { now = it })) order.descending
+rank (Cell.Date it) order = ranked (keys-Value.Int it) order.descending
+rank (Cell.Timestamp it) order = ranked (keys-Value.Int it) order.descending
 
 abbrev pub order_at : List keys-Direction → ℕ → keys-Direction
 order_at orders place = elim (get_elem? orders place) [

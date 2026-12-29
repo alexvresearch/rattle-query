@@ -51,6 +51,8 @@ agrees (Cell.Int (negsuc _) ∷ _) _ _ _ _ _ _ _ bad = absurd (grind (auto, bad)
 agrees (Cell.Text _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
 agrees (Cell.Float _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
 agrees (Cell.Bool _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+agrees (Cell.Date _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+agrees (Cell.Timestamp _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
 
 -- No key equals a negative integer.
 below : (choices : List Cell) (flags : List Bool) (unknown : Bool)
@@ -68,6 +70,8 @@ below (Cell.Int (negsuc _) ∷ _) _ _ _ _ _ _ _ bad = absurd (grind (auto, bad))
 below (Cell.Text _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
 below (Cell.Float _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
 below (Cell.Bool _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+below (Cell.Date _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
+below (Cell.Timestamp _ ∷ _) _ _ _ _ _ _ _ bad = absurd (grind only bad)
 
 take-take : {A : Type 0} (n m : ℕ) (xs : List A) → n ≤ m → take n (take m xs) ≡ take n xs
 take-take zero _ _ _ = refl
@@ -278,6 +282,8 @@ numbers-scan (Cell.Int m ∷ rest) seen unknown value n at cache key rising buil
 numbers-scan (Cell.Text _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
 numbers-scan (Cell.Float _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
 numbers-scan (Cell.Bool _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+numbers-scan (Cell.Date _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+numbers-scan (Cell.Timestamp _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
 
 fused : (seen : Entries (RefValue Text)) → map (λ (it : RefValue Text). it.now) (viewed (λ it. it) seen) ≡ viewed (λ (it : RefValue Text). it.now) seen
 fused [] = refl
@@ -305,6 +311,8 @@ texts-scan (Cell.Text m ∷ rest) seen unknown value n at cache key rising built
 texts-scan (Cell.Int _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
 texts-scan (Cell.Float _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
 texts-scan (Cell.Bool _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+texts-scan (Cell.Date _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
+texts-scan (Cell.Timestamp _ ∷ _) _ _ _ _ _ _ _ _ bad = absurd (grind only bad)
 
 -- With each kind of index, and any value, the answer is the scan's.
 by-flags : (value : cells-Item) (cell : Cell) (choices : List Cell) (at : ℕ) (cache : Flagged) →
@@ -319,6 +327,8 @@ by-flags value (Cell.Int (negsuc n)) choices at cache key built =
 by-flags value (Cell.Text _) choices at cache key _ = grind (auto, key)
 by-flags value (Cell.Float _) choices at cache key _ = grind (auto, key)
 by-flags value (Cell.Bool _) choices at cache key _ = grind (auto, key)
+by-flags value (Cell.Date _) choices at cache key _ = grind (auto, key)
+by-flags value (Cell.Timestamp _) choices at cache key _ = grind (auto, key)
 by-flags value Cell.Null choices at cache key _ = grind (auto, key)
 
 by-numbers : (value : cells-Item) (cell : Cell) (choices : List Cell) (at : ℕ) (cache : List ℤ × Bool) →
@@ -332,6 +342,8 @@ by-numbers value (Cell.Int n) choices at cache key built =
 by-numbers value (Cell.Text _) choices at cache key _ = grind (auto, key)
 by-numbers value (Cell.Float _) choices at cache key _ = grind (auto, key)
 by-numbers value (Cell.Bool _) choices at cache key _ = grind (auto, key)
+by-numbers value (Cell.Date _) choices at cache key _ = grind (auto, key)
+by-numbers value (Cell.Timestamp _) choices at cache key _ = grind (auto, key)
 by-numbers value Cell.Null choices at cache key _ = grind (auto, key)
 
 by-texts : (value : cells-Item) (cell : Cell) (choices : List Cell) (at : ℕ) (cache : List Text × Bool) →
@@ -345,6 +357,8 @@ by-texts value (Cell.Text n) choices at cache key built =
 by-texts value (Cell.Int _) choices at cache key _ = grind (auto, key)
 by-texts value (Cell.Float _) choices at cache key _ = grind (auto, key)
 by-texts value (Cell.Bool _) choices at cache key _ = grind (auto, key)
+by-texts value (Cell.Date _) choices at cache key _ = grind (auto, key)
+by-texts value (Cell.Timestamp _) choices at cache key _ = grind (auto, key)
 by-texts value Cell.Null choices at cache key _ = grind (auto, key)
 
 pub membership-agrees : (value : cells-Item) (choices : List Cell) (at : ℕ) →

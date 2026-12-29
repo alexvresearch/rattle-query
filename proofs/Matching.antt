@@ -132,6 +132,8 @@ pub known-view : (cell : Cell) → known (view cell) ≡ Ok (plain cell)
 known-view (Cell.Float it) = grind auto
 known-view Cell.Null = refl
 known-view (Cell.Bool _) = refl
+known-view (Cell.Date _) = refl
+known-view (Cell.Timestamp _) = refl
 known-view (Cell.Int _) = refl
 known-view (Cell.Text _) = refl
 
@@ -139,6 +141,8 @@ pub plain-rank : (cell : Cell) (floating : Bool) → join_rank (plain cell) floa
 plain-rank (Cell.Float it) floating = grind auto
 plain-rank Cell.Null _ = refl
 plain-rank (Cell.Bool _) _ = refl
+plain-rank (Cell.Date _) _ = refl
+plain-rank (Cell.Timestamp _) _ = refl
 plain-rank (Cell.Int _) _ = refl
 plain-rank (Cell.Text _) _ = refl
 
@@ -146,6 +150,8 @@ pub plain-twice : (cell : Cell) → plain (plain cell) ≡ plain cell
 plain-twice (Cell.Float it) = grind auto
 plain-twice Cell.Null = refl
 plain-twice (Cell.Bool _) = refl
+plain-twice (Cell.Date _) = refl
+plain-twice (Cell.Timestamp _) = refl
 plain-twice (Cell.Int _) = refl
 plain-twice (Cell.Text _) = refl
 
@@ -153,6 +159,8 @@ pub null-rank : (cell : Cell) (floating : Bool) → is_null_rank (join_rank cell
 null-rank (Cell.Float it) floating = grind auto
 null-rank Cell.Null _ = refl
 null-rank (Cell.Bool _) _ = refl
+null-rank (Cell.Date _) _ = refl
+null-rank (Cell.Timestamp _) _ = refl
 null-rank (Cell.Int _) true = refl
 null-rank (Cell.Int _) false = refl
 null-rank (Cell.Text _) _ = refl
@@ -215,3 +223,25 @@ equal-ranks (Cell.Bool _) Cell.Null _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Bool _) (Cell.Int _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Bool _) (Cell.Float _) _ _ _ bad _ _ = absurd (grind only bad)
 equal-ranks (Cell.Bool _) (Cell.Text _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Date a) (Cell.Date b) _ _ _ is _ _ = grind only is
+equal-ranks (Cell.Date _) Cell.Null _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Date _) (Cell.Int _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Date _) (Cell.Float _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Date _) (Cell.Text _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Date _) (Cell.Bool _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Date _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Int _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Float _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Text _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Bool _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Timestamp a) (Cell.Timestamp b) _ _ _ is _ _ = grind only is
+equal-ranks (Cell.Timestamp _) Cell.Null _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Timestamp _) (Cell.Int _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Timestamp _) (Cell.Float _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Timestamp _) (Cell.Text _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Timestamp _) (Cell.Bool _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Timestamp _) (Cell.Date _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Int _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Float _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Text _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)
+equal-ranks (Cell.Bool _) (Cell.Timestamp _) _ _ _ bad _ _ = absurd (grind only bad)

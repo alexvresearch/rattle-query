@@ -25,6 +25,7 @@ programs. Give it tables and a `SELECT`, and it returns a table.
 - **Subqueries**: `WITH`, `IN`, `EXISTS`, in `FROM` and as one value
 - **Sets**: `UNION`, `INTERSECT` and `EXCEPT`, each with or without `ALL`
 - **Expressions**: `CASE`, `CAST`, `LIKE`, `BETWEEN`, `IS DISTINCT FROM` and [scalar functions](docs/README.md#functions)
+- [**Dates and UTC times**](docs/README.md#dates-and-times) with `EXTRACT`, `DATE_TRUNC` and day arithmetic
 - **Values** in place of each `?`, so text from a user never becomes SQL
 - **Errors** with the byte in the SQL text where the problem shows
 
@@ -79,6 +80,7 @@ Rome  2  8
 | [subqueries.rt](examples/subqueries.rt) | `WITH`, and a value from another query |
 | [parameters.rt](examples/parameters.rt) | Parse once and run with other values |
 | [readings.rt](examples/readings.rt) | Compare each sensor with earlier readings at two different offsets |
+| [dates.rt](examples/dates.rt) | Totals by month and late invoices, as JSON |
 | [errors.rt](examples/errors.rt) | What went wrong, and where in the SQL text |
 | [dataframe](examples/dataframe/main.rt) | SQL on a [DataFrame](https://github.com/alexvresearch/rattle-dataframe) batch |
 | [Meter readings](examples/dataframe/readings/README.md) | Compare CSV, Parquet and in-memory data across a repeated local hour |
@@ -110,7 +112,7 @@ The second run binds `Cell::Int(1)` and checks that only Ada and Ben remain.
 The last argument to `run` limits the number of row pairs examined.
 
 The [adapter](examples/dataframe/adapter.rt) shared by the two examples
-copies four nullable column types in both directions.
+copies six nullable column types in both directions.
 
 | DataFrame | Query |
 | --- | --- |
@@ -118,6 +120,8 @@ copies four nullable column types in both directions.
 | `Float64` | `Kind::Float` |
 | `Utf8` | `Kind::Text` |
 | `Boolean` | `Kind::Bool` |
+| `Date32` | `Kind::Date` |
+| `Timestamp(Microsecond, Utc)` | `Kind::Timestamp` |
 
 `None` maps to SQL `NULL` and back. Query also [reads NaN as null](API.md#cell).
 The example checks a `SELECT *` round trip including names, column order,

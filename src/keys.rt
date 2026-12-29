@@ -59,6 +59,8 @@ pub(crate) fn rank<'a>(cell: &'a Cell, order: Direction) -> Rank<'a>
             ranked(Value::Float(float_place(*it)), order.descending)
         }
         Cell::Text(it) => ranked(Value::Text(it.as_str()), order.descending),
+        Cell::Date(it) => ranked(Value::Int(*it), order.descending),
+        Cell::Timestamp(it) => ranked(Value::Int(*it), order.descending),
     }
 }
 
