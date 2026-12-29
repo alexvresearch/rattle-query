@@ -1,0 +1,391 @@
+-- A window visits every row exactly once, and a partition is all the rows
+-- that tie on its key, in the order in which they came.
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, Result, Some, None, Option
+mod Partitions {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use IsTotalOrder, Ordering, is_eq
+from Rattle.std.specs.Collections.BTree use Ascends, Each, altered, lookup
+from Rattle.query.crate.proofs.Rankings use partition-ranks, reference, score, writes
+from Rattle.query.crate.proofs.Orders use same-order
+from Rattle.query.contracts {𝓁} use keys-Rank-impl-Ord-members
+from Rattle.core.specs.Lemmas.Traits.Cmp use list_total
+from Rattle.query.specs use
+  Groups, Index, Key, against, all, buckets, buckets_from, cells_of, chosen_cells, count_from, filed, grouped, groups_of, joined_rows, key_cmp,
+  rank_cmp, rank_groups, rank_parts, row_key, row_keys, then_ok, rows_at, rows_of, sorted, window_cell, window_from, window_parts
+from Rattle.query.types use Cell, Column-Type, keys-Direction, runner-WindowValue, syntax-Ranking
+from RattleOwnership.References use RefValue
+from native.Bool use ltb
+from native.List use get_elem?, length, set
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc, map
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- With any weight for each row. Two lists that weigh the same under every
+-- weight hold the same rows, each as often.
+abbrev pub weigh : (ℕ → ℕ) → List ℕ → ℕ
+weigh _ [] = 0
+weigh f (row ∷ rest) = f row + weigh f rest
+
+weigh-join : (f : ℕ → ℕ) (xs ys : List ℕ) → weigh f (xs ++ ys) ≡ weigh f xs + weigh f ys
+weigh-join _ [] _ = grind auto
+weigh-join f (x ∷ xs) ys = let rest = weigh-join f xs ys in grind (auto, rest)
+
+weigh-same : (f g : ℕ → ℕ) → ((i : ℕ) → f i ≡ g i) → (xs : List ℕ) → weigh f xs ≡ weigh g xs
+weigh-same _ _ _ [] = refl
+weigh-same f g same (x ∷ xs) = let here = same x in let rest = weigh-same f g same xs in grind (auto, here, rest)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) where
+  abbrev flat : Index K → List ℕ
+  flat index = joined_rows cmp (rows_of cmp index)
+
+  passed : (key : K) (row : ℕ) (first : RefValue K × List ℕ) (rest : Index K) → cmp key first.0.now ≡ Ordering.Greater →
+    filed cmp key row (first ∷ rest) ≡ first ∷ filed cmp key row rest
+  passed key row first rest is = go (lookup (against cmp key) rest) refl
+    where
+      go : (it : Option (List ℕ)) → lookup (against cmp key) rest ≡ it →
+        filed cmp key row (first ∷ rest) ≡ first ∷ filed cmp key row rest
+      go None at = grind (auto, is, at)
+      go (Some _) at = grind (auto, is, at)
+
+  weigh-filed : (f : ℕ → ℕ) (key : K) (row : ℕ) (index : Index K) →
+    weigh f (flat (filed cmp key row index)) ≡ f row + weigh f (flat index)
+  weigh-filed _ _ _ [] = grind auto
+  weigh-filed f key row (first ∷ rest) = go (cmp key first.0.now) refl (weigh-filed f key row rest)
+    where
+      go : (it : Ordering) → cmp key first.0.now ≡ it → weigh f (flat (filed cmp key row rest)) ≡ f row + weigh f (flat rest) →
+        weigh f (flat (filed cmp key row (first ∷ rest))) ≡ f row + weigh f (flat (first ∷ rest))
+      go Ordering.Less is _ = grind (auto, is)
+      go Ordering.Equal is _ =
+        let added = weigh-join f (first.1 ++ [ row ]) (flat rest) in
+        let inner = weigh-join f first.1 [ row ] in
+        let whole = weigh-join f first.1 (flat rest) in
+        grind (auto, is, added, inner, whole)
+      go Ordering.Greater is next =
+        let step = passed key row first rest is in
+        let added = weigh-join f first.1 (flat (filed cmp key row rest)) in
+        let whole = weigh-join f first.1 (flat rest) in
+        grind (auto, step, added, whole, next)
+
+  weigh-buckets : (f : ℕ → ℕ) (keys : List K) (row : ℕ) (index : Index K) →
+    weigh f (flat (buckets_from cmp (all keys) row index)) ≡ weigh f (flat index) + weigh f (count_from row (length keys))
+  weigh-buckets _ [] _ _ = grind auto
+  weigh-buckets f (key ∷ rest) row index =
+    let next = weigh-buckets f rest (row + 1) (filed cmp key row index) in
+    let step = weigh-filed f key row index in
+    grind (auto, next, step)
+
+  -- Sorting keeps each row number exactly once.
+  pub each-once : (f : ℕ → ℕ) (keys : List K) → weigh f (sorted cmp keys) ≡ weigh f (count_from 0 (length keys))
+  each-once f keys = weigh-buckets f keys 0 [] ∙ grind auto
+
+  -- The rows whose keys tie with this one, in order.
+  abbrev pub ties : K → List K → ℕ → List ℕ
+  ties _ [] _ = []
+  ties key (other ∷ rest) row = cond (is_eq (cmp key other)) (row ∷ ties key rest (row + 1)) (ties key rest (row + 1))
+
+  abbrev held : K → Index K → List ℕ
+  held key index = elim (lookup (against cmp key) index) [ Some rows ↦ rows | None ↦ [] ]
+
+  abbrev In-order : Index K → Type 0
+  In-order = Ascends (λ (a b : RefValue K). cmp a.now b.now)
+
+  abbrev Below : K → Index K → Type 0
+  Below low = Each (λ (it : RefValue K × List ℕ). cmp low it.0.now ≡ Ordering.Less)
+
+  mod _ (total : IsTotalOrder cmp) where
+    each-filed : (low : K) (key : K) (row : ℕ) (index : Index K) → cmp low key ≡ Ordering.Less →
+      Each (λ (it : RefValue K × List ℕ). cmp low it.0.now ≡ Ordering.Less) index →
+      Each (λ (it : RefValue K × List ℕ). cmp low it.0.now ≡ Ordering.Less) (filed cmp key row index)
+    each-filed _ _ _ [] here _ = (here, tt)
+    each-filed low key row (first ∷ rest) here all-of =
+      go (cmp key first.0.now) refl (each-filed low key row rest here all-of.1)
+      where
+        go : (it : Ordering) → cmp key first.0.now ≡ it → Below low (filed cmp key row rest) → Below low (filed cmp key row (first ∷ rest))
+        go Ordering.Less is _ =
+          let same : filed cmp key row (first ∷ rest) ≡ (record { now = key }, [ row ]) ∷ first ∷ rest = grind (auto, is) in
+          subst (Below low) (sym same) (here, all-of)
+        go Ordering.Equal is _ =
+          let same : filed cmp key row (first ∷ rest) ≡ (first.0, first.1 ++ [ row ]) ∷ rest = grind (auto, is) in
+          subst (Below low) (sym same) all-of
+        go Ordering.Greater is next = subst (Below low) (sym (passed key row first rest is)) (all-of.0, next)
+
+    farther : (low mid : K) (index : Index K) → cmp low mid ≡ Ordering.Less →
+      Each (λ (it : RefValue K × List ℕ). cmp mid it.0.now ≡ Ordering.Less) index →
+      Each (λ (it : RefValue K × List ℕ). cmp low it.0.now ≡ Ordering.Less) index
+    farther _ _ [] _ _ = tt
+    farther low mid (first ∷ rest) less all-of = (total.trans low mid first.0.now less all-of.0, farther low mid rest less all-of.1)
+
+    order-filed : (key : K) (row : ℕ) (index : Index K) → In-order index → In-order (filed cmp key row index)
+    order-filed _ _ [] _ = (tt, tt)
+    order-filed key row (first ∷ rest) valid = go (cmp key first.0.now) refl (order-filed key row rest valid.1)
+      where
+        go : (it : Ordering) → cmp key first.0.now ≡ it → In-order (filed cmp key row rest) → In-order (filed cmp key row (first ∷ rest))
+        go Ordering.Less is _ =
+          let same : filed cmp key row (first ∷ rest) ≡ (record { now = key }, [ row ]) ∷ first ∷ rest = grind (auto, is) in
+          subst In-order (sym same) ((is, farther key first.0.now rest is valid.0), valid)
+        go Ordering.Equal is _ =
+          let same : filed cmp key row (first ∷ rest) ≡ (first.0, first.1 ++ [ row ]) ∷ rest = grind (auto, is) in
+          subst In-order (sym same) valid
+        go Ordering.Greater is next =
+          let back : cmp first.0.now key ≡ Ordering.Less = grind (auto, is, total.antisymm key first.0.now) in
+          subst In-order (sym (passed key row first rest is)) (each-filed first.0.now key row rest back valid.0, next)
+
+    held-filed : (wanted key : K) (row : ℕ) (index : Index K) → In-order index →
+      held wanted (filed cmp key row index) ≡ held wanted index ++ cond (is_eq (cmp wanted key)) [ row ] []
+    held-filed wanted key row [] _ = grind auto
+    held-filed wanted key row (first ∷ rest) valid =
+      go (cmp key first.0.now) refl (cmp wanted first.0.now) refl (held-filed wanted key row rest valid.1)
+      where
+        go : (a : Ordering) → cmp key first.0.now ≡ a → (b : Ordering) → cmp wanted first.0.now ≡ b →
+          held wanted (filed cmp key row rest) ≡ held wanted rest ++ cond (is_eq (cmp wanted key)) [ row ] [] →
+          held wanted (filed cmp key row (first ∷ rest)) ≡ held wanted (first ∷ rest) ++ cond (is_eq (cmp wanted key)) [ row ] []
+        go Ordering.Less is Ordering.Less at _ = grind (auto, is, at)
+        go Ordering.Less is Ordering.Equal at _ =
+          let same = total.congr wanted first.0.now key at in
+          let back = total.antisymm key first.0.now in
+          let none = append-nil first.1 in
+          grind (auto, is, at, same, back, none)
+        go Ordering.Less is Ordering.Greater at _ =
+          let back = total.antisymm wanted first.0.now in
+          let turned = total.antisymm wanted key in
+          let after = total.trans key first.0.now wanted is (grind (auto, at, back)) in
+          let none = append-nil (held wanted rest) in
+          grind (auto, is, at, after, turned, none)
+        go Ordering.Equal is b at _ =
+          let same = total.congr key first.0.now wanted is in
+          let one = total.antisymm wanted key in
+          let two = total.antisymm wanted first.0.now in
+          let none = append-nil (held wanted rest) in
+          grind (auto, is, at, same, one, two, none)
+        go Ordering.Greater is Ordering.Less at _ =
+          let step = passed key row first rest is in
+          let back = total.antisymm key first.0.now in
+          let before = total.trans wanted first.0.now key at (grind (auto, is, back)) in
+          grind (auto, step, at, before)
+        go Ordering.Greater is Ordering.Equal at _ =
+          let step = passed key row first rest is in
+          let same = total.congr wanted first.0.now key at in
+          let back = total.antisymm key first.0.now in
+          let none = append-nil first.1 in
+          grind (auto, step, is, at, same, back, none)
+        go Ordering.Greater is Ordering.Greater at next =
+          let step = passed key row first rest is in
+          grind (auto, step, at, next)
+
+    held-buckets : (wanted : K) (keys : List K) (row : ℕ) (index : Index K) → In-order index →
+      held wanted (buckets_from cmp (all keys) row index) ≡ held wanted index ++ ties wanted keys row
+    held-buckets wanted [] _ index _ = sym (append-nil (held wanted index))
+    held-buckets wanted (key ∷ rest) row index valid =
+      let next = held-buckets wanted rest (row + 1) (filed cmp key row index) (order-filed key row index valid) in
+      let step = held-filed wanted key row index valid in
+      let shift = append_assoc (held wanted index) (cond (is_eq (cmp wanted key)) [ row ] []) (ties wanted rest (row + 1)) in
+      next ∙ ap (λ xs. xs ++ ties wanted rest (row + 1)) step ∙ grind (auto, shift)
+
+    order-buckets : (keys : List K) (row : ℕ) (index : Index K) → In-order index → In-order (buckets_from cmp (all keys) row index)
+    order-buckets [] _ _ valid = valid
+    order-buckets (key ∷ rest) row index valid = order-buckets rest (row + 1) (filed cmp key row index) (order-filed key row index valid)
+
+    itself : (key : K) → cmp key key ≡ Ordering.Equal
+    itself key = go (cmp key key) refl
+      where
+        go : (it : Ordering) → cmp key key ≡ it → cmp key key ≡ Ordering.Equal
+        go Ordering.Equal is = is
+        go Ordering.Less is = let back = total.antisymm key key in absurd (grind (auto, is, back))
+        go Ordering.Greater is = let back = total.antisymm key key in absurd (grind (auto, is, back))
+
+    own-rows : (index : Index K) → In-order index → Each (λ (it : RefValue K × List ℕ). held it.0.now index ≡ it.1) index
+    own-rows [] _ = tt
+    own-rows (first ∷ rest) valid =
+      let same = itself first.0.now in
+      (grind (auto, same), later rest valid.0 (own-rows rest valid.1))
+      where
+        later : (some-of : Index K) → Each (λ (it : RefValue K × List ℕ). cmp first.0.now it.0.now ≡ Ordering.Less) some-of →
+          Each (λ (it : RefValue K × List ℕ). held it.0.now rest ≡ it.1) some-of →
+          Each (λ (it : RefValue K × List ℕ). held it.0.now (first ∷ rest) ≡ it.1) some-of
+        later [] _ _ = tt
+        later (it ∷ more) above rows =
+          let back = total.antisymm it.0.now first.0.now in
+          let less = above.0 in
+          let here = rows.0 in
+          (grind (auto, back, less, here), later more above.1 rows.1)
+
+    each-through : (P Q : RefValue K × List ℕ → Type 0) → ((it : RefValue K × List ℕ) → P it → Q it) →
+      (index : Index K) → Each P index → Each Q index
+    each-through _ _ _ [] _ = tt
+    each-through P Q step (it ∷ rest) all-of = (step it all-of.0, each-through P Q step rest all-of.1)
+
+    -- Each group holds every row that ties with its key and no other row,
+    -- in input order. The keys ascend, so no two groups tie.
+    pub groups-are-ties : (keys : List K) →
+      In-order (buckets cmp (all keys)) ×
+      Each (λ (it : RefValue K × List ℕ). it.1 ≡ ties it.0.now keys 0) (buckets cmp (all keys))
+    groups-are-ties keys =
+      let index = buckets cmp (all keys) in
+      let valid = order-buckets keys 0 [] tt in
+      (valid, each-through (λ (it : RefValue K × List ℕ). held it.0.now index ≡ it.1) (λ (it : RefValue K × List ℕ). it.1 ≡ ties it.0.now keys 0)
+        (λ it own. sym own ∙ held-buckets it.0.now keys 0 [] tt) index (own-rows index valid))
+
+-- ---- What the window functions write
+
+abbrev Marks : Type 0
+Marks = List (ℕ × Cell)
+
+abbrev places : Marks → List ℕ
+places = map (λ (mark : ℕ × Cell). mark.0)
+
+abbrev placed : Marks → List Cell → List Cell
+placed [] cells = cells
+placed (mark ∷ rest) cells = placed rest (cond (ltb mark.0 (length cells)) (set cells mark.0 mark.1) cells)
+
+placed-join : (a b : Marks) (cells : List Cell) → placed (a ++ b) cells ≡ placed b (placed a cells)
+placed-join [] _ _ = refl
+placed-join (mark ∷ rest) b cells = placed-join rest b (cond (ltb mark.0 (length cells)) (set cells mark.0 mark.1) cells)
+
+places-join : (a b : Marks) → places (a ++ b) ≡ places a ++ places b
+places-join [] _ = refl
+places-join (mark ∷ rest) b = ap (λ xs. mark.0 ∷ xs) (places-join rest b)
+
+-- A partition's rows in window order, for one partition after another.
+abbrev pub visited : List Cell → keys-Direction → List ℕ → List ℕ
+visited order direction part = rows_at part (sorted key_cmp (row_keys [ chosen_cells order part ] [ direction ] (length part)))
+
+abbrev pub targets : List Cell → keys-Direction → Groups → List ℕ
+targets _ _ [] = []
+targets order direction (part ∷ rest) = visited order direction part ++ targets order direction rest
+
+-- The result is the blank cells after one write to each of these places.
+abbrev pub Writes : List ℕ → List Cell → List Cell → Type 0
+Writes rows cells out = (marks : Marks) × (places marks ≡ rows) × (out ≡ placed marks cells)
+
+then-writes : (a b : List ℕ) (cells mid out : List Cell) → Writes a cells mid → Writes b mid out → Writes (a ++ b) cells out
+then-writes a b cells mid out (one, one-at, one-is) (two, two-at, two-is) =
+  (one ++ two, places-join one two ∙ grind (auto, one-at, two-at), two-is ∙ ap (placed two) one-is ∙ sym (placed-join one two cells))
+
+peer-writes : (which : syntax-Ranking) (rows groups n : ℕ) (peers : List ℕ) (cells : List Cell) →
+  Writes peers cells (writes {𝓁} which rows groups n peers cells)
+peer-writes _ _ _ _ [] _ = ([], refl, refl)
+peer-writes which rows groups n (i ∷ rest) cells =
+  let next = peer-writes which rows groups (n + 1) rest (cond (ltb i (length cells)) (set cells i (score {𝓁} which n rows groups)) cells) in
+  ((i, score {𝓁} which n rows groups) ∷ next.0, ap (λ xs. i ∷ xs) next.1, next.2)
+
+rows-join : (rows a b : List ℕ) → rows_at rows (a ++ b) ≡ rows_at rows a ++ rows_at rows b
+rows-join _ [] _ = refl
+rows-join rows (place ∷ rest) b = let next = rows-join rows rest b in grind (auto, next)
+
+group-writes : (which : syntax-Ranking) (rows : List ℕ) (groups : Groups) (n g : ℕ) (cells : List Cell) →
+  Writes (rows_at rows (joined_rows key_cmp groups)) cells (reference {𝓁} which rows groups n g cells)
+group-writes _ _ [] _ _ _ = ([], refl, refl)
+group-writes which rows (group ∷ rest) n g cells =
+  let peers = rows_at rows group in
+  let mid = writes {𝓁} which n g n peers cells in
+  let one = peer-writes which n g n peers cells in
+  let two = group-writes which rows rest (n + length peers) (g + 1) mid in
+  subst (λ at. Writes at cells (reference {𝓁} which rows rest (n + length peers) (g + 1) mid)) (sym (rows-join rows group (joined_rows key_cmp rest)))
+    (then-writes peers (rows_at rows (joined_rows key_cmp rest)) cells mid (reference {𝓁} which rows rest (n + length peers) (g + 1) mid) one two)
+
+through : {A B E : Type 0} (it : Result A E) (next : A → Result B E) (out : B) → then_ok it next ≡ Ok out →
+  (mid : A) × (it ≡ Ok mid) × (next mid ≡ Ok out)
+through (Err _) _ _ bad = absurd (grind only bad)
+through (Ok mid) _ _ done = (mid, refl, done)
+
+pub ranks-write : (which : syntax-Ranking) (at : ℕ) (order : List Cell) (direction : keys-Direction) (parts : Groups) (cells out : List Cell) →
+  rank_parts which at order direction parts cells ≡ Ok out → Writes (targets order direction parts) cells out
+ranks-write _ _ _ _ [] cells out done = ([], refl, grind only done)
+ranks-write which at order direction (part ∷ rest) cells out done =
+  let groups = grouped key_cmp (row_keys [ chosen_cells order part ] [ direction ] (length part)) in
+  let (mid, is, more) = through (rank_groups which at part groups cells) (rank_parts which at order direction rest) out done in
+  let one = subst (Writes (visited order direction part) cells) (sym (partition-ranks {𝓁} which at part groups cells mid is))
+              (group-writes which part groups 0 0 cells) in
+  then-writes (visited order direction part) (targets order direction rest) cells mid out one
+    (ranks-write which at order direction rest mid out more)
+
+answers-write : (calc : runner-WindowValue) (rows : List ℕ) (position : ℕ) (todo-rows : List ℕ) (cells out : List Cell) →
+  window_from calc rows position todo-rows cells ≡ Ok out → Writes todo-rows cells out
+answers-write _ _ _ [] cells out done = ([], refl, grind only done)
+answers-write calc rows position (row ∷ rest) cells out done =
+  let (answer, _, more) = through (window_cell calc rows position row)
+        (λ answer. window_from calc rows (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells)) out done in
+  let next = answers-write calc rows (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells) out more in
+  ((row, answer) ∷ next.0, ap (λ xs. row ∷ xs) next.1, next.2)
+
+pub windows-write : (calc : runner-WindowValue) (order : List Cell) (direction : keys-Direction) (parts : Groups) (cells out : List Cell) →
+  window_parts calc order direction parts cells ≡ Ok out → Writes (targets order direction parts) cells out
+windows-write _ _ _ [] cells out done = ([], refl, grind only done)
+windows-write calc order direction (part ∷ rest) cells out done =
+  let rows = visited order direction part in
+  let (mid, is, more) = through (window_from calc rows 0 rows cells) (window_parts calc order direction rest) out done in
+  then-writes rows (targets order direction rest) cells mid out (answers-write calc rows 0 rows cells mid is)
+    (windows-write calc order direction rest mid out more)
+
+-- ---- Every row once
+
+abbrev weight-at : (ℕ → ℕ) → List ℕ → ℕ → ℕ
+weight-at f rows place = elim (get_elem? rows place) [ Some row ↦ f row | None ↦ 0 ]
+
+weigh-rows : (f : ℕ → ℕ) (rows chosen-places : List ℕ) → weigh f (rows_at rows chosen-places) ≡ weigh (weight-at f rows) chosen-places
+weigh-rows _ _ [] = refl
+weigh-rows f rows (place ∷ rest) = let next = weigh-rows f rows rest in grind (auto, next)
+
+weigh-shifted : (g : ℕ → ℕ) (start size : ℕ) → weigh g (count_from (start + 1) size) ≡ weigh (λ i. g (i + 1)) (count_from start size)
+weigh-shifted _ _ zero = refl
+weigh-shifted g start (suc size) = ap (λ n. g (start + 1) + n) (weigh-shifted g (start + 1) size)
+
+weigh-in-order : (f : ℕ → ℕ) (rows : List ℕ) → weigh (weight-at f rows) (count_from 0 (length rows)) ≡ weigh f rows
+weigh-in-order _ [] = refl
+weigh-in-order f (row ∷ rest) =
+  ap (λ n. f row + n) (weigh-shifted (weight-at f (row ∷ rest)) 0 (length rest)
+    ∙ weigh-same (λ i. weight-at f (row ∷ rest) (i + 1)) (weight-at f rest) (λ i. grind auto) (count_from 0 (length rest))
+    ∙ weigh-in-order f rest)
+
+counted : (start size : ℕ) → length (count_from start size) ≡ size
+counted _ zero = refl
+counted start (suc size) = let rest = counted (start + 1) size in grind (auto, rest)
+
+map-size : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+map-size _ [] = refl
+map-size f (x ∷ xs) = let rest = map-size f xs in grind (auto, rest)
+
+keys-size : (columns : List (List Cell)) (orders : List keys-Direction) (size : ℕ) → length (row_keys columns orders size) ≡ size
+keys-size columns orders size = map-size (row_key columns orders) (count_from 0 size) ∙ counted 0 size
+
+visited-once : (f : ℕ → ℕ) (order : List Cell) (direction : keys-Direction) (part : List ℕ) →
+  weigh f (visited order direction part) ≡ weigh f part
+visited-once f order direction part =
+  let keys = row_keys [ chosen_cells order part ] [ direction ] (length part) in
+  weigh-rows f part (sorted key_cmp keys)
+    ∙ each-once key_cmp (weight-at f part) keys
+    ∙ ap (λ n. weigh (weight-at f part) (count_from 0 n)) (keys-size [ chosen_cells order part ] [ direction ] (length part))
+    ∙ weigh-in-order f part
+
+targets-once : (f : ℕ → ℕ) (order : List Cell) (direction : keys-Direction) (parts : Groups) →
+  weigh f (targets order direction parts) ≡ weigh f (joined_rows key_cmp parts)
+targets-once _ _ _ [] = refl
+targets-once f order direction (part ∷ rest) =
+  let one = weigh-join f (visited order direction part) (targets order direction rest) in
+  let two = weigh-join f part (joined_rows key_cmp rest) in
+  let here = visited-once f order direction part in
+  let next = targets-once f order direction rest in
+  grind (auto, one, two, here, next)
+
+-- Under PARTITION BY, whatever its columns, a window's writes go to each of
+-- the table's rows exactly once.
+pub covers-every-row : (f : ℕ → ℕ) (columns : List Column-Type) (size : ℕ) (order : List Cell) (direction : keys-Direction) →
+  weigh f (targets order direction (groups_of columns size)) ≡ weigh f (count_from 0 size)
+covers-every-row f [] size order direction = targets-once f order direction (groups_of [] size) ∙ ap (weigh f) (append-nil (count_from 0 size))
+covers-every-row f (column ∷ more) size order direction =
+  let columns = column ∷ more in
+  let split : groups_of columns size ≡ grouped key_cmp (row_keys (cells_of columns) [] size) = grind auto in
+  targets-once f order direction (groups_of columns size)
+    ∙ ap (λ groups. weigh f (joined_rows key_cmp groups)) split
+    ∙ each-once key_cmp f (row_keys (cells_of columns) [] size)
+    ∙ ap (λ n. weigh f (count_from 0 n)) (keys-size (cells_of columns) [] size)
+
+rank-total : IsTotalOrder rank_cmp
+rank-total = subst (λ cmp. IsTotalOrder cmp) (same-order {𝓁}) keys-Rank-impl-Ord-members.total
+
+-- A partition is every row that ties on its key, in input order.
+pub partitions-are-ties : (columns : List Column-Type) (size : ℕ) →
+  let keys = row_keys (cells_of columns) [] size in
+  Each (λ (it : RefValue Key × List ℕ). it.1 ≡ ties key_cmp it.0.now keys 0) (buckets key_cmp (all keys))
+partitions-are-ties columns size = (groups-are-ties key_cmp (list_total rank-total) (row_keys (cells_of columns) [] size)).1

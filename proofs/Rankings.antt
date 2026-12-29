@@ -13,7 +13,7 @@ from std.Bool use cond
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
 
-abbrev score : syntax-Ranking → ℕ → ℕ → ℕ → Cell
+abbrev pub score : syntax-Ranking → ℕ → ℕ → ℕ → Cell
 score syntax-Ranking.Number earlier _ _ = Cell.Int (pos (earlier + 1))
 score syntax-Ranking.Rank _ earlier _ = Cell.Int (pos (earlier + 1))
 score syntax-Ranking.Dense _ _ earlier = Cell.Int (pos (earlier + 1))
@@ -25,7 +25,7 @@ calculated syntax-Ranking.Rank _ _ _ = refl
 calculated syntax-Ranking.Dense _ _ _ = refl
 
 -- Visit one peer group in stable order. Only the row counter changes.
-abbrev writes : syntax-Ranking → ℕ → ℕ → ℕ → List ℕ → List Cell → List Cell
+abbrev pub writes : syntax-Ranking → ℕ → ℕ → ℕ → List ℕ → List Cell → List Cell
 writes _ _ _ _ [] cells = cells
 writes which rows groups n (i ∷ rest) cells =
   let next = cond (ltb i (length cells)) (set cells i (score which n rows groups)) cells in
@@ -44,7 +44,7 @@ numbered which at rows groups n (i ∷ rest) cells last out done =
 
 -- Within one partition, advance by the size of each group for RANK,
 -- but by one for DENSE_RANK.
-abbrev reference : syntax-Ranking → List ℕ → Groups → ℕ → ℕ → List Cell → List Cell
+abbrev pub reference : syntax-Ranking → List ℕ → Groups → ℕ → ℕ → List Cell → List Cell
 reference _ _ [] _ _ cells = cells
 reference which rows (group ∷ rest) n g cells =
   let peers = rows_at rows group in

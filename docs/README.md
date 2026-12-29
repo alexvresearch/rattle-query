@@ -239,6 +239,11 @@ Null partition keys belong together. Tied nulls share a rank. Without a
 partition key all rows belong together. Without an order key all rows tie,
 and `ROW_NUMBER()` counts them in input order. Use `OVER ()` to omit both.
 
+Every row gets exactly one answer, and a partition holds exactly the rows that
+share its key, in input order. Both are proved in
+[Partitions.antt](../proofs/Partitions.antt), for rankings, shifts and running
+totals.
+
 Rankings see rows after `WHERE`, grouping and `HAVING`, before `DISTINCT`,
 the final `ORDER BY` and pagination. The window order alone leaves the
 output in its original order. To sort the result by a ranking, use its

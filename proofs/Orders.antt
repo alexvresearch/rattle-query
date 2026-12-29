@@ -51,7 +51,7 @@ rank-order keys-Rank.NullLast (keys-Rank.Up y) = refl
 rank-order keys-Rank.NullLast (keys-Rank.Down y) = refl
 rank-order keys-Rank.NullLast keys-Rank.NullLast = refl
 
-same-order : keys-Rank-impl-Ord-members.cmp ≡ rank_cmp
+pub same-order : keys-Rank-impl-Ord-members.cmp ≡ rank_cmp
 same-order = fun_ext (λ a. fun_ext (λ b. rank-order a b))
 
 pub summary-distinct-loop-place-init : summary-distinct-loop-place-init-goal {𝓁}
