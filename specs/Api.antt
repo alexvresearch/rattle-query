@@ -19,7 +19,7 @@ abbrev pub parse_text : Text → Parsed Statement
 parse_text sql = then_ok (lex sql) (λ tokens. then_ok (parse tokens) (λ queries. Ok (record { sql = sql; queries = queries })))
 
 abbrev pub new_limits : ℕ → Limits
-new_limits pairs = record { max_pairs = pairs; max_rows = None; max_runs = None }
+new_limits pairs = record { max_pairs = pairs; max_rows = None; max_runs = None; max_rounds = 1000 }
 
 abbrev pub run_within : Statement → List Table → List Cell → Limits → Parsed Table
 run_within statement tables values limits = run statement.sql statement.queries tables values limits

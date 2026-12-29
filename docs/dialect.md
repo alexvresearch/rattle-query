@@ -116,6 +116,14 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | `WITH big AS (SELECT * FROM t WHERE n > 5) SELECT id FROM big` | `4` | 0.1.0 | Same |
 | `WITH v(a, b) AS (VALUES (1, 'x'), (2, 'y')) SELECT b FROM v` | `x; y` | 0.2.0 | Same |
 
+## Recursion
+
+| Query | Answer | Since | SQLite |
+| --- | --- | --- | --- |
+| `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n * 2 FROM r WHERE n < 9) SELECT n FROM r` | `1; 2; 4; 8; 16` | main | Same |
+| `WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT (n + 2) % 5 FROM r) SELECT n FROM r` | `1; 3; 0; 2; 4` | main | Same |
+| `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT a.n FROM r AS a JOIN r AS b ON a.n = b.n) SELECT n FROM r` | `Recursion at 71` | main | Same |
+
 ## Pages
 
 | Query | Answer | Since | SQLite |

@@ -8,7 +8,7 @@ use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, ke
 use crate::lexer::{after, before, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
 use crate::summary::total;
-use crate::syntax::{Body, Bound, JoinKind, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, Total, WindowFn};
+use crate::syntax::{Body, Bound, JoinKind, Op, Order, Origin, Query, Ranking, Recursion, Select, SetOp, Source, Step, Summary, Total, WindowFn};
 use crate::{Cell, Column, Error, Kind, Limits, Problem, Table};
 use std::collections::BTreeMap;
 
@@ -1769,6 +1769,14 @@ fn combine(op: SetOp, left: &Table, right: &Table, at: usize) -> Result<Table, E
     Ok(Table { name: String::new(), columns: chosen(&table.columns, &rows) })
 }
 
+/// The table's distinct rows, in the order of their first places.
+fn unique(table: &Table) -> Table
+    ensures { result ≡ specs.unique table.now }
+{
+    let rows = firsts(&row_keys(&cells_of(&table.columns), &[], table.len()));
+    Table { name: String::new(), columns: chosen(&table.columns, &rows) }
+}
+
 /// Every column of a finished table.
 fn whole_outputs(columns: &[Column], at: usize) -> Vec<Output>
     ensures { result ≡ specs.whole_outputs columns.now at }
@@ -1820,6 +1828,9 @@ fn body_answer(job: Job<'_>, level: usize, query: &Query, scope: Scope<'_>) -> R
         Body::Select(it) => select(job, level, query, it, scope),
         Body::Values(rows) => whole(&inline_table(rows, scope, query.at)?, query, scope),
         Body::Whole(index) => whole(part_answer(scope, *index, query.at)?, query, scope),
+        Body::Distinct(index) => whole(&unique(part_answer(scope, *index, query.at)?), query, scope),
+        // Only `close` answers this one, so nothing asks for it here.
+        Body::Recursive(_) => fault(query.at, Problem::UnknownTable),
         Body::Combine(op, left, right) => {
             let first = part_answer(scope, *left, query.at)?;
             let second = part_answer(scope, *right, query.at)?;
@@ -1876,18 +1887,163 @@ fn first_answer(job: Job<'_>, values: &[Cell], query: &Query, done: &[Table], wa
     kept_answer(query, answer(job, job.queries.len(), query, scope))
 }
 
+// ---- Recursive queries
+
+/// The answers so far, and why some queries have none yet.
+#[derive(Drop)]
+struct Progress {
+    done: Vec<Table>,
+    waits: Vec<Option<Error>>,
+}
+
+fn noted(progress: Progress, table: Table, reason: Option<Error>) -> Progress
+    ensures { result ≡ specs.noted_answer progress table reason }
+{
+    let Progress { mut done, mut waits } = progress;
+    done.push(table);
+    waits.push(reason);
+    Progress { done, waits }
+}
+
+/// The answers of the first so many queries.
+fn shortened(progress: Progress, count: usize) -> Progress
+    ensures { result ≡ specs.shortened progress count }
+{
+    let Progress { mut done, mut waits } = progress;
+    done.truncate(count);
+    waits.truncate(count);
+    Progress { done, waits }
+}
+
+/// A column of a round in the kind that the first part gave it.
+fn fitted(left: &Column, right: &Column, at: usize) -> Result<Column, Error>
+    ensures { result ≡ specs.fitted_column left.now right.now at }
+{
+    match crate::functions::join_kinds(Some(left.kind), Some(right.kind)) {
+        Ok(Some(kind)) if crate::functions::same_kind(kind, left.kind) =>
+            Ok(Column { name: left.name.clone(), kind: left.kind, cells: settled_cells(&right.cells, left.kind) }),
+        _ => fault(at, Problem::WrongKind),
+    }
+}
+
+/// The rows of a round under the names and kinds of the first part.
+fn round_table(left: &[Column], right: &[Column], at: usize) -> Result<Table, Error>
+    ensures { result ≡ specs.round_table left.now right.now at }
+{
+    if left.len() != right.len() { return fault(at, Problem::ColumnCount); }
+    let mut columns = Vec::with_capacity(left.len());
+    let mut index = 0usize;
+    for column in left {
+        match pick(right, index) {
+            Some(other) => columns.push(fitted(column, other, at)?),
+            None => return fault(at, Problem::ColumnCount),
+        }
+        index += 1;
+    }
+    Ok(Table { name: String::new(), columns })
+}
+
+/// The distinct rows of a round that no round before had.
+fn unseen(rows: &Table, round: &Table) -> Table
+    ensures { result ≡ specs.unseen rows.now round.now }
+{
+    let old = cells_of(&rows.columns);
+    let new = cells_of(&round.columns);
+    let fresh = filtered(&row_keys(&new, &[], round.len()), &row_keys(&old, &[], rows.len()), false);
+    Table { name: String::new(), columns: chosen(&round.columns, &fresh) }
+}
+
+/// What a round adds to the rows so far.
+fn additions(all: bool, rows: &Table, step: &Table, at: usize, most: Option<usize>) -> Result<Table, Error>
+    ensures { result ≡ specs.additions all rows.now step.now at most }
+{
+    fitting(most, rows.len(), step.len(), at)?;
+    let round = round_table(&rows.columns, &step.columns, at)?;
+    if all { Ok(round) } else { Ok(unseen(rows, &round)) }
+}
+
+/// Put a round's cells after the others, without copying those.
+fn extended(columns: Vec<Column>, more: &[Column]) -> Vec<Column>
+    ensures { result ≡ specs.extended_from more.now 0 columns }
+{
+    let mut output = Vec::with_capacity(columns.len());
+    let mut index = 0usize;
+    for column in columns {
+        let Column { name, kind, mut cells } = column;
+        if let Some(other) = pick(more, index) {
+            let mut copy = copied_cells(&other.cells);
+            cells.append(&mut copy);
+        }
+        output.push(Column { name, kind, cells });
+        index += 1;
+    }
+    output
+}
+
+/// Run queries in order after those that have an answer.
+fn resume(job: Job<'_>, depth: usize, values: &[Cell], queries: &[Query], from: Progress, limits: Limits) -> Result<Progress, Error>
+    ensures { result ≡ specs.resumed job values.now limits (specs.closers job values.now limits depth) from queries.now }
+{
+    let mut progress = from;
+    for query in queries { progress = proceed(job, depth, values, query, progress, limits)?; }
+    Ok(progress)
+}
+
+fn proceed(job: Job<'_>, depth: usize, values: &[Cell], query: &Query, progress: Progress, limits: Limits) -> Result<Progress, Error>
+    ensures { result ≡ specs.advanced job values.now limits (specs.closers job values.now limits depth) progress query.now }
+{
+    if let Body::Recursive(it) = &query.body { return close(job, depth, values, *it, query.at, progress, limits); }
+    let (table, reason) = first_answer(job, values, query, &progress.done, &progress.waits, limits)?;
+    Ok(noted(progress, table, reason))
+}
+
+/// Finish a recursive query, with recursive queries inside it at most this deep.
+fn close(job: Job<'_>, depth: usize, values: &[Cell], it: Recursion, at: usize, progress: Progress, limits: Limits) -> Result<Progress, Error>
+    ensures { result ≡ specs.closers job values.now limits depth it at progress }
+{
+    if depth == 0 { return fault(at, Problem::TooDeep); }
+    rounds(job, depth - 1, values, it, at, progress, limits)
+}
+
+/// A copy of the rows without the table's name.
+fn unlabeled(table: &Table) -> Table
+    ensures { result ≡ specs.table_of table.now.columns }
+{
+    Table { name: String::new(), columns: copied_columns(&table.columns) }
+}
+
+/// Add what each round finds until one finds nothing. The first round's answer
+/// is ready, because the step's queries ran before this one.
+fn rounds(job: Job<'_>, depth: usize, values: &[Cell], it: Recursion, at: usize, from: Progress, limits: Limits) -> Result<Progress, Error>
+    ensures { result ≡ specs.rounds job values.now limits (specs.closers job values.now limits depth) it at from }
+{
+    let step = after(before(job.queries, it.end), it.start);
+    let mut rows = unlabeled(table_at(&from.done, it.place, at)?);
+    let mut progress = from;
+    for _round in 0..limits.max_rounds {
+        let fresh = additions(it.all, &rows, table_at(&progress.done, it.step, at)?, at, limits.max_rows)?;
+        if fresh.len() == 0 { return Ok(noted(progress, rows, None)); }
+        rows = Table { name: String::new(), columns: extended(rows.columns, &fresh.columns) };
+        progress = resume(job, depth, values, step, noted(shortened(progress, it.place), fresh, None), limits)?;
+    }
+    fault(at, Problem::TooManyRounds)
+}
+
+fn copied_columns(columns: &[Column]) -> Vec<Column>
+    ensures { result ≡ columns.now }
+{
+    let mut output = Vec::with_capacity(columns.len());
+    for column in columns { output.push(Column { name: column.name.clone(), kind: column.kind, cells: copied_cells(&column.cells) }); }
+    output
+}
+
 /// Run every query in order. The last one's answer is the result.
 pub(crate) fn run(sql: &[u8], queries: &[Query], tables: &[Table], values: &[Cell], limits: Limits) -> Result<Table, Error>
     ensures { result ≡ specs.run sql.now queries.now tables.now values.now limits }
 {
     let job = Job { sql, queries, tables };
-    let mut done: Vec<Table> = Vec::with_capacity(queries.len());
-    let mut waits: Vec<Option<Error>> = Vec::with_capacity(queries.len());
-    for query in queries {
-        let (table, reason) = first_answer(job, values, query, &done, &waits, limits)?;
-        done.push(table);
-        waits.push(reason);
-    }
+    let start = Progress { done: Vec::with_capacity(queries.len()), waits: Vec::with_capacity(queries.len()) };
+    let Progress { mut done, waits: _ } = resume(job, queries.len(), values, queries, start, limits)?;
     match done.pop() {
         Some(table) => Ok(table),
         None => fault(0, Problem::Expected(crate::Wanted::Select)),

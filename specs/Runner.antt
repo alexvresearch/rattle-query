@@ -3,7 +3,7 @@ from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌
 from Rattle.query.types use Cell, Column-Type, Error, Kind, Limits, Problem, Table, Wanted
 from Rattle.query.types use
     binder-Output, binder-Pair, binder-Place, binder-Scope, cells-Item, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
-    runner-Job, runner-Shift, runner-Sorting, runner-WindowValue, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Select,
+    runner-Job, runner-Progress, runner-Shift, runner-Sorting, runner-WindowValue, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Recursion, syntax-Select,
     syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Bound, syntax-WindowFn
 from Rattle.query.specs.Binder use
     Pairs, Waits, asks, bind, bind_groups, bind_input, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, is_unknown,
@@ -11,7 +11,7 @@ from Rattle.query.specs.Binder use
     using_condition, wait, waiting
 from Rattle.core.specs.Numbers.Decimal use of_integer
 from Rattle.query.specs.Cells use joined, known, rounded, settle
-from Rattle.query.specs.Functions use join_kinds
+from Rattle.query.specs.Functions use join_kinds, same_kind
 from Rattle.query.specs.Keys use
     Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, keys_at, order_at, rank, row_keys, sorted, leading, paired
 from Rattle.query.specs.Dates use is_day, is_tick
@@ -1080,6 +1080,10 @@ combine op left right at = then_ok (stacked left right at) (λ columns.
       syntax-SetOp.UnionAll ↦ table_of columns
     | other ↦ table_of (chosen columns (combined_rows other keys (table_size left))) ]))
 
+-- The table's distinct rows, in the order of their first places.
+abbrev pub unique : Table → Table
+unique table = table_of (chosen table.columns (firsts key_cmp (row_keys (cells_of table.columns) [] (table_size table))))
+
 abbrev pub whole_outputs_from : ℕ → ℕ → Columns → List binder-Output
 whole_outputs_from _ _ [] = []
 whole_outputs_from at index (column ∷ rest) = output (only (syntax-Op.Column 0 index) at) column.name ∷ whole_outputs_from at (index + 1) rest
@@ -1105,6 +1109,8 @@ body_answer read job query scope = elim query.body [
     syntax-Body.Select it ↦ select_rows read job query it scope
   | syntax-Body.Values rows ↦ then_ok (inline_table rows scope query.at) (λ table. whole_table table query scope)
   | syntax-Body.Whole index ↦ then_ok (part_answer scope index query.at) (λ table. whole_table table query scope)
+  | syntax-Body.Distinct index ↦ then_ok (part_answer scope index query.at) (λ table. whole_table (unique table) query scope)
+  | syntax-Body.Recursive _ ↦ fault query.at Problem.UnknownTable
   | syntax-Body.Combine op left right ↦
       then_ok (part_answer scope left query.at) (λ first.
       then_ok (part_answer scope right query.at) (λ second.
@@ -1150,17 +1156,98 @@ unfoldable pub first_answer : runner-Job → List Cell → Limits → List Table
 first_answer job values limits done waits query =
   kept_answer query (query_answer (answers job (length job.queries.now)) job query (first_scope limits done waits values))
 
--- Every query's answer, in order, and why some have none yet.
-abbrev pub answers_from : runner-Job → List Cell → Limits → List Table → Waits → List syntax-Query → Parsed (List Table)
-answers_from _ _ _ done _ [] = Ok done
-answers_from job values limits done waits (query ∷ rest) =
-  then_ok (first_answer job values limits done waits query) (λ found.
-    answers_from job values limits (done ++ [ found.0 ]) (waits ++ [ found.1 ]) rest)
+-- Recursive queries
+
+abbrev pub noted_answer : runner-Progress → Table → Option Error → runner-Progress
+noted_answer progress table reason = record { done = progress.done ++ [ table ]; waits = progress.waits ++ [ reason ] }
+
+abbrev pub shortened : runner-Progress → ℕ → runner-Progress
+shortened progress count = record { done = take count progress.done; waits = take count progress.waits }
+
+-- A column of a round in the kind that the first part gave it.
+abbrev pub fitted_column : Column-Type → Column-Type → ℕ → Parsed Column-Type
+fitted_column left right at = elim (join_kinds (Some left.kind) (Some right.kind)) [
+    Err _ ↦ fault at Problem.WrongKind
+  | Ok wide ↦ elim wide [
+      None ↦ fault at Problem.WrongKind
+    | Some kind ↦ cond (same_kind kind left.kind)
+        (Ok (record { name = left.name; kind = left.kind; cells = settled_cells right.cells left.kind })) (fault at Problem.WrongKind) ] ]
+
+abbrev pub fitted_from : Columns → ℕ → ℕ → Columns → Parsed Columns
+fitted_from _ _ _ [] = Ok []
+fitted_from right at index (column ∷ rest) = elim (get_elem? right index) [
+    None ↦ fault at Problem.ColumnCount
+  | Some other ↦ then_ok (fitted_column column other at) (λ first.
+      then_ok (fitted_from right at (index + 1) rest) (λ more. Ok (first ∷ more))) ]
+
+-- The rows of a round under the names and kinds of the first part.
+abbrev pub round_table : Columns → Columns → ℕ → Parsed Table
+round_table left right at = cond (eqb (length left) (length right))
+  (then_ok (fitted_from right at 0 left) (λ columns. Ok (table_of columns))) (fault at Problem.ColumnCount)
+
+-- The distinct rows of a round that no round before had.
+abbrev pub unseen : Table → Table → Table
+unseen rows round = table_of (chosen round.columns
+  (filtered key_cmp (row_keys (cells_of round.columns) [] (table_size round)) (row_keys (cells_of rows.columns) [] (table_size rows)) false))
+
+-- What a round adds to the rows so far.
+abbrev pub additions : Bool → Table → Table → ℕ → Option ℕ → Parsed Table
+additions every rows step at most = then_ok (fitting most (table_size rows) (table_size step) at) (λ _.
+  then_ok (round_table rows.columns step.columns at) (λ round. Ok (cond every round (unseen rows round))))
+
+abbrev pub more_cells : Columns → ℕ → List Cell
+more_cells more index = elim (get_elem? more index) [ Some other ↦ other.cells | None ↦ [] ]
+
+abbrev pub extended_from : Columns → ℕ → Columns → Columns
+extended_from _ _ [] = []
+extended_from more index (column ∷ rest) =
+  record { name = column.name; kind = column.kind; cells = column.cells ++ more_cells more index } ∷ extended_from more (index + 1) rest
+
+-- How to finish a recursive query that starts at this byte.
+abbrev pub Closer : Type 0
+Closer = syntax-Recursion → ℕ → runner-Progress → Parsed runner-Progress
+
+abbrev pub advanced : runner-Job → List Cell → Limits → Closer → runner-Progress → syntax-Query → Parsed runner-Progress
+advanced job values limits close progress query = elim query.body [
+    syntax-Body.Recursive it ↦ close it query.at progress
+  | _ ↦ then_ok (first_answer job values limits progress.done progress.waits query) (λ found. Ok (noted_answer progress found.0 found.1)) ]
+
+-- The answers after these queries, in order, and why some have none yet.
+abbrev pub resumed : runner-Job → List Cell → Limits → Closer → runner-Progress → List syntax-Query → Parsed runner-Progress
+resumed _ _ _ _ progress [] = Ok progress
+resumed job values limits close progress (query ∷ rest) =
+  then_ok (advanced job values limits close progress query) (λ next. resumed job values limits close next rest)
+
+-- Each round adds what the step finds, and the next one starts from only those rows.
+-- The rows come back when a round adds none, and never before.
+abbrev pub rounds_from : (runner-Progress → Parsed runner-Progress) → Option ℕ → syntax-Recursion → ℕ → ℕ → Table → runner-Progress → Parsed runner-Progress
+rounds_from _ _ _ at zero _ _ = fault at Problem.TooManyRounds
+rounds_from again most it at (suc fuel) rows progress =
+  then_ok (table_at progress.done it.step at) (λ step.
+  then_ok (additions it.all rows step at most) (λ fresh.
+    cond (eqb (table_size fresh) 0) (Ok (noted_answer progress rows None))
+      (then_ok (again (noted_answer (shortened progress it.place) fresh None)) (λ next.
+        rounds_from again most it at fuel (table_of (extended_from fresh.columns 0 rows.columns)) next))))
+
+abbrev pub step_queries : runner-Job → syntax-Recursion → List syntax-Query
+step_queries job it = drop it.start (take it.end job.queries.now)
+
+abbrev pub rounds : runner-Job → List Cell → Limits → Closer → Closer
+rounds job values limits close it at progress =
+  then_ok (table_at progress.done it.place at) (λ first.
+    rounds_from (λ from. resumed job values limits close from (step_queries job it)) limits.max_rows it at limits.max_rounds (table_of first.columns) progress)
+
+-- Recursive queries whose steps hold others at most this deep.
+unfoldable pub closers : runner-Job → List Cell → Limits → ℕ → Closer
+closers _ _ _ zero _ at _ = fault at Problem.TooDeep
+closers job values limits (suc depth) it at progress = rounds job values limits (closers job values limits depth) it at progress
 
 abbrev pub job_of : Text → List syntax-Query → List Table → runner-Job
 job_of sql queries tables = record { sql = record { now = sql }; queries = record { now = queries }; tables = record { now = tables } }
 
 -- The last query's answer is the result.
 abbrev pub run : Text → List syntax-Query → List Table → List Cell → Limits → Parsed Table
-run sql queries tables values limits = then_ok (answers_from (job_of sql queries tables) values limits [] [] queries) (λ done.
-  elim (get_elem? done (length done - 1)) [ Some table ↦ Ok table | None ↦ fault 0 (Problem.Expected Wanted.Select) ])
+run sql queries tables values limits =
+  let job = job_of sql queries tables in
+  then_ok (resumed job values limits (closers job values limits (length queries)) (record { done = []; waits = [] }) queries) (λ all.
+  elim (get_elem? all.done (length all.done - 1)) [ Some table ↦ Ok table | None ↦ fault 0 (Problem.Expected Wanted.Select) ])

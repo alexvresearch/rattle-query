@@ -116,6 +116,10 @@ pub enum Problem {
     TooManyRows,
     /// An expression whose subqueries would run more often than the query allows.
     TooManyRuns,
+    /// A recursive query that still adds rows after as many rounds as the query allows.
+    TooManyRounds,
+    /// A recursive query that uses its own name more than once.
+    Recursion,
     /// An input table whose columns differ in length, or hold a cell of another kind
     /// or a date outside the years 1 through 9999.
     BadTable,
@@ -139,14 +143,16 @@ pub struct Limits {
     pub max_rows: Option<usize>,
     /// How often the subqueries in each expression may run for the rows around them.
     pub max_runs: Option<usize>,
+    /// How often the second part of each recursive query may run.
+    pub max_rounds: usize,
 }
 
 impl Limits {
-    /// Limit only the pairs of each join.
+    /// Limit the pairs of each join, and recursive queries to 1000 rounds.
     pub fn new(max_pairs: usize) -> Limits
         ensures { result ≡ specs.new_limits max_pairs }
     {
-        Limits { max_pairs, max_rows: None, max_runs: None }
+        Limits { max_pairs, max_rows: None, max_runs: None, max_rounds: 1000 }
     }
 }
 

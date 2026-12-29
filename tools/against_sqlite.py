@@ -95,7 +95,20 @@ def random_query():
     order = " ORDER BY " + ", ".join(f"{i+1}{rng.choice(['', ' DESC'])}" for i in range(len(items))) if rng.random() < .5 else ""
     limit = f" LIMIT {rng.randint(0, 40)} OFFSET {rng.randint(0, 30)}" if order and rng.random() < .5 else ""
     return f"SELECT {rng.choice(['', 'DISTINCT '])}{', '.join(items)} FROM {source}{where}{order}{limit}"
-queries = fixed + [random_query() for _ in range(count)]
+def recursive_query():
+    """Walks the pairs in b, or counts, with rows that SQLite and these rounds find alike."""
+    every = rng.choice(["", " ALL"])
+    seed = rng.choice(["SELECT 1, 0", "SELECT id, 0 FROM a", "SELECT DISTINCT id, k FROM a", "VALUES (1, 0), (4, 2), (1, 0)", "SELECT id, 0 FROM e"])
+    deep = rng.randint(1, 5)
+    item = rng.choice(["b.v % 10", "b.id", "r.n + 1", "(r.n * 3 + b.id) % 7", "ABS(b.v) % 4 - r.n"])
+    link = rng.choice(["JOIN b ON b.id = r.n", "JOIN b ON b.id = r.n AND b.v > 0", "JOIN b ON b.id = r.n + r.d", "JOIN (SELECT DISTINCT id, v FROM b WHERE v % 2 = 0) AS b ON b.id = r.n"])
+    more = rng.choice(["", " AND r.n IS NOT NULL", f" AND r.n <> {rng.randint(0, 9)}", " AND r.n IN (SELECT id FROM a)", " AND EXISTS (SELECT 1 FROM a WHERE a.id = r.n)"])
+    step = f"SELECT {item}, r.d + 1 FROM r {link} WHERE r.d < {deep}{more}"
+    if every == "" and rng.random() < .5:
+        step = f"SELECT {rng.choice(['b.v % 10', 'b.id', '(r.n * 3 + b.id) % 7'])}, r.d FROM r {link} WHERE 1 = 1{more}"
+    after = rng.choice(["SELECT n, d FROM r", "SELECT d, COUNT(*), SUM(n) FROM r GROUP BY d", "SELECT n FROM r ORDER BY n LIMIT 5", "SELECT a.s, r.n FROM a JOIN r ON a.id = r.n"])
+    return f"WITH RECURSIVE r(n, d) AS ({seed} UNION{every} {step}) {after}"
+queries = fixed + [random_query() if rng.random() < .8 else recursive_query() for _ in range(count)]
 
 base = sqlite3.connect(":memory:")
 base.execute("PRAGMA case_sensitive_like = ON")

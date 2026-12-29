@@ -95,5 +95,7 @@ Positive and negative infinity remain numbers.
 | `Cast` | Text or a number that doesn't fit the kind it is cast to, such as `DATE '2023-02-29'`, or a decimal that would lose digits. |
 | `TooManyRows` | More pairs in a join, or rows in an intermediate result, than the [limits](docs/README.md#limits) allow. |
 | `TooManyRuns` | An expression whose subqueries would run more often than the [limits](docs/README.md#limits) allow. |
+| `TooManyRounds` | A [recursive query](docs/README.md#recursive-queries) that still adds rows after `max_rounds` rounds. |
+| `Recursion` | A recursive query that uses its own name more than once. |
 | `BadTable` | A table whose columns differ in length, or hold a cell of another kind or a date outside the years 1 through 9999. |
 | `UnknownPart` | A part that [`EXTRACT` or `DATE_TRUNC`](docs/README.md#dates-and-times) doesn't have. |

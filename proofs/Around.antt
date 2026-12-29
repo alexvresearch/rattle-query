@@ -6,13 +6,15 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.query.crate.needs use
     runner-late-returns-goal, runner-late-returns-then-level-eq0-goal, runner-late-returns-else-pick-goal,
     runner-late_list-loop-steps-init-goal,
-    runner-late_passes-returns-in_err-ready-goal, runner-late_passes-returns-in_err-is_condition-goal, runner-late_passes-returns-goal, runner-first_check-returns-then-size-gt0-goal, runner-first_check-returns-in_err-filled_at-goal, runner-first_check-returns-goal, runner-group_rows-returns-in_err-is_condition-goal, runner-group_rows-returns-in_err-kept-goal, runner-group_rows-returns-goal, runner-first_answer-returns-goal
+    runner-late_passes-returns-in_err-ready-goal, runner-late_passes-returns-in_err-is_condition-goal, runner-late_passes-returns-goal, runner-first_check-returns-then-size-gt0-goal, runner-first_check-returns-in_err-filled_at-goal, runner-first_check-returns-goal, runner-group_rows-returns-in_err-is_condition-goal, runner-group_rows-returns-in_err-kept-goal, runner-group_rows-returns-goal, runner-first_answer-returns-goal,
+    runner-close-returns-goal, runner-close-returns-then-depth-eq0-goal
 from Rattle.query.crate.proofs.Partitions {𝓁} use counted
 from Rattle.query.specs.Lexing use fault
-from Rattle.query.specs.Runner use answers, first_answer, first_check, group_rows, late_passes, query_answer
-from Rattle.query.types use Problem, binder-Scope, runner-Job, syntax-Query
+from Rattle.query.specs.Runner use answers, closers, first_answer, first_check, group_rows, late_passes, query_answer, rounds
+from Rattle.query.types use Cell, Limits, Problem, binder-Scope, runner-Job, runner-Progress, syntax-Query, syntax-Recursion
 from RattleGenerated.Prelude use None, Option, Some
 from native.List use get_elem?, length
+from std.List use List
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 one_less : (level : ℕ) → level ≡ suc level - 1
@@ -97,3 +99,25 @@ runner-group_rows-returns known = grind auto
 pub runner-first_answer-returns : runner-first_answer-returns-goal {𝓁}
 unfolding first_answer
 runner-first_answer-returns known = grind auto
+
+no_round : (job : runner-Job) (values : List Cell) (limits : Limits) (depth : ℕ) (it : syntax-Recursion) (at : ℕ) (progress : runner-Progress) → depth ≡ 0
+  → closers job values limits depth it at progress ≡ fault at Problem.TooDeep
+unfolding closers
+no_round job values limits zero it at progress _ = refl
+no_round job values limits (suc depth) it at progress none = absurd (omega only none)
+
+inner_rounds : (job : runner-Job) (values : List Cell) (limits : Limits) (depth : ℕ) (it : syntax-Recursion) (at : ℕ) (progress : runner-Progress) → ¬ (depth ≡ 0)
+  → closers job values limits depth it at progress ≡ rounds job values limits (closers job values limits (depth - 1)) it at progress
+unfolding closers
+inner_rounds job values limits zero it at progress some = absurd (some refl)
+inner_rounds job values limits (suc depth) it at progress _ = ap (λ below. rounds job values limits (closers job values limits below) it at progress) (one_less depth)
+
+pub runner-close-returns-then-depth-eq0 : runner-close-returns-then-depth-eq0-goal {𝓁}
+runner-close-returns-then-depth-eq0 known =
+  known.fault.ensures.value
+    ∙ sym (no_round known.args.job known.args.values.now known.args.limits known.args.depth known.args.it known.args.at known.args.progress known.if-depth-eq0.is)
+
+pub runner-close-returns : runner-close-returns-goal {𝓁}
+runner-close-returns known =
+  known.rounds.ensures.value
+    ∙ sym (inner_rounds known.args.job known.args.values.now known.args.limits known.args.depth known.args.it known.args.at known.args.progress known.if-depth-eq0.is)

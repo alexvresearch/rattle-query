@@ -164,6 +164,24 @@ pub(crate) enum Body {
     /// The rows of an earlier query.
     Whole(usize),
     Combine(SetOp, usize, usize),
+    /// The distinct rows of an earlier query.
+    Distinct(usize),
+    Recursive(Recursion),
+}
+
+/// A query that adds the rows of its step until a round adds none.
+/// The step's queries follow the place that holds the rows of the last round.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) struct Recursion {
+    /// Whether equal rows stay.
+    pub all: bool,
+    /// The query whose rows change in each round. Its own answer is the first part's.
+    pub place: usize,
+    /// The step's queries, from the first up to the end.
+    pub start: usize,
+    pub end: usize,
+    /// The step itself, the last of them.
+    pub step: usize,
 }
 
 /// A query comes after every query that it uses.

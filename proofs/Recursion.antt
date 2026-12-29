@@ -1,0 +1,112 @@
+-- A recursive query's answer is its rounds written out, and nothing less.
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, None, Option, ⊤
+mod Recursion {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.query.specs.Keys use Key, Seen, filtered_from, is_wanted, key_cmp
+from Rattle.query.specs.Lexing use Parsed
+from Rattle.query.specs.Runner use additions, extended_from, noted_answer, rounds_from, shortened, table_at, table_of
+from Rattle.query.specs.Binder use table_size
+from Rattle.query.types use Error, Table, runner-Progress, syntax-Recursion
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (again : runner-Progress → Parsed runner-Progress) (most : Option ℕ) (it : syntax-Recursion) (at : ℕ) where
+  -- The step finds nothing new, and the rows so far are the answer.
+  pub record Quiet (rows : Table) (progress answer : runner-Progress) : Type 0 where
+    pub step : Table
+    pub fresh : Table
+    pub ran : table_at progress.done it.step at ≡ Ok step
+    pub added : additions it.all rows step at most ≡ Ok fresh
+    pub none : eqb (table_size fresh) 0 ≡ true
+    pub is : noted_answer progress rows None ≡ answer
+
+  abbrev pub grown : Table → Table → Table
+  grown rows fresh = table_of (extended_from fresh.columns 0 rows.columns)
+
+  -- The step finds new rows, and the next round starts from only those.
+  pub record Busy (rows : Table) (progress : runner-Progress) (Rest : Table → runner-Progress → Type 0) : Type 0 where
+    pub step : Table
+    pub fresh : Table
+    pub next : runner-Progress
+    pub ran : table_at progress.done it.step at ≡ Ok step
+    pub added : additions it.all rows step at most ≡ Ok fresh
+    pub some : eqb (table_size fresh) 0 ≡ false
+    pub steps : again (noted_answer (shortened progress it.place) fresh None) ≡ Ok next
+    pub more : Rest (grown rows fresh) next
+
+  -- So many rounds that add rows, then one that adds none.
+  pub Unrolled : ℕ → runner-Progress → Table → runner-Progress → Type 0
+  Unrolled zero answer rows progress = Quiet rows progress answer
+  Unrolled (suc count) answer rows progress = Busy rows progress (Unrolled count answer)
+
+  pub record Within (most_rounds : ℕ) (rows : Table) (progress answer : runner-Progress) : Type 0 where
+    pub count : ℕ
+    pub below : count < most_rounds
+    pub levels : Unrolled count answer rows progress
+
+  abbrev run : ℕ → Table → runner-Progress → Parsed runner-Progress
+  run = rounds_from again most it at
+
+  -- An answer is a finite number of rounds, and the last one adds nothing.
+  pub unrolls : (fuel : ℕ) (rows : Table) (progress answer : runner-Progress) → run fuel rows progress ≡ Ok answer → Within fuel rows progress answer
+  unfolding Unrolled
+  unrolls zero rows progress answer is = absurd (grind only is)
+  unrolls (suc fuel) rows progress answer is = ran (table_at progress.done it.step at) refl (λ later next. unrolls fuel later next answer)
+    where
+      stepped : (step fresh : Table) → table_at progress.done it.step at ≡ Ok step → additions it.all rows step at most ≡ Ok fresh →
+        eqb (table_size fresh) 0 ≡ false → (got : Parsed runner-Progress) → again (noted_answer (shortened progress it.place) fresh None) ≡ got →
+        ((next : runner-Progress) → run fuel (grown rows fresh) next ≡ Ok answer → Within fuel (grown rows fresh) next answer) →
+        Within (suc fuel) rows progress answer
+      stepped step fresh one two some (Err error) three _ = absurd (grind (auto, is, one, two, some, three))
+      stepped step fresh one two some (Ok next) three rest =
+        let more = rest next (grind (auto, is, one, two, some, three)) in
+        let low = more.below in
+        record { count = suc more.count; below = omega only low;
+          levels = record { step = step; fresh = fresh; next = next; ran = one; added = two; some = some; steps = three; more = more.levels } }
+      counted : (step fresh : Table) → table_at progress.done it.step at ≡ Ok step → additions it.all rows step at most ≡ Ok fresh →
+        (none : Bool) → eqb (table_size fresh) 0 ≡ none → ((later : Table) (next : runner-Progress) → run fuel later next ≡ Ok answer → Within fuel later next answer) → Within (suc fuel) rows progress answer
+      counted step fresh one two true three _ =
+        record { count = 0; below = omega only; levels = record { step = step; fresh = fresh; ran = one; added = two; none = three; is = grind (auto, is, one, two, three) } }
+      counted step fresh one two false three rest =
+        stepped step fresh one two three (again (noted_answer (shortened progress it.place) fresh None)) refl (λ next. rest (grown rows fresh) next)
+      added : (step : Table) → table_at progress.done it.step at ≡ Ok step → (got : Parsed Table) → additions it.all rows step at most ≡ got → ((later : Table) (next : runner-Progress) → run fuel later next ≡ Ok answer → Within fuel later next answer) →
+        Within (suc fuel) rows progress answer
+      added step one (Err error) two _ = absurd (grind (auto, is, one, two))
+      added step one (Ok fresh) two rest = counted step fresh one two (eqb (table_size fresh) 0) refl rest
+      ran : (got : Parsed Table) → table_at progress.done it.step at ≡ got → ((later : Table) (next : runner-Progress) → run fuel later next ≡ Ok answer → Within fuel later next answer) → Within (suc fuel) rows progress answer
+      ran (Err error) one _ = absurd (grind (auto, is, one))
+      ran (Ok step) one rest = added step one (additions it.all rows step at most) refl rest
+
+  -- The rounds written out give the answer, whenever the limit allows that many.
+  pub rolls : (count fuel : ℕ) (rows : Table) (progress answer : runner-Progress) → count < fuel → Unrolled count answer rows progress → run fuel rows progress ≡ Ok answer
+  unfolding Unrolled
+  rolls count zero _ _ _ low _ = absurd (omega only low)
+  rolls zero (suc fuel) rows progress answer _ levels =
+    let one = levels.ran in let two = levels.added in let three = levels.none in let four = levels.is in grind (auto, one, two, three, four)
+  rolls (suc count) (suc fuel) rows progress answer low levels =
+    let one = levels.ran in let two = levels.added in let three = levels.some in let four = levels.steps in
+    let more = rolls count fuel (grown rows levels.fresh) levels.next answer (omega only low) levels.more in
+    grind (auto, one, two, three, four, more)
+
+  -- A higher limit never changes an answer.
+  pub same-answer : (fuel higher : ℕ) (rows : Table) (progress answer : runner-Progress) → fuel ≤ higher → run fuel rows progress ≡ Ok answer → run higher rows progress ≡ Ok answer
+  same-answer fuel higher rows progress answer wide is =
+    let it = unrolls fuel rows progress answer is in
+    let low = it.below in rolls it.count higher rows progress answer (omega only (low, wide)) it.levels
+
+-- With UNION, no row of a round repeats one from an earlier round.
+abbrev pub AllNew : List Key → Seen Key → List ℕ → Type 0
+AllNew _ _ [] = ⊤
+AllNew keys seen (row ∷ rest) = (is_wanted key_cmp keys seen false row ≡ true) × AllNew keys seen rest
+
+pub all-new : (keys : List Key) (seen : Seen Key) (rows : List ℕ) → AllNew keys seen (filtered_from key_cmp keys seen false rows)
+all-new _ _ [] = tt
+all-new keys seen (row ∷ rest) = go (is_wanted key_cmp keys seen false row) refl (all-new keys seen rest)
+  where
+    go : (it : Bool) → is_wanted key_cmp keys seen false row ≡ it → AllNew keys seen (filtered_from key_cmp keys seen false rest) →
+      AllNew keys seen (filtered_from key_cmp keys seen false (row ∷ rest))
+    go true is more = subst (AllNew keys seen) {x = row ∷ filtered_from key_cmp keys seen false rest} (grind (auto, is)) (is, more)
+    go false is more = subst (AllNew keys seen) {x = filtered_from key_cmp keys seen false rest} (grind (auto, is)) more

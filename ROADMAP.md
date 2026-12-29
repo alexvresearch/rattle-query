@@ -17,7 +17,8 @@ what a complete `SELECT` covers.
 | Windows | [`LAG` and `LEAD`](docs/README.md#previous-and-next-values) with per-row offsets and defaults | Same window clauses as rankings. No negative offsets |
 | Rankings | [`ROW_NUMBER`, `RANK` and `DENSE_RANK`](docs/README.md#window-rankings) | Standalone `SELECT` items. One partition expression and one order expression |
 | Common table expressions | [`WITH name(columns) AS (query)`](docs/README.md#name-the-columns-of-a-common-table-expression) | One distinct name per output column |
-| Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value, and [with the outer row](docs/README.md#subqueries) | Not with the outer row in `FROM`, `ON` or a set operation. No `WITH RECURSIVE` |
+| Recursion | [`WITH RECURSIVE`](docs/README.md#recursive-queries) with `UNION` or `UNION ALL` | One use of the name. No `ORDER BY` or `LIMIT` in it. 1000 rounds by default |
+| Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value, and [with the outer row](docs/README.md#subqueries) | Not with the outer row in `FROM`, `ON` or a set operation. |
 | Sets | [`UNION`, `INTERSECT` and `EXCEPT`](docs/README.md#set-operations), each with or without `ALL` | Both sides need the same number of columns |
 | Types | 64-bit integers and floats, text, booleans, [dates and UTC times](docs/README.md#dates-and-times) | No intervals |
 | Types | [Exact decimals](docs/README.md#decimals) with up to 18 digits after the point | 64-bit units. No division or average |
@@ -26,7 +27,7 @@ what a complete `SELECT` covers.
 | Speed | [Ordering only the rows of a page](docs/README.md#order) | Still builds all sort keys |
 | Speed | [Indexed `IN` and `NOT IN` subqueries](docs/README.md#subqueries) | Integers and text. Floats and booleans scan |
 | Speed | Sorts, `DISTINCT` and filters [borrow the cells](benches/README.md#memory) they compare | An answer in a new order is a copy |
-| Limits | [Pairs, rows and subquery runs](docs/README.md#limits) | Rows, not bytes. Each join and expression has its own |
+| Limits | [Pairs, rows, subquery runs and rounds](docs/README.md#limits) | Rows, not bytes. Each join and expression has its own |
 | Speed | Joins on equal columns use an index | One thread. See the [benchmarks](benches/README.md) |
 
 ## Next

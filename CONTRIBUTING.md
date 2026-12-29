@@ -58,6 +58,9 @@ nulls and errors.
 numbers gives the order that filing each row under its key gives.
 [Around](proofs/Around.antt) proves that a subquery with an outer row gives the
 answer that its specification describes, however deeply queries nest.
+[Recursion](proofs/Recursion.antt) proves that a recursive answer equals its
+rounds written out, that a higher limit never changes it and that `UNION` adds no
+row of an earlier round.
 [Shortcuts](proofs/Shortcuts.antt) proves that the direct paths for a first
 table, an empty filter, an answer in its own order and an operator with simple
 operands give what the general rules give.

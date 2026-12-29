@@ -6,8 +6,7 @@ from Rattle.query.crate.needs use
     parser-expression-returns-goal, parser-expression-returns-then-depth-eq0-goal, parser-query-returns-goal,
     parser-query-returns-then-depth-eq0-goal
 from Rattle.query.specs.Parsing use Draft, Tokens, mistake, parse_operators, parse_whole, readers
-from Rattle.query.specs.Lexing use Text
-from std.List use List
+from Rattle.query.types use parser-Title as Title
 from Rattle.query.types use Problem
 from RattleGenerated.Prelude use Err
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -21,11 +20,11 @@ unfolding readers
 no_expression tokens zero level draft _ = refl
 no_expression tokens (suc depth) level draft none = absurd (omega only none)
 
-no_query : (tokens : Tokens) (depth : ℕ) (draft : Draft) (aliases : List Text) → depth ≡ 0
-  → (readers tokens depth).1 draft aliases ≡ Err (mistake tokens draft.at Problem.TooDeep)
+no_query : (tokens : Tokens) (depth : ℕ) (draft : Draft) (title : Title) → depth ≡ 0
+  → (readers tokens depth).1 draft title ≡ Err (mistake tokens draft.at Problem.TooDeep)
 unfolding readers
-no_query tokens zero draft aliases _ = refl
-no_query tokens (suc depth) draft aliases none = absurd (omega only none)
+no_query tokens zero draft title _ = refl
+no_query tokens (suc depth) draft title none = absurd (omega only none)
 
 inner_expression : (tokens : Tokens) (depth level : ℕ) (draft : Draft) → ¬ (depth ≡ 0)
   → (readers tokens depth).0 level draft ≡ parse_operators tokens (readers tokens (depth - 1)) level draft
@@ -33,11 +32,11 @@ unfolding readers
 inner_expression tokens zero level draft some = absurd (some refl)
 inner_expression tokens (suc depth) level draft _ = ap (λ below. parse_operators tokens (readers tokens below) level draft) (one_less depth)
 
-inner_query : (tokens : Tokens) (depth : ℕ) (draft : Draft) (aliases : List Text) → ¬ (depth ≡ 0)
-  → (readers tokens depth).1 draft aliases ≡ parse_whole tokens (readers tokens (depth - 1)) draft aliases
+inner_query : (tokens : Tokens) (depth : ℕ) (draft : Draft) (title : Title) → ¬ (depth ≡ 0)
+  → (readers tokens depth).1 draft title ≡ parse_whole tokens (readers tokens (depth - 1)) draft title
 unfolding readers
-inner_query tokens zero draft aliases some = absurd (some refl)
-inner_query tokens (suc depth) draft aliases _ = ap (λ below. parse_whole tokens (readers tokens below) draft aliases) (one_less depth)
+inner_query tokens zero draft title some = absurd (some refl)
+inner_query tokens (suc depth) draft title _ = ap (λ below. parse_whole tokens (readers tokens below) draft title) (one_less depth)
 
 pub parser-expression-returns-then-depth-eq0 : parser-expression-returns-then-depth-eq0-goal {𝓁}
 parser-expression-returns-then-depth-eq0 known =
@@ -47,7 +46,7 @@ parser-expression-returns-then-depth-eq0 known =
 pub parser-query-returns-then-depth-eq0 : parser-query-returns-then-depth-eq0-goal {𝓁}
 parser-query-returns-then-depth-eq0 known =
   ap (λ it. Err it) known.fail.ensures.value
-    ∙ sym (no_query known.args.tokens.now known.args.depth known.args.from known.args.aliases known.if-depth-eq0.is)
+    ∙ sym (no_query known.args.tokens.now known.args.depth known.args.from known.args.title known.if-depth-eq0.is)
 
 pub parser-expression-returns : parser-expression-returns-goal {𝓁}
 parser-expression-returns known =
@@ -57,4 +56,4 @@ parser-expression-returns known =
 pub parser-query-returns : parser-query-returns-goal {𝓁}
 parser-query-returns known =
   known.whole.ensures.value
-    ∙ sym (inner_query known.args.tokens.now known.args.depth known.args.from known.args.aliases known.if-depth-eq0.is)
+    ∙ sym (inner_query known.args.tokens.now known.args.depth known.args.from known.args.title known.if-depth-eq0.is)

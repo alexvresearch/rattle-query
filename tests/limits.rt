@@ -14,13 +14,13 @@ fn tables() -> Vec<Table> {
 fn needs(sql: &str, rows: usize, runs: usize) {
     let statement = Statement::parse(sql).unwrap();
     let whole = statement.run(&tables(), &[], 1000).unwrap();
-    let limits = Limits { max_pairs: 1000, max_rows: Some(rows), max_runs: Some(runs) };
+    let limits = Limits { max_pairs: 1000, max_rows: Some(rows), max_runs: Some(runs), max_rounds: 0 };
     match statement.run_within(&tables(), &[], limits) {
         Ok(it) => assert!(it == whole),
         Err(error) => { println!("{}\n{:?}", sql, error); panic!("should fit"); }
     }
-    if rows > 0 { stops(&statement, Limits { max_pairs: 1000, max_rows: Some(rows - 1), max_runs: None }, Problem::TooManyRows); }
-    if runs > 0 { stops(&statement, Limits { max_pairs: 1000, max_rows: None, max_runs: Some(runs - 1) }, Problem::TooManyRuns); }
+    if rows > 0 { stops(&statement, Limits { max_pairs: 1000, max_rows: Some(rows - 1), max_runs: None, max_rounds: 0 }, Problem::TooManyRows); }
+    if runs > 0 { stops(&statement, Limits { max_pairs: 1000, max_rows: None, max_runs: Some(runs - 1), max_rounds: 0 }, Problem::TooManyRuns); }
 }
 
 fn stops(statement: &Statement, limits: Limits, problem: Problem) {

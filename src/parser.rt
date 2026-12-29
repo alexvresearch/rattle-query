@@ -1,9 +1,9 @@
 //! Tokens to queries. Every function takes the draft so far and gives it back with more in it.
 
 use crate::dates::field_named;
-use crate::lexer::{Key, Lexeme, Mark, Token, go, pick, raised, same, same_name, spelling};
+use crate::lexer::{after, Key, Lexeme, Mark, Token, go, pick, raised, same, same_name, spelling};
 use crate::syntax::{
-    Binary, Body, Bound, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Ranking, Select, SetOp, Source, Step, Summary, Total, Unary, WindowFn,
+    Binary, Body, Bound, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Ranking, Recursion, Select, SetOp, Source, Step, Summary, Total, Unary, WindowFn,
 };
 use crate::{Cell, Error, Kind, Problem, Wanted};
 
@@ -484,7 +484,7 @@ fn same_test(tokens: &[Lexeme], depth: usize, at: usize, not: bool, from: Draft)
 fn nested(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, usize), Error>
     ensures { result ≡ specs.parse_nested tokens.now (specs.readers tokens.now depth) from }
 {
-    let (inside, index) = query(tokens, depth, from, Vec::new())?;
+    let (inside, index) = query(tokens, depth, from, untitled())?;
     let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
     Ok((moved(inside, end), index))
 }
@@ -960,6 +960,20 @@ fn summed(draft: Draft, summary: Summary) -> Draft
 
 // ---- Queries
 
+/// What WITH says about a query before its text.
+#[derive(Clone, Drop)]
+struct Title {
+    aliases: Vec<String>,
+    /// The name by which the query may use its own rows.
+    own: Option<String>,
+}
+
+fn untitled() -> Title
+    ensures { result ≡ specs.untitled }
+{
+    Title { aliases: Vec::new(), own: None }
+}
+
 /// Seal a query's body with its aggregates, and give the query's number.
 fn seal(draft: Draft, body: Body, orders: Vec<Order>, limit: Vec<Step>, offset: Vec<Step>, at: usize, aliases: Vec<String>) -> (Draft, usize)
     ensures { result ≡ specs.sealed draft body orders limit offset at aliases }
@@ -972,27 +986,42 @@ fn seal(draft: Draft, body: Body, orders: Vec<Order>, limit: Vec<Step>, offset: 
 }
 
 /// A whole query, up to a token that can't be part of it. It leaves the outer query's steps alone.
-fn query(tokens: &[Lexeme], depth: usize, from: Draft, aliases: Vec<String>) -> Result<(Draft, usize), Error>
-    ensures { result ≡ (specs.readers tokens.now depth).1 from aliases }
+fn query(tokens: &[Lexeme], depth: usize, from: Draft, title: Title) -> Result<(Draft, usize), Error>
+    ensures { result ≡ (specs.readers tokens.now depth).1 from title }
 {
     if depth == 0 { return Err(fail(tokens, from.at, Problem::TooDeep)); }
-    whole(tokens, depth - 1, from, aliases)
+    whole(tokens, depth - 1, from, title)
 }
 
-fn whole(tokens: &[Lexeme], depth: usize, from: Draft, aliases: Vec<String>) -> Result<(Draft, usize), Error>
-    ensures { result ≡ specs.parse_whole tokens.now (specs.readers tokens.now depth) from aliases }
+fn whole(tokens: &[Lexeme], depth: usize, from: Draft, title: Title) -> Result<(Draft, usize), Error>
+    ensures { result ≡ specs.parse_whole tokens.now (specs.readers tokens.now depth) from title }
 {
     let at = offset(tokens, from.at);
     let known = from.names.len();
     let (draft, steps) = with_steps(from, Vec::new());
     let (draft, summaries) = with_summaries(draft, Vec::new());
     let draft = with(tokens, depth, draft)?;
-    let (draft, body) = union(tokens, depth, draft)?;
+    let (draft, body) = union(tokens, depth, &title, draft)?;
+    ended(tokens, draft.at, &body)?;
     let (draft, orders) = ordering(tokens, depth, draft)?;
     let (draft, limit) = clause(tokens, depth, Key::Limit, draft)?;
     let (draft, skipped) = clause(tokens, depth, Key::Offset, draft)?;
-    let (draft, index) = seal(draft, body, orders, limit, skipped, at, aliases);
+    let (draft, index) = seal(draft, body, orders, limit, skipped, at, title.aliases);
     Ok((restored(draft, steps, summaries, known), index))
+}
+
+fn is_recursion(body: &Body) -> bool
+    ensures { result ≡ specs.is_recursion body.now }
+{
+    match body { Body::Recursive(_) => true, _ => false }
+}
+
+/// Nothing may follow the second part of a recursive query.
+fn ended(tokens: &[Lexeme], at: usize, body: &Body) -> Result<(), Error>
+    ensures { result ≡ specs.ended tokens.now at body.now }
+{
+    if is_recursion(body) && !is_mark(tokens, at, Mark::Close) { return Err(fail(tokens, at, Problem::Expected(Wanted::Close))); }
+    Ok(())
 }
 
 /// The draft with the outer query's parts back in place.
@@ -1005,17 +1034,27 @@ fn restored(draft: Draft, steps: Vec<Step>, summaries: Vec<Summary>, known: usiz
     Draft { at, steps, summaries, queries, names, parameters }
 }
 
-/// WITH name [(column, …)] AS (query), …
+/// Keep RECURSIVE available as the name of a query.
+fn recursive_word(tokens: &[Lexeme], at: usize) -> bool
+    ensures { result ≡ specs.recursive_word tokens.now at }
+{
+    let after = next(tokens, at);
+    same(word(tokens, at).as_str(), "RECURSIVE") && !is_key(tokens, after, Key::As) && !is_mark(tokens, after, Mark::Open)
+}
+
+/// WITH [RECURSIVE] name [(column, …)] AS (query), …
 fn with(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
     ensures { result ≡ specs.parse_with tokens.now (specs.readers tokens.now depth) from }
 {
     if !is_key(tokens, from.at, Key::With) { return Ok(from); }
     let start = next(tokens, from.at);
-    let mut draft = common(tokens, depth, moved(from, start))?;
+    let recursive = recursive_word(tokens, start);
+    let first = if recursive { next(tokens, start) } else { start };
+    let mut draft = common(tokens, depth, recursive, moved(from, first))?;
     for _token in tokens {
         if !is_mark(tokens, draft.at, Mark::Comma) { return Ok(draft); }
         let start = next(tokens, draft.at);
-        draft = common(tokens, depth, moved(draft, start))?;
+        draft = common(tokens, depth, recursive, moved(draft, start))?;
     }
     Ok(draft)
 }
@@ -1027,14 +1066,15 @@ fn cte_names(tokens: &[Lexeme], at: usize) -> Result<(usize, Vec<String>), Error
     Ok((at, Vec::new()))
 }
 
-fn common(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<Draft, Error>
-    ensures { result ≡ specs.parse_common tokens.now (specs.readers tokens.now depth) from }
+fn common(tokens: &[Lexeme], depth: usize, recursive: bool, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_common tokens.now (specs.readers tokens.now depth) recursive from }
 {
     let name = want_name(tokens, from.at)?;
     let (after, aliases) = cte_names(tokens, next(tokens, from.at))?;
     let as_word = want_key(tokens, after, Key::As, Wanted::As)?;
     let start = want_mark(tokens, as_word, Mark::Open, Wanted::Open)?;
-    let (inside, index) = query(tokens, depth, moved(from, start), aliases)?;
+    let own = if recursive { Some(name.clone()) } else { None };
+    let (inside, index) = query(tokens, depth, moved(from, start), Title { aliases, own })?;
     let end = want_mark(tokens, inside.at, Mark::Close, Wanted::Close)?;
     let mut draft = moved(inside, end);
     draft.names.push((name, index));
@@ -1115,14 +1155,111 @@ fn meet(tokens: &[Lexeme], depth: usize, op: SetOp, left: (Draft, Body)) -> Resu
     Ok(both_sides(op, first, right, at))
 }
 
+/// Where the sources of a query use this place.
+fn uses_in(sources: &[Source], place: usize) -> Vec<usize>
+    ensures { result ≡ specs.uses_in place sources.now }
+{
+    let mut found = Vec::new();
+    for source in sources {
+        if let Origin::Query(index) = &source.origin {
+            if *index == place { found.push(source.at); }
+        }
+    }
+    found
+}
+
+fn all_uses(queries: &[Query], place: usize) -> Vec<usize>
+    ensures { result ≡ specs.uses place queries.now }
+{
+    let mut found = Vec::new();
+    for query in queries {
+        if let Body::Select(it) = &query.body {
+            let mut more = uses_in(&it.sources, place);
+            found.append(&mut more);
+        }
+    }
+    found
+}
+
+/// The first part of a union under the query's own name.
+fn placed(all: bool, first: usize, at: usize, title: &Title, name: &str, draft: Draft) -> (Draft, usize)
+    ensures { result ≡ specs.with_place all first at title.now name.now draft }
+{
+    let body = if all { Body::Whole(first) } else { Body::Distinct(first) };
+    let (mut draft, place) = seal(draft, body, Vec::new(), Vec::new(), Vec::new(), at, title.aliases.clone());
+    draft.names.push((String::from(name), place));
+    (draft, place)
+}
+
+/// The draft with only so many names.
+fn unnamed(draft: Draft, known: usize) -> Draft
+    ensures { result ≡ specs.fewer_names draft known }
+{
+    let Draft { at, steps, summaries, queries, names, parameters } = draft;
+    let mut names = names;
+    names.truncate(known);
+    Draft { at, steps, summaries, queries, names, parameters }
+}
+
+/// A union whose second part uses the name of the whole, or a plain one.
+fn looped(op: SetOp, first: usize, place: usize, start: usize, right: (Draft, Body), at: usize) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.looped op first place start right at }
+{
+    let (from, body) = right;
+    let (draft, step) = seal(from, body, Vec::new(), Vec::new(), Vec::new(), at, Vec::new());
+    let found = all_uses(after(&draft.queries, start), place);
+    if let Some(again) = pick(&found, 1) { return Err(Error { at: *again, problem: Problem::Recursion }); }
+    if found.is_empty() { return Ok((draft, Body::Combine(op, first, step))); }
+    let end = draft.queries.len();
+    Ok((draft, Body::Recursive(Recursion { all: is_all(op), place, start, end, step })))
+}
+
+/// A union in which the second part may use the name of the whole.
+fn renewed(tokens: &[Lexeme], depth: usize, op: SetOp, title: &Title, name: &str, left: (Draft, Body)) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.parse_renewed tokens.now (specs.readers tokens.now depth) op title.now name.now left }
+{
+    let at = offset(tokens, left.0.at);
+    let start = after_set(tokens, left.0.at, op);
+    let known = left.0.names.len();
+    let (draft, first) = left_side(tokens, left);
+    let (draft, place) = placed(is_all(op), first, at, title, name, draft);
+    let begin = draft.queries.len();
+    let right = intersection(tokens, depth, moved(draft, start))?;
+    let (draft, body) = looped(op, first, place, begin, right, at)?;
+    Ok((unnamed(draft, known), body))
+}
+
+fn is_union(op: SetOp) -> bool
+    ensures { result ≡ specs.is_union op }
+{
+    match op { SetOp::Union | SetOp::UnionAll => true, _ => false }
+}
+
+fn is_all(op: SetOp) -> bool
+    ensures { result ≡ specs.is_all op }
+{
+    match op { SetOp::UnionAll | SetOp::IntersectAll | SetOp::ExceptAll => true, _ => false }
+}
+
+/// The next part of a query, with the operator before it.
+fn added(tokens: &[Lexeme], depth: usize, op: SetOp, title: &Title, left: (Draft, Body)) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.parse_added tokens.now (specs.readers tokens.now depth) op title.now left }
+{
+    match &title.own {
+        Some(name) if is_union(op) => renewed(tokens, depth, op, title, name.as_str(), left),
+        _ => combine(tokens, depth, op, left),
+    }
+}
+
 /// Queries with UNION or EXCEPT between them, from left to right.
-fn union(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Body), Error>
-    ensures { result ≡ specs.parse_union tokens.now (specs.readers tokens.now depth) from }
+fn union(tokens: &[Lexeme], depth: usize, title: &Title, from: Draft) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.parse_union tokens.now (specs.readers tokens.now depth) title.now from }
 {
     let mut left = intersection(tokens, depth, from)?;
     for _token in tokens {
+        if is_recursion(&left.1) { return Ok(left); }
         match set_at(tokens, left.0.at) {
-            Some(op) => left = combine(tokens, depth, op, left)?,
+            Some(op) => left = added(tokens, depth, op, title, left)?,
             None => return Ok(left),
         }
     }
@@ -1708,7 +1845,7 @@ pub(crate) fn statement(tokens: &[Lexeme]) -> Result<Vec<Query>, Error>
     let start = Draft {
         at: 0, steps: Vec::new(), summaries: Vec::new(), queries: Vec::new(), names: Vec::new(), parameters: 0,
     };
-    let (draft, _) = query(tokens, DEPTH, start, Vec::new())?;
+    let (draft, _) = query(tokens, DEPTH, start, untitled())?;
     let end = if is_mark(tokens, draft.at, Mark::Semicolon) { next(tokens, draft.at) } else { draft.at };
     match token(tokens, end) {
         Token::End => Ok(draft.queries),

@@ -1,0 +1,122 @@
+//! Recursive queries: levels, cycles, duplicates and the round limit.
+use query::{query, Cell, Column, Limits, Problem, Statement, Table};
+
+fn tables() -> Vec<Table> {
+    vec![
+        // A tree of parts, and a graph with the cycle 1, 2, 3.
+        Table::new("parts", vec![
+            Column::ints("id", vec![Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)]),
+            Column::ints("parent", vec![None, Some(1), Some(1), Some(2), Some(4), Some(3)]),
+        ]),
+        Table::new("edges", vec![
+            Column::ints("a", vec![Some(1), Some(2), Some(3), Some(3), Some(4), Some(1)]),
+            Column::ints("b", vec![Some(2), Some(3), Some(1), Some(4), Some(5), Some(2)]),
+        ]),
+    ]
+}
+
+fn gives(sql: &str, wanted: &[&str]) {
+    match query(sql, &tables(), &[]) {
+        Ok(table) => {
+            let mut lines = Vec::new();
+            for row in 0..table.len() { lines.push(table.line(row)); }
+            if lines.join("; ") != wanted.join("; ") { println!("{sql}\n{:?}", lines); panic!("other rows"); }
+        }
+        Err(error) => { println!("{sql}\n{:?}", error); panic!("failed"); }
+    }
+}
+
+fn fails(sql: &str, place: &str, problem: Problem) {
+    match query(sql, &tables(), &[]) {
+        Ok(_) => { println!("{sql}"); panic!("no error"); }
+        Err(error) => if error.problem != problem || !sql[error.at..].starts_with(place) { println!("{sql}\n{:?}", error); panic!("other error"); },
+    }
+}
+
+/// The rows of a recursive query equal those of its levels, written out.
+fn unrolled(depth: usize) {
+    let mut levels = String::from("SELECT id, 0 AS level FROM parts WHERE parent IS NULL");
+    let mut whole = format!("SELECT * FROM ({levels}) AS l0");
+    for level in 1..=depth {
+        levels = format!("SELECT p.id, t.level + 1 AS level FROM ({levels}) AS t JOIN parts AS p ON p.parent = t.id");
+        whole = format!("{whole} UNION ALL SELECT * FROM ({levels}) AS l{level}");
+    }
+    let sql = "WITH RECURSIVE t(id, level) AS (SELECT id, 0 FROM parts WHERE parent IS NULL
+        UNION ALL SELECT p.id, t.level + 1 FROM t JOIN parts AS p ON p.parent = t.id) SELECT * FROM t";
+    let one = query(sql, &tables(), &[]).unwrap();
+    let other = query(whole.as_str(), &tables(), &[]).unwrap();
+    assert!(one.len() == 6 && other.len() == 6);
+    for column in 0..2 { assert!(one.columns[column].cells == other.columns[column].cells); }
+}
+
+fn main() {
+    // Counting, with the first part's names or the given ones.
+    gives("WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 5) SELECT n FROM t", &["1", "2", "3", "4", "5"]);
+    gives("WITH RECURSIVE t AS (SELECT 1 AS n UNION SELECT n + 1 FROM t WHERE n < 3) SELECT n FROM t", &["1", "2", "3"]);
+    gives("WITH RECURSIVE t(n) AS (VALUES (1), (10) UNION ALL SELECT n + 1 FROM t WHERE n % 10 < 2) SELECT * FROM t", &["1", "10", "2", "11", "12"]);
+    gives("WITH RECURSIVE f(a, b) AS (SELECT 0, 1 UNION ALL SELECT b, a + b FROM f WHERE b < 30) SELECT a FROM f ORDER BY a DESC LIMIT 3", &["21", "13", "8"]);
+
+    // A tree in level order, and what each round adds.
+    gives("WITH RECURSIVE t(id, level) AS (SELECT id, 0 FROM parts WHERE parent IS NULL
+        UNION ALL SELECT p.id, level + 1 FROM parts AS p JOIN t ON p.parent = t.id) SELECT id, level FROM t",
+        &["1  0", "2  1", "3  1", "4  2", "6  2", "5  3"]);
+    unrolled(3);
+    unrolled(5);
+
+    // UNION ends on a cycle, because no row comes twice.
+    gives("WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT b FROM edges JOIN r ON a = n) SELECT n FROM r", &["1", "2", "3", "4", "5"]);
+    gives("WITH RECURSIVE r(n) AS (SELECT 5 UNION SELECT b FROM edges JOIN r ON a = n) SELECT n FROM r", &["5"]);
+    gives("WITH RECURSIVE r(n) AS (SELECT a FROM edges UNION SELECT n FROM r) SELECT n FROM r", &["1", "2", "3", "4"]);
+    gives("WITH RECURSIVE r(n, m) AS (SELECT 1, NULL UNION SELECT n, m FROM r) SELECT n, m FROM r", &["1  NULL"]);
+    // UNION ALL doesn't end there, and no rows come back.
+    fails("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT DISTINCT b FROM edges JOIN r ON a = n) SELECT n FROM r LIMIT 1", "SELECT 1", Problem::TooManyRounds);
+
+    // Nothing to start from, and other queries around it.
+    gives("WITH RECURSIVE t(n) AS (SELECT id FROM parts WHERE id > 9 UNION ALL SELECT n + 1 FROM t) SELECT COUNT(*) FROM t", &["0"]);
+    gives("WITH RECURSIVE one AS (SELECT 3 AS top), t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t, one WHERE n < top), u AS (SELECT n * n AS s FROM t) SELECT SUM(s) FROM u", &["14"]);
+    gives("SELECT id FROM parts WHERE id IN (WITH RECURSIVE t(n) AS (SELECT 2 UNION ALL SELECT n * 2 FROM t WHERE n < 8) SELECT n FROM t)", &["2", "4"]);
+    gives("WITH RECURSIVE t(n) AS (WITH s AS (SELECT 4 AS n) SELECT n FROM s UNION ALL SELECT n - 1 FROM t WHERE n > 2) SELECT n FROM t", &["4", "3", "2"]);
+    // A plain query under the same word, in several parts.
+    gives("WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT 1 UNION SELECT 2 EXCEPT SELECT 3) SELECT n FROM t", &["1", "2"]);
+    gives("WITH RECURSIVE t(n) AS (SELECT 1 EXCEPT SELECT 2 UNION ALL SELECT n + 1 FROM t WHERE n < 2) SELECT n FROM t", &["1", "2"]);
+    gives("WITH RECURSIVE AS (SELECT 7 AS n) SELECT n FROM recursive", &["7"]);
+    gives("WITH recursive(n) AS (SELECT 7) SELECT n FROM recursive", &["7"]);
+    // A recursive query in each round of another one.
+    gives("WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL
+        SELECT * FROM (WITH RECURSIVE u(m) AS (SELECT n FROM t UNION ALL SELECT m + 1 FROM u WHERE m % 3 <> 0) SELECT MAX(m) + 1 AS n FROM u) AS v WHERE n < 10) SELECT n FROM t",
+        &["1", "4", "7"]);
+    // Subqueries of the step run again in each round.
+    gives("WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT (SELECT MIN(b) FROM edges WHERE a = t.n) + 10 * (SELECT COUNT(*) FROM parts WHERE parent > t.n) FROM t WHERE n < 4) SELECT n FROM t",
+        &["1", "32"]);
+
+    // The first part names and types the columns.
+    gives("WITH RECURSIVE t(x) AS (SELECT 1.5 UNION ALL SELECT 4 FROM t WHERE x < 2) SELECT x FROM t", &["1.5", "4"]);
+    fails("WITH RECURSIVE t(x) AS (SELECT 1 UNION ALL SELECT x + 1.5 FROM t WHERE x < 2) SELECT x FROM t", "SELECT 1", Problem::WrongKind);
+    fails("WITH RECURSIVE t(x) AS (SELECT 1 UNION ALL SELECT x, x FROM t) SELECT x FROM t", "SELECT 1", Problem::ColumnCount);
+    fails("WITH RECURSIVE t(x, y) AS (SELECT 1 UNION ALL SELECT x FROM t) SELECT x FROM t", "UNION", Problem::ColumnCount);
+
+    // One use of the name, in the second part, and nothing after it.
+    fails("WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT x.n FROM t AS x JOIN t AS y ON x.n = y.n) SELECT n FROM t", "t AS y", Problem::Recursion);
+    fails("WITH RECURSIVE t(n) AS (SELECT n FROM t UNION ALL SELECT 1) SELECT n FROM t", "t UNION", Problem::UnknownTable);
+    fails("WITH RECURSIVE t(n) AS (SELECT 1 EXCEPT SELECT n FROM t) SELECT n FROM t", "t) SEL", Problem::UnknownTable);
+    fails("WITH t(n) AS (SELECT 1 UNION ALL SELECT n FROM t) SELECT n FROM t", "t) SEL", Problem::UnknownTable);
+    fails("WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t LIMIT 3) SELECT n FROM t", "LIMIT", Problem::Expected(query::Wanted::Close));
+    fails("WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t UNION SELECT 3) SELECT n FROM t", "UNION SEL", Problem::Expected(query::Wanted::Close));
+
+    // Four rounds: three that add a row and one that doesn't.
+    let four = Statement::parse("WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 4) SELECT n FROM t").unwrap();
+    let mut limits = Limits::new(100);
+    assert!(limits.max_rounds == 1000);
+    limits.max_rounds = 4;
+    assert!(four.run_within(&tables(), &[], limits).unwrap().len() == 4);
+    limits.max_rounds = 3;
+    match four.run_within(&tables(), &[], limits) { Err(it) => assert!(it.problem == Problem::TooManyRounds), Ok(_) => panic!("too many rounds") }
+    limits.max_rounds = 4;
+    limits.max_rows = Some(4);
+    assert!(four.run_within(&tables(), &[], limits).is_ok());
+    limits.max_rows = Some(3);
+    match four.run_within(&tables(), &[], limits) { Err(it) => assert!(it.problem == Problem::TooManyRows), Ok(_) => panic!("too many rows") }
+    let given = Statement::parse("WITH RECURSIVE t(n) AS (SELECT ? UNION ALL SELECT n + ? FROM t WHERE n < ?) SELECT n FROM t").unwrap();
+    assert!(given.run(&[], &[Cell::Int(5), Cell::Int(2), Cell::Int(9)], 100).unwrap().columns[0].cells == [Cell::Int(5), Cell::Int(7), Cell::Int(9)]);
+    println!("the rounds hold");
+}

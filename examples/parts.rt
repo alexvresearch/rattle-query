@@ -1,0 +1,24 @@
+//! Every part of a bicycle, and how many of each it takes.
+
+use query::{Column, Table, query};
+
+fn main() {
+    let names = ["bicycle", "wheel", "spoke", "frame", "bolt"];
+    let given = |list: [Option<&str>; 6]| -> Vec<Option<String>> { list.iter().map(|it| it.map(|text| text.to_string())).collect() };
+    let uses = Table::new("uses", vec![
+        Column::texts("whole", given([Some(names[0]), Some(names[0]), Some(names[1]), Some(names[1]), Some(names[3]), Some(names[0])])),
+        Column::texts("part", given([Some(names[1]), Some(names[3]), Some(names[2]), Some(names[4]), Some(names[4]), Some(names[4])])),
+        Column::ints("count", vec![Some(2), Some(1), Some(32), Some(2), Some(8), Some(3)]),
+    ]);
+    let sql = "WITH RECURSIVE needed(part, count) AS (
+                   SELECT 'bicycle', 1
+                   UNION ALL
+                   SELECT uses.part, needed.count * uses.count
+                   FROM needed JOIN uses ON uses.whole = needed.part
+               )
+               SELECT part, SUM(count) AS total FROM needed GROUP BY part ORDER BY total DESC, part";
+    let report = query(sql, &[uses], &[]).unwrap();
+    for row in 0..report.len() {
+        println!("{}", report.line(row));
+    }
+}

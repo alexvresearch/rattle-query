@@ -22,7 +22,7 @@ programs. Give it tables and a `SELECT`, and it returns a table.
 - [**Running and rolling totals**](docs/README.md#running-and-rolling-totals) with explicit `ROWS` frames, including [centered and forward sums](examples/forecast.rt)
 - [**Previous and next values**](docs/README.md#previous-and-next-values) with `LAG` and `LEAD`
 - [**Window rankings**](docs/README.md#window-rankings) with `ROW_NUMBER`, `RANK` and `DENSE_RANK`
-- **Subqueries**: `WITH`, `IN`, `EXISTS`, in `FROM` and as one value, also [with the outer row](docs/README.md#subqueries)
+- **Subqueries**: `WITH`, [`WITH RECURSIVE`](docs/README.md#recursive-queries), `IN`, `EXISTS`, in `FROM` and as one value, also [with the outer row](docs/README.md#subqueries)
 - **Sets**: `UNION`, `INTERSECT` and `EXCEPT`, each with or without `ALL`
 - **Expressions**: `CASE`, `CAST`, `LIKE`, `BETWEEN`, `IS DISTINCT FROM` and [scalar functions](docs/README.md#functions)
 - [**Dates and UTC times**](docs/README.md#dates-and-times) with `EXTRACT`, `DATE_TRUNC` and day arithmetic
@@ -78,6 +78,7 @@ Rome  2  8
 | --- | --- |
 | [join.rt](examples/join.rt) | Customers with and without invoices |
 | [subqueries.rt](examples/subqueries.rt) | `WITH`, and a value from another query |
+| [parts.rt](examples/parts.rt) | A tree of parts with `WITH RECURSIVE` |
 | [parameters.rt](examples/parameters.rt) | Parse once and run with other values |
 | [readings.rt](examples/readings.rt) | Compare each sensor with earlier readings at two different offsets |
 | [dates.rt](examples/dates.rt) | Totals by month and late invoices, as JSON |

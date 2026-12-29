@@ -2,6 +2,10 @@
 
 ## Unreleased on main
 
+- [`WITH RECURSIVE`](docs/README.md#recursive-queries) for trees, graphs and
+  series, with at most 1000 rounds unless you set `max_rounds`. `Limits` has that
+  new field, and `Problem` has the new variants `TooManyRounds` and `Recursion`.
+
 - [Exact decimals](docs/README.md#decimals) with `DECIMAL` literals, columns and
   casts, `ROUND(value, digits)` and exact sums. `Kind` and `Cell` each have the
   new variant `Decimal`.

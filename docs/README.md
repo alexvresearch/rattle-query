@@ -8,7 +8,7 @@ also a word of the language or has a space in it. Comments start with `--` or
 stand between `/*` and `*/`.
 
 ```sql
-WITH name [(column, …)] AS (query), …
+WITH [RECURSIVE] name [(column, …)] AS (query), …
 SELECT [DISTINCT] expression [AS name], …
 FROM table [AS name] [JOIN …]
 WHERE condition
@@ -97,6 +97,46 @@ original names. The parser rejects repeated names with `AmbiguousColumn`
 even when they differ only in ASCII case. A width mismatch raises
 `ColumnCount` at the start of the inner query when it runs, even if it
 returns no rows.
+
+## Recursive queries
+
+On `main`, a query after `WITH RECURSIVE` can use its own rows. This walks a
+tree of parts from the top and counts the levels.
+
+```sql
+WITH RECURSIVE t(id, level) AS (
+    SELECT id, 0 FROM parts WHERE parent IS NULL
+    UNION ALL
+    SELECT parts.id, t.level + 1 FROM t JOIN parts ON parts.parent = t.id
+)
+SELECT id, level FROM t
+```
+
+The first part runs once. The second part then runs in rounds, and in each round
+the name stands for only the rows that the round before added. The query ends
+when a round adds no rows. Rows come out round by round.
+
+- `UNION ALL` keeps every row, so a cycle in the data never ends.
+- `UNION` drops a row that any round had before, so it ends on a cycle as long as
+  the rows themselves repeat. A column that counts levels makes each row new.
+- The first part sets the names and kinds. An integer may join a float column.
+  Any other new kind is `WrongKind`, so start with `CAST` if the second part
+  gives floats.
+- The second part may use the name once. A second use is the error `Recursion`.
+  The first part can't use it.
+- Only `)` may follow the second part. Put `ORDER BY` and `LIMIT` in the query
+  that reads the rows. A `LIMIT` there doesn't end the rounds.
+- An aggregate or a subquery in the second part sees the rows of one round.
+
+The second part runs at most 1000 times. After that the answer is the error
+`TooManyRounds`, never some of the rows. Set another number with
+[`max_rounds`](#limits). A higher number never changes an answer that a lower one
+gave, and each answer equals its rounds written out one after another. Both are
+proved in [Recursion.antt](../proofs/Recursion.antt).
+
+Each round reads the tables it joins again, and `UNION` compares with all rows so
+far. Few rounds with many rows are fast, and thousands of small rounds are slow.
+A tree with a million parts in seven levels takes 1.5 seconds.
 
 ## Operators
 
@@ -523,18 +563,19 @@ SELECT name FROM people JOIN (SELECT DISTINCT id AS team FROM teams) AS known US
 ## Limits
 
 Queries from users can ask for a lot of work. `max_pairs` always limits the
-pairs of rows that each join looks at. On `main`, `run_within` takes two more:
+pairs of rows that each join looks at. On `main`, `run_within` takes three more:
 
 ```rust
-let limits = Limits { max_pairs: 1_000_000, max_rows: Some(100_000), max_runs: Some(10_000) };
+let limits = Limits { max_pairs: 1_000_000, max_rows: Some(100_000), max_runs: Some(10_000), max_rounds: 500 };
 let answer = statement.run_within(&tables, &values, limits)?;
 ```
 
 | Limit | Counts | Error |
 | --- | --- | --- |
 | `max_pairs` | The candidate pairs of each join | `TooManyRows` |
-| `max_rows` | The rows of the first table, of each join, of all grouping sets together and of both sides of a set operation | `TooManyRows` |
+| `max_rows` | The rows of the first table, of each join, of all grouping sets together of both sides of a set operation and of a recursive query so far | `TooManyRows` |
 | `max_runs` | For each expression, its rows times its subqueries that use the outer row | `TooManyRuns` |
+| `max_rounds` | How often the second part of a [recursive query](#recursive-queries) runs, with the last run that finds nothing | `TooManyRounds` |
 
 - A query at a limit runs. One row or one run more is an error, and never part
   of an answer.
@@ -542,7 +583,7 @@ let answer = statement.run_within(&tables, &values, limits)?;
   its first subquery runs.
 - Each join, set operation and expression has the whole limit. A subquery that
   runs for many rows starts from zero each time.
-- `None` means no limit. `Limits::new(pairs)` sets only `max_pairs`, as `run` does.
+- `None` means no limit. `Limits::new(pairs)` sets only `max_pairs`, as `run` does, with 1000 rounds.
 - The limits count rows and not bytes, so long text can still use much memory.
 
 ## Set operations
