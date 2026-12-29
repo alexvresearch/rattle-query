@@ -1,0 +1,257 @@
+-- A sort of the keys with their row numbers leaves the rows as filing them
+-- under their keys does. Both lists hold each row once and ascend.
+from RattleGenerated.Prelude use ThisTarget, Some, None, Option, eqb, ⊤
+mod Sorting {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Cmp use IsAtMost, IsSorted, IsTotalOrder, Ordering, and_then, is_eq, nat_cmp, reversed
+from Rattle.query.contracts {𝓁} use keys-Entry-impl-Ord-members
+from Rattle.query.crate.needs use keys-sorted-returns-goal
+from Rattle.query.crate.proofs.Partitions {𝓁} use In-order, each-once, groups-are-ties, ties, weigh
+from Rattle.query.specs use Index, all, buckets, count_from, entries_from, joined_rows, rows_of, sorted
+from Rattle.query.types use keys-Entry
+from Rattle.std.specs.Collections.BTree use Each
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, Permᴰ, [], ◌∷◌, ◌++◌, append-nil, map
+use std.List.Permᴰ
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev mark : ℕ → ℕ → ℕ
+mark x i = cond (eqb x i) 1 0
+
+-- A row that a list holds has what each of its rows has.
+in-list : (P : ℕ → Type 0) (rows : List ℕ) (x : ℕ) → Each P rows → (weigh (mark x) rows ≡ 0 → ⊥) → P x
+in-list _ [] _ _ bad = absurd (bad refl)
+in-list P (row ∷ rest) x all-of some-of = go (eqb x row) refl (in-list P rest x all-of.1)
+  where
+    go : (it : Bool) → eqb x row ≡ it → ((weigh (mark x) rest ≡ 0 → ⊥) → P x) → P x
+    go true is _ = let same : row ≡ x = grind (auto, is) in subst P same all-of.0
+    go false is more = more (λ none. some-of (grind (auto, is, none)))
+
+moved : {A : Type 0} (f : A → ℕ) (g : ℕ → ℕ) {old new : List A} → Permᴰ old new → weigh g (map f old) ≡ weigh g (map f new)
+moved _ _ Permᴰ.nil = refl
+moved f g (Permᴰ.cons same rest) = let next = moved f g rest in let head = ap f same in grind (auto, next, head)
+moved f g (Permᴰ.swap one two) = let first = ap f one in let second = ap f two in grind (auto, first, second)
+moved f g (Permᴰ.trans one two) = moved f g one ∙ moved f g two
+
+still : {A : Type 0} (P : A → Type 0) {old new : List A} → Permᴰ old new → Each P old → Each P new
+still _ Permᴰ.nil _ = tt
+still P (Permᴰ.cons same rest) all-of = (subst P same all-of.0, still P rest all-of.1)
+still P (Permᴰ.swap one two) all-of = (subst P two all-of.1.0, (subst P one all-of.0, all-of.1.1))
+still P (Permᴰ.trans one two) all-of = still P two (still P one all-of)
+
+every : {A : Type 0} (P Q : A → Type 0) → ((x : A) → P x → Q x) → (xs : List A) → Each P xs → Each Q xs
+every _ _ _ [] _ = tt
+every P Q step (x ∷ xs) all-of = (step x all-of.0, every P Q step xs all-of.1)
+
+each-join : {A : Type 0} (P : A → Type 0) (xs ys : List A) → Each P xs → Each P ys → Each P (xs ++ ys)
+each-join _ [] _ _ more = more
+each-join P (_ ∷ xs) ys all-of more = (all-of.0, each-join P xs ys all-of.1 more)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) (total : IsTotalOrder cmp)
+  (ecmp : keys-Entry K → keys-Entry K → Ordering) (etotal : IsTotalOrder ecmp)
+  (parts : (a b : keys-Entry K) → ecmp a b ≡ and_then (cmp a.key.now b.key.now) (and_then (nat_cmp a.row b.row) Ordering.Equal))
+  (at : ℕ → K) where
+
+  abbrev entry : ℕ → keys-Entry K
+  entry row = record { key = record { now = at row }; row = row }
+
+  abbrev near : ℕ → ℕ → Ordering
+  near i j = ecmp (entry i) (entry j)
+
+  abbrev Before : ℕ → ℕ → Type 0
+  Before i j = near i j ≡ Ordering.Greater → ⊥
+
+  abbrev Climbs : List ℕ → Type 0
+  Climbs [] = ⊤
+  Climbs (row ∷ rest) = Each (Before row) rest × Climbs rest
+
+  same-row : (i j : ℕ) → near i j ≡ Ordering.Equal → i ≡ j
+  same-row i j is = go (cmp (at i) (at j)) refl
+    where
+      go : (it : Ordering) → cmp (at i) (at j) ≡ it → i ≡ j
+      go Ordering.Less at-is = absurd (grind (auto, is, parts (entry i) (entry j), at-is))
+      go Ordering.Greater at-is = absurd (grind (auto, is, parts (entry i) (entry j), at-is))
+      go Ordering.Equal at-is = let whole = parts (entry i) (entry j) in grind (auto, is, whole, at-is)
+
+  tight : (i j : ℕ) → Before i j → Before j i → i ≡ j
+  tight i j one two = go (near i j) refl
+    where
+      go : (it : Ordering) → near i j ≡ it → i ≡ j
+      go Ordering.Less is = absurd (two (etotal.antisymm (entry j) (entry i) ∙ ap reversed is))
+      go Ordering.Equal is = same-row i j is
+      go Ordering.Greater is = absurd (one is)
+
+  itself : (i : ℕ) → Before i i
+  itself i is =
+    let turned = etotal.antisymm (entry i) (entry i) ∙ ap reversed is in
+    absurd (grind only (sym is ∙ turned))
+
+  -- Two climbing lists that hold the same rows are the same list.
+  only-one : (xs ys : List ℕ) → Climbs xs → Climbs ys → ((f : ℕ → ℕ) → weigh f xs ≡ weigh f ys) → xs ≡ ys
+  only-one [] [] _ _ _ = refl
+  only-one [] (_ ∷ _) _ _ same = let bad = same (λ _. 1) in absurd (omega only bad)
+  only-one (_ ∷ _) [] _ _ same = let bad = same (λ _. 1) in absurd (omega only bad)
+  only-one (x ∷ xs) (y ∷ ys) left right same =
+    let one : Before y x = in-list (Before y) (y ∷ ys) x (itself y, right.0) (λ none. let is = same (mark x) in grind (auto, none, is)) in
+    let two : Before x y = in-list (Before x) (x ∷ xs) y (itself x, left.0) (λ none. let is = same (mark y) in grind (auto, none, is)) in
+    let head = tight x y two one in
+    let rest = only-one xs ys left.1 right.1 (λ f. let is = same f in let front = ap f head in omega only (is, front)) in
+    ap (λ row. row ∷ xs) head ∙ ap (λ rows. y ∷ rows) rest
+
+  climb-join : (xs ys : List ℕ) → Climbs xs → Climbs ys → Each (λ x. Each (Before x) ys) xs → Climbs (xs ++ ys)
+  climb-join [] _ _ more _ = more
+  climb-join (x ∷ xs) ys one more cross = (each-join (Before x) xs ys one.0 cross.0, climb-join xs ys one.1 more cross.1)
+
+  -- ---- The rows under each key
+
+  abbrev Fits : List K → ℕ → Type 0
+  Fits [] _ = ⊤
+  Fits (key ∷ rest) row = (at row ≡ key) × Fits rest (row + 1)
+
+  abbrev Tied : K → ℕ → ℕ → Type 0
+  Tied key low row = (low ≤ row) × (cmp key (at row) ≡ Ordering.Equal)
+
+  abbrev Rising : K → ℕ → List ℕ → Type 0
+  Rising key low rows = Each (Tied key low) rows × Climbs rows
+
+  tied-climb : (key : K) (keys : List K) (row : ℕ) → Fits keys row →
+    Each (Tied key row) (ties cmp key keys row) × Climbs (ties cmp key keys row)
+  tied-climb _ [] _ _ = (tt, tt)
+  tied-climb key (other ∷ rest) row fits = go (cmp key other) refl (tied-climb key rest (row + 1) fits.1)
+    where
+      wider : Rising key (row + 1) (ties cmp key rest (row + 1)) → Each (Tied key row) (ties cmp key rest (row + 1))
+      wider next = every (Tied key (row + 1)) (Tied key row) (λ x it. (let far = it.0 in omega only far, it.1)) (ties cmp key rest (row + 1)) next.0
+      go : (it : Ordering) → cmp key other ≡ it → Rising key (row + 1) (ties cmp key rest (row + 1)) → Rising key row (ties cmp key (other ∷ rest) row)
+      go Ordering.Less is next = subst (Rising key row) {x = ties cmp key rest (row + 1)} (grind (auto, is)) (wider next, next.1)
+      go Ordering.Greater is next = subst (Rising key row) {x = ties cmp key rest (row + 1)} (grind (auto, is)) (wider next, next.1)
+      go Ordering.Equal is next =
+        let here : cmp key (at row) ≡ Ordering.Equal = ap (cmp key) fits.0 ∙ is in
+        let above : Each (Before row) (ties cmp key rest (row + 1)) =
+              every (Tied key (row + 1)) (Before row)
+                (λ x it bad.
+                  let same : cmp (at row) (at x) ≡ Ordering.Equal = sym (total.congr key (at row) (at x) here) ∙ it.1 in
+                  let whole = parts (entry row) (entry x) in
+                  let far = it.0 in
+                  absurd (grind (auto, bad, same, whole, far)))
+                (ties cmp key rest (row + 1)) next.0 in
+        subst (Rising key row) {x = row ∷ ties cmp key rest (row + 1)} (grind (auto, is)) (((omega, here), wider next), (above, next.1))
+
+  abbrev Above : K → ℕ → Type 0
+  Above low row = cmp low (at row) ≡ Ordering.Less
+
+  abbrev Filed : List K → RefValue K × List ℕ → Type 0
+  Filed keys it = it.1 ≡ ties cmp it.0.now keys 0
+
+  abbrev Over : K → RefValue K × List ℕ → Type 0
+  Over low it = cmp low it.0.now ≡ Ordering.Less
+
+  joined-climb : (keys : List K) → Fits keys 0 → (index : Index K) → In-order cmp index → Each (Filed keys) index →
+    Climbs (joined_rows cmp (rows_of cmp index)) ×
+    ((low : K) → Each (Over low) index → Each (Above low) (joined_rows cmp (rows_of cmp index)))
+  joined-climb _ _ [] _ _ = (tt, λ _ _. tt)
+  joined-climb keys fits (first ∷ rest) valid filed =
+    let next = joined-climb keys fits rest valid.1 filed.1 in
+    let key = first.0.now in
+    let mine = tied-climb key keys 0 fits in
+    let tied : Each (Tied key 0) first.1 = subst (Each (Tied key 0)) (sym filed.0) mine.0 in
+    let climbs : Climbs first.1 = subst Climbs (sym filed.0) mine.1 in
+    let later = joined_rows cmp (rows_of cmp rest) in
+    let above : Each (Above key) later = next.1 key valid.0 in
+    let cross : Each (λ x. Each (Before x) later) first.1 =
+          every (Tied key 0) (λ x. Each (Before x) later)
+            (λ x it. every (Above key) (Before x)
+              (λ y less bad.
+                let same : cmp (at x) (at y) ≡ Ordering.Less = sym (total.congr key (at x) (at y) it.1) ∙ less in
+                let whole = parts (entry x) (entry y) in
+                absurd (grind (auto, bad, same, whole)))
+              later above) first.1 tied in
+    (climb-join first.1 later climbs next.0 cross,
+      λ low over. each-join (Above low) first.1 later
+        (every (Tied key 0) (Above low)
+          (λ x it.
+            let back : cmp key low ≡ Ordering.Greater = total.antisymm key low ∙ ap reversed over.0 in
+            let turned = sym (total.congr key (at x) low it.1) ∙ back in
+            total.antisymm low (at x) ∙ ap reversed turned) first.1 tied)
+        (next.1 low over.1))
+
+  filed-climbs : (keys : List K) → Fits keys 0 → Climbs (sorted cmp keys)
+  filed-climbs keys fits =
+    let it = groups-are-ties cmp total keys in
+    (joined-climb keys fits (buckets cmp (all keys)) it.0 it.1).0
+
+  -- ---- The sorted entries
+
+  abbrev Owned : keys-Entry K → Type 0
+  Owned it = it.key.now ≡ at it.row
+
+  owned : (keys : List K) (row : ℕ) → Fits keys row → Each Owned (entries_from row keys)
+  owned [] _ _ = tt
+  owned (_ ∷ rest) row fits = (sym fits.0, owned rest (row + 1) fits.1)
+
+  own-entry : (it : keys-Entry K) → Owned it → it ≡ entry it.row
+  own-entry it own = ap (λ key. record { key = record { now = key }; row = it.row }) own
+
+  later : (x : keys-Entry K) (xs : List (keys-Entry K)) → Owned x → Each Owned xs →
+    ((i : ℕ) (y : keys-Entry K) → HasAt xs i y → IsAtMost ecmp x y) → Each (Before x.row) (map (λ (it : keys-Entry K). it.row) xs)
+  later _ [] _ _ _ = tt
+  later x (y ∷ ys) own all-of most =
+    ((λ bad. most 0 y refl (ap (λ a. ecmp a y) (own-entry x own) ∙ ap (ecmp (entry x.row)) (own-entry y all-of.0) ∙ bad)),
+      later x ys own all-of.1 (λ i z found. most (suc i) z found))
+
+  sorted-climbs : (xs : List (keys-Entry K)) → Each Owned xs → IsSorted ecmp xs → Climbs (map (λ (it : keys-Entry K). it.row) xs)
+  sorted-climbs [] _ _ = tt
+  sorted-climbs (x ∷ xs) all-of rises =
+    (later x xs all-of.0 all-of.1 (λ i y found. rises 0 (suc i) x y omega refl found),
+      sorted-climbs xs all-of.1 (λ i j a b less one two. rises (suc i) (suc j) a b (omega only less) one two))
+
+abbrev pick : {K : Type 0} → K → List K → ℕ → K
+pick spare [] _ = spare
+pick _ (key ∷ _) zero = key
+pick spare (_ ∷ rest) (suc n) = pick spare rest n
+
+rows-from : {K : Type 0} (keys : List K) (row : ℕ) → map (λ (it : keys-Entry K). it.row) (entries_from row keys) ≡ count_from row (length keys)
+rows-from [] _ = refl
+rows-from (_ ∷ rest) row = ap (λ rows. row ∷ rows) (rows-from rest (row + 1))
+
+weightless : (rows : List ℕ) → weigh (λ _. 1) rows ≡ 0 → rows ≡ []
+weightless [] _ = refl
+weightless (_ ∷ _) bad = absurd (omega only bad)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) (total : IsTotalOrder cmp)
+  (ecmp : keys-Entry K → keys-Entry K → Ordering) (etotal : IsTotalOrder ecmp)
+  (parts : (a b : keys-Entry K) → ecmp a b ≡ and_then (cmp a.key.now b.key.now) (and_then (nat_cmp a.row b.row) Ordering.Equal)) where
+
+  fit : (at : ℕ → K) (spare : K) (keys : List K) (row : ℕ) → ((i : ℕ) → at (row + i) ≡ pick spare keys i) →
+    Fits cmp total ecmp etotal parts at keys row
+  fit _ _ [] _ _ = tt
+  fit at spare (_ ∷ rest) row same =
+    (ap at (omega) ∙ same 0, fit at spare rest (row + 1) (λ i. ap at (omega) ∙ same (suc i)))
+
+  pub sorts : (keys : List K) (new : List (keys-Entry K)) → Permᴰ (entries_from 0 keys) new → IsSorted ecmp new →
+    map (λ (it : keys-Entry K). it.row) new ≡ sorted cmp keys
+  sorts [] new moves _ = weightless (map (λ (it : keys-Entry K). it.row) new) (sym (moved (λ (it : keys-Entry K). it.row) (λ _. 1) moves))
+  sorts (key ∷ rest) new moves rises =
+    let keys = key ∷ rest in
+    let at = pick key keys in
+    let fits = fit at key keys 0 (λ i. ap at omega) in
+    let mine = still (Owned cmp total ecmp etotal parts at) moves (owned cmp total ecmp etotal parts at keys 0 fits) in
+    only-one cmp total ecmp etotal parts at (map (λ (it : keys-Entry K). it.row) new) (sorted cmp keys)
+      (sorted-climbs cmp total ecmp etotal parts at new mine rises)
+      (filed-climbs cmp total ecmp etotal parts at keys fits)
+      (λ f. sym (moved (λ (it : keys-Entry K). it.row) f moves) ∙ ap (weigh f) (rows-from keys 0) ∙ sym (each-once cmp f keys))
+
+pub keys-sorted-returns : keys-sorted-returns-goal {𝓁}
+keys-sorted-returns generics known =
+  let new = known.deref_mut.result.new in
+  let whole = append-nil known.loop-key.order in
+  let value = known.loop-key.invariant.value in
+  let filled : known.deref_mut.result.old ≡ entries_from 0 known.args.keys = grind (auto, whole, value) in
+  let moves = subst (λ old. Permᴰ old new) filled known.sort_unstable.ensures.moves in
+  let same = sorts generics.K-Ord.cmp generics.K-Ord.total (keys-Entry-impl-Ord-members generics.K.Value generics.K-PartialEq generics.K-Eq generics.K-PartialOrd generics.K-Ord).cmp (keys-Entry-impl-Ord-members generics.K.Value generics.K-PartialEq generics.K-Eq generics.K-PartialOrd generics.K-Ord).total (λ _ _. refl) known.args.keys new moves known.sort_unstable.ensures.sorts in
+  let rows : known.loop-entry.rows ≡ map (λ (it : keys-Entry generics.K.Value). it.row) new =
+        sym (append-nil known.loop-entry.rows) ∙ grind (auto, known.loop-entry.invariant) in
+  rows ∙ same

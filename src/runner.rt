@@ -4,7 +4,7 @@ use crate::binder::{
     Output, Pair, Place, Scope, bind, bind_groups, bind_order, condition, copied, equal_columns, fault, infer, is_condition, key_place,
     or_text, outputs, place_of, regroup, total_kind, using_condition,
 };
-use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, rank, row_keys, sorted, leading, paired};
+use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, keys_at, rank, row_keys, sorted, leading, paired};
 use crate::lexer::{after, before, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
 use crate::summary::total;
@@ -355,11 +355,21 @@ fn all_matches<'a>(on: &'a [Step], env: Env<'a>, size: usize, pairs: &[Pair], so
     Ok(found)
 }
 
+/// The size of the first table, if the join takes each of its rows once.
+fn every_row(rows: &Rows, places: &[Place<'_>], on: &[Step], source: &Source, max_pairs: usize) -> Option<usize>
+    ensures { result ≡ specs.every_row rows.now places.now on.now source.now max_pairs }
+{
+    if !rows.picks.is_empty() || rows.size != 1 || !on.is_empty() || keeps_left(source.join) || keeps_right(source.join) { return None; }
+    let Some(place) = pick(places, 0) else { return None; };
+    if place.table.len() > max_pairs { None } else { Some(place.table.len()) }
+}
+
 /// Join the rows so far with the last place, in the order of the left rows and then the right rows.
 fn join(rows: Rows, places: &[Place<'_>], done: &[Table], on: &[Step], source: &Source, max_pairs: usize)
     -> Result<Rows, Error>
     ensures { result ≡ specs.join rows places.now done.now on.now source.now max_pairs }
 {
+    if let Some(size) = every_row(&rows, places, on, source, max_pairs) { return Ok(one_source(size)); }
     let pairs = equal_columns(on, places, rows.picks.len());
     let env = Env { places, picks: &rows.picks, right: None, done };
     let found = all_matches(on, env, rows.size, &pairs, source, max_pairs)?;
@@ -427,20 +437,20 @@ fn columns_for<'a>(list: &'a [Vec<Step>], scope: Scope<'a>, rows: &'a Rows) -> R
     Ok(columns)
 }
 
+fn cells_of(columns: &[Column]) -> Vec<&[Cell]>
+    ensures { specs.seen_cells result ≡ specs.cells_of columns.now }
+{
+    let mut cells: Vec<&[Cell]> = Vec::with_capacity(columns.len());
+    for column in columns { cells.push(&column.cells); }
+    cells
+}
+
 fn copied_cells(cells: &[Cell]) -> Vec<Cell>
     ensures { result ≡ cells.now }
 {
     let mut output = Vec::with_capacity(cells.len());
     for cell in cells { output.push(cell.clone()); }
     output
-}
-
-fn cells_of(columns: &[Column]) -> Vec<Vec<Cell>>
-    ensures { result ≡ specs.cells_of columns.now }
-{
-    let mut cells = Vec::with_capacity(columns.len());
-    for column in columns { cells.push(copied_cells(&column.cells)); }
-    cells
 }
 
 /// Each group's rows, in the order of the keys. Without keys, all rows are one group, even if there are none.
@@ -532,12 +542,12 @@ fn has_key(set: &[usize], wanted: usize) -> bool
 }
 
 /// The columns of the set's keys.
-fn set_cells(parts: &[Column], set: &[usize]) -> Vec<Vec<Cell>>
-    ensures { result ≡ specs.set_cells parts.now set.now }
+fn set_cells<'a>(parts: &'a [Column], set: &[usize]) -> Vec<&'a [Cell]>
+    ensures { specs.seen_cells result ≡ specs.set_cells parts.now set.now }
 {
-    let mut output = Vec::with_capacity(set.len());
+    let mut output: Vec<&'a [Cell]> = Vec::with_capacity(set.len());
     for place in set {
-        if let Some(part) = pick(parts, *place) { output.push(copied_cells(&part.cells)); }
+        if let Some(part) = pick(parts, *place) { output.push(&part.cells); }
     }
     output
 }
@@ -791,8 +801,7 @@ fn arranged(columns: &[Column], keys: &[Column], directions: &[Direction], size:
         numbers(size)
     };
     if keys.is_empty() { return rows; }
-    let cells = cells_of(&chosen(keys, &rows));
-    ordered(&rows, row_keys(&cells, directions, rows.len()), skipped, limit)
+    ordered(&rows, keys_at(&cells_of(keys), directions, &rows), skipped, limit)
 }
 
 fn rows_at(rows: &[usize], order: &[usize]) -> Vec<usize>
@@ -856,7 +865,8 @@ fn rank_parts(which: Ranking, at: usize, order: &[Cell], direction: Direction,
     ensures { result ≡ specs.rank_parts which at order.now direction parts.now cells }
 {
     for part in parts {
-        let keys = [chosen_cells(order, part)];
+        let picked_cells = chosen_cells(order, part);
+        let keys: [&[Cell]; 1] = [&picked_cells];
         let groups = grouped(row_keys(&keys, &[direction], part.len()));
         cells = rank_groups(which, at, part, &groups, cells)?;
     }
@@ -976,7 +986,8 @@ fn window_parts(calc: WindowValue<'_>, order: &[Cell], direction: Direction, par
     ensures { result ≡ specs.window_parts calc order.now direction parts.now cells }
 {
     for part in parts {
-        let keys = [chosen_cells(order, part)];
+        let picked_cells = chosen_cells(order, part);
+        let keys: [&[Cell]; 1] = [&picked_cells];
         let positions = sorted(row_keys(&keys, &[direction], part.len()));
         cells = window_rows(calc, &rows_at(part, &positions), cells)?;
     }
@@ -1064,7 +1075,36 @@ fn finish(found: &[Output], order: &Sorting, distinct: bool, query: &Query, scop
     let limit = count(&query.limit, scope)?;
     let skipped = match count(&query.offset, scope)? { Some(it) => it, None => 0 };
     let places = arranged(&columns, &keys, &order.directions, rows.size, distinct, skipped, limit);
-    Ok(Table { name: String::new(), columns: chosen(&columns, &part(&places, skipped, limit)) })
+    Ok(Table { name: String::new(), columns: taken(columns, &part(&places, skipped, limit)) })
+}
+
+/// These rows of the columns. All rows in their own order need no copy.
+fn taken(columns: Vec<Column>, rows: &[usize]) -> Vec<Column>
+    ensures { result ≡ specs.chosen columns rows.now }
+{
+    if in_place(rows) && all_long(&columns, rows.len()) { return columns; }
+    chosen(&columns, rows)
+}
+
+/// Whether the rows count up from zero.
+fn in_place(rows: &[usize]) -> bool
+    ensures { result ≡ specs.counts_from 0 rows.now }
+{
+    let mut wanted = 0usize;
+    for row in rows {
+        if *row != wanted { return false; }
+        wanted += 1;
+    }
+    true
+}
+
+fn all_long(columns: &[Column], size: usize) -> bool
+    ensures { result ≡ specs.all_long columns.now size }
+{
+    for column in columns {
+        if column.cells.len() != size { return false; }
+    }
+    true
 }
 
 fn is_grouped(having: &[Step], summaries: &[Summary], groups: &[Vec<Step>]) -> bool

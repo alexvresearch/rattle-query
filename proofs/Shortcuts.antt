@@ -1,0 +1,242 @@
+-- The shortcuts give what the general rules give.
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, Result, Some, None, Option
+mod Shortcuts {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.query.crate.needs use
+  rows-pair-returns-clause-same-goal, runner-join-returns-in-Some-goal, runner-taken-returns-then-all_long-goal,
+  summary-total-returns-then-is_empty-goal
+from Rattle.query.specs use
+  Columns, Match, Parsed, Steps, all_long, cell_or_null, cells_of, chosen, chosen_cells, count_from, counts_from, env_of, every_row, is_empty, join, keeps_left, keeps_right,
+  matches_from, numbers, one_source, passing_from, plain_value, right_rows, seen_cells, split_last, stack_from, step_value, table_size, takes, then_ok, value_of
+from Rattle.query.types use Cell, Column-Type, Table, binder-Place, cells-Item, rows-Env, runner-Rows, syntax-Binary, syntax-Op, syntax-Source, syntax-Step
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc, map
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- All rows in their own order
+
+upward : (wanted : ℕ) (rows : List ℕ) → counts_from wanted rows ≡ true → rows ≡ count_from wanted (length rows)
+upward _ [] _ = refl
+upward wanted (row ∷ rest) is = go (eqb row wanted) refl (upward (wanted + 1) rest)
+  where
+    go : (it : Bool) → eqb row wanted ≡ it → (counts_from (wanted + 1) rest ≡ true → rest ≡ count_from (wanted + 1) (length rest)) →
+      row ∷ rest ≡ count_from wanted (length (row ∷ rest))
+    go false off _ = absurd (grind (auto, is, off))
+    go true yes-is more =
+      let next = more (grind (auto, is, yes-is)) in
+      let same : row ≡ wanted = grind (auto, yes-is) in
+      ap (λ n. n ∷ rest) same ∙ ap (λ rows. wanted ∷ rows) next
+
+item-after : (front : List Cell) (cell : Cell) (rest : List Cell) → get_elem? (front ++ cell ∷ rest) (length front) ≡ Some cell
+item-after [] _ _ = refl
+item-after (_ ∷ front) cell rest = item-after front cell rest
+
+longer : (front : List Cell) (cell : Cell) → length (front ++ [ cell ]) ≡ length front + 1
+longer [] _ = refl
+longer (_ ∷ front) cell = let next = longer front cell in grind (auto, next)
+
+read-all : (front cells : List Cell) → map (cell_or_null (front ++ cells)) (count_from (length front) (length cells)) ≡ cells
+read-all _ [] = refl
+read-all front (cell ∷ rest) =
+  let here = item-after front cell rest in
+  let next = read-all (front ++ [ cell ]) rest in
+  let joins = append_assoc front [ cell ] rest in
+  let size = longer front cell in
+  let moved : map (cell_or_null (front ++ cell ∷ rest)) (count_from (length front + 1) (length rest)) ≡ rest =
+        subst (λ n. map (cell_or_null (front ++ cell ∷ rest)) (count_from n (length rest)) ≡ rest) size
+          (subst (λ cells. map (cell_or_null cells) (count_from (length (front ++ [ cell ])) (length rest)) ≡ rest) joins next) in
+  grind (auto, here, moved)
+
+untouched : (columns : Columns) (size : ℕ) → all_long columns size ≡ true → chosen columns (count_from 0 size) ≡ columns
+untouched [] _ _ = refl
+untouched (column ∷ rest) size is = go (eqb (length column.cells) size) refl (untouched rest size)
+  where
+    go : (it : Bool) → eqb (length column.cells) size ≡ it → (all_long rest size ≡ true → chosen rest (count_from 0 size) ≡ rest) →
+      chosen (column ∷ rest) (count_from 0 size) ≡ column ∷ rest
+    go false off _ = absurd (grind (auto, is, off))
+    go true yes-is more =
+      let next = more (grind (auto, is, yes-is)) in
+      let long : length column.cells ≡ size = grind (auto, yes-is) in
+      let cells : chosen_cells column.cells (count_from 0 size) ≡ column.cells =
+            subst (λ n. chosen_cells column.cells (count_from 0 n) ≡ column.cells) long (read-all [] column.cells) in
+      grind (auto, next, cells)
+
+pub all-taken : (columns : Columns) (rows : List ℕ) → counts_from 0 rows ≡ true → all_long columns (length rows) ≡ true →
+  columns ≡ chosen columns rows
+all-taken columns rows up long = sym (ap (chosen columns) (upward 0 rows up) ∙ untouched columns (length rows) long)
+
+pub runner-taken-returns-then-all_long : runner-taken-returns-then-all_long-goal {𝓁}
+runner-taken-returns-then-all_long known = all-taken known.args.columns known.args.rows.now (grind auto) (grind auto)
+
+-- ---- An empty filter
+
+pub all-pass : (env : rows-Env) (rows : List ℕ) → passing_from [] env rows ≡ Ok rows
+all-pass _ [] = refl
+all-pass env (row ∷ rest) = let next = all-pass env rest in grind (auto, next)
+
+pub summary-total-returns-then-is_empty : summary-total-returns-then-is_empty-goal {𝓁}
+summary-total-returns-then-is_empty known =
+  let empty : known.args.summary.now.filter ≡ [] = grind auto in
+  let kept : passing_from known.args.summary.now.filter known.args.env known.args.rows.now ≡ Ok known.args.rows.now =
+        subst (λ filter. passing_from filter known.args.env known.args.rows.now ≡ Ok known.args.rows.now) (sym empty)
+          (all-pass known.args.env known.args.rows.now) in
+  grind (auto, kept)
+
+-- ---- A first table without a condition
+
+abbrev beside-first : ℕ → Match
+beside-first row = (Some 0, Some row)
+
+every-match : (env : rows-Env) (any : Bool) (rows : List ℕ) → matches_from [] env 0 false any rows ≡ Ok (map beside-first rows)
+every-match _ _ [] = grind auto
+every-match env any (row ∷ rest) = let next = every-match env true rest in grind (auto, next)
+
+rights : (rows : List ℕ) → right_rows (map beside-first rows) ≡ map (λ row. Some row) rows
+rights [] = refl
+rights (row ∷ rest) = ap (λ rows. Some row ∷ rows) (rights rest)
+
+many : (start size : ℕ) → length (count_from start size) ≡ size
+many _ zero = refl
+many start (suc size) = let next = many (start + 1) size in grind (auto, next)
+
+many-matches : (rows : List ℕ) → length (map beside-first rows) ≡ length rows
+many-matches [] = refl
+many-matches (_ ∷ rest) = let next = many-matches rest in grind (auto, next)
+
+no-filter : (steps : Steps) → is_empty steps ≡ true → steps ≡ []
+no-filter [] _ = refl
+no-filter (_ ∷ _) bad = absurd (grind only bad)
+
+no-picks : (picks : List (List (Option ℕ))) → is_empty picks ≡ true → picks ≡ []
+no-picks [] _ = refl
+no-picks (_ ∷ _) bad = absurd (grind only bad)
+
+pub first-table : (rows : runner-Rows) (places : List binder-Place) (done : List Table) (on : Steps) (source : syntax-Source) (limit size : ℕ) →
+  every_row rows places on source limit ≡ Some size → join rows places done on source limit ≡ Ok (one_source size)
+first-table rows places done on source limit size is =
+  let steps : on ≡ [] = no-filter on (grind (auto, is)) in
+  let picks : rows.picks ≡ [] = no-picks rows.picks (grind (auto, is)) in
+  let single : rows.size ≡ 1 = grind (auto, is) in
+  go (get_elem? places 0) refl steps picks single
+  where
+    go : (it : Option binder-Place) → get_elem? places 0 ≡ it → on ≡ [] → rows.picks ≡ [] → rows.size ≡ 1 →
+      join rows places done on source limit ≡ Ok (one_source size)
+    go None at _ _ _ = absurd (grind (auto, is, at))
+    go (Some place) at steps picks single =
+      let count : table_size place.table.now ≡ size = grind (auto, is, at) in
+      let long = many 0 size in
+      let pairs = every-match (env_of places done rows) false (numbers size) in
+      let right = rights (numbers size) in
+      let total = many-matches (numbers size) in
+      let whole = append-nil (map beside-first (numbers size)) in
+      let lone : keeps_right source.join ≡ false = grind (auto, is) in
+      let outer : keeps_left source.join ≡ false = grind (auto, is) in
+      let room : ltb limit size ≡ false = grind (auto, is, at) in
+      grind (auto, at, steps, picks, single, count, long, pairs, right, total, whole, lone, outer, room)
+
+pub runner-join-returns-in-Some : runner-join-returns-in-Some-goal {𝓁}
+runner-join-returns-in-Some known =
+  let is : every_row known.args.rows known.args.places.now known.args.on.now known.args.source.now known.args.max_pairs ≡ Some known.in-Some.field-0 = grind auto in
+  let same = first-table known.args.rows known.args.places.now known.args.done.now known.args.on.now known.args.source.now known.args.max_pairs known.in-Some.field-0 is in
+  grind (auto, same)
+
+-- ---- Two plain operands
+
+cut-end : {A : Type 0} (front back : List A) → (take (length front) (front ++ back) ≡ front) × (drop (length front) (front ++ back) ≡ back)
+cut-end [] _ = (refl, refl)
+cut-end (x ∷ front) back = let next = cut-end front back in (ap (λ xs. x ∷ xs) next.0, next.1)
+
+lengths : {A : Type 0} (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+lengths [] _ = grind auto
+lengths (_ ∷ xs) ys = let next = lengths xs ys in grind (auto, next)
+
+none-split : (stack : List cells-Item) → split_last stack 0 ≡ (stack, [])
+none-split stack =
+  let parts = cut-end stack [] in
+  let whole = append-nil stack in
+  let front : take (length stack) stack ≡ stack = subst (λ xs. take (length stack) xs ≡ stack) whole parts.0 in
+  let back : drop (length stack) stack ≡ [] = subst (λ xs. drop (length stack) xs ≡ []) whole parts.1 in
+  grind (auto, front, back)
+
+-- A step that takes nothing adds its value.
+pushes : (step : syntax-Step) (env : rows-Env) (row : ℕ) (stack : List cells-Item) (more : Steps) → takes step.op ≡ 0 →
+  stack_from env row stack (step ∷ more) ≡ stack_from env row (stack ++ [ step_value step env row [] ]) more
+pushes step env row stack more none =
+  ap (λ parts. stack_from env row (parts.0 ++ [ step_value step env row parts.1 ]) more) (ap (split_last stack) none ∙ none-split stack)
+
+-- An operator replaces the last two values.
+pairs-up : (step : syntax-Step) (op : syntax-Binary) (env : rows-Env) (row : ℕ) (stack : List cells-Item) (a b : cells-Item) (more : Steps) →
+  step.op ≡ syntax-Op.Binary op →
+  stack_from env row (stack ++ [ a, b ]) (step ∷ more) ≡ stack_from env row (stack ++ [ step_value step env row [ a, b ] ]) more
+pairs-up step op env row stack a b more is =
+  let parts = cut-end stack [ a, b ] in
+  let size = lengths stack [ a, b ] in
+  grind (auto, is, parts.0, parts.1, size)
+
+pub plain-pushes : (steps : Steps) (env : rows-Env) (row : ℕ) (stack : List cells-Item) (more : Steps) (it : cells-Item) →
+  plain_value steps env row ≡ Some it → stack_from env row stack (steps ++ more) ≡ stack_from env row (stack ++ [ it ]) more
+plain-pushes [] _ _ _ _ _ bad = absurd (grind (auto, bad))
+plain-pushes (a ∷ []) env row stack more it is = go (eqb (takes a.op) 0) refl
+  where
+    go : (t : Bool) → eqb (takes a.op) 0 ≡ t → stack_from env row stack (a ∷ more) ≡ stack_from env row (stack ++ [ it ]) more
+    go false off = absurd (grind (auto, is, off))
+    go true yes-is =
+      let step = pushes a env row stack more (grind (auto, yes-is)) in
+      let same : step_value a env row [] ≡ it = grind (auto, is, yes-is) in
+      step ∙ ap (λ item. stack_from env row (stack ++ [ item ]) more) same
+plain-pushes (_ ∷ _ ∷ []) _ _ _ _ _ bad = absurd (grind (auto, bad))
+plain-pushes (a ∷ b ∷ c ∷ []) env row stack more it is = go c.op refl (eqb (takes a.op) 0 && eqb (takes b.op) 0) refl
+  where
+    go : (op : syntax-Op) → c.op ≡ op → (t : Bool) → (eqb (takes a.op) 0 && eqb (takes b.op) 0) ≡ t →
+      stack_from env row stack (a ∷ b ∷ c ∷ more) ≡ stack_from env row (stack ++ [ it ]) more
+    go _ _ false off = absurd (grind (auto, is, off))
+    go (syntax-Op.Binary op) at true yes-is =
+      let left = step_value a env row [] in
+      let right = step_value b env row [] in
+      let one = pushes a env row stack (b ∷ c ∷ more) (grind (auto, yes-is)) in
+      let two = pushes b env row (stack ++ [ left ]) (c ∷ more) (grind (auto, yes-is)) in
+      let joins = append_assoc stack [ left ] [ right ] in
+      let three = pairs-up c op env row stack left right more at in
+      let same : step_value c env row [ left, right ] ≡ it = grind (auto, is, at, yes-is) in
+      one ∙ two ∙ ap (λ items. stack_from env row items (c ∷ more)) joins ∙ three ∙ ap (λ item. stack_from env row (stack ++ [ item ]) more) same
+    go _ at true yes-is = absurd (grind (auto, is, at, yes-is))
+plain-pushes (_ ∷ _ ∷ _ ∷ _ ∷ _) _ _ _ _ _ bad = absurd (grind (auto, bad))
+
+-- Two plain operands and their operator.
+pub pair-value : (left right : Steps) (last : syntax-Step) (op : syntax-Binary) (env : rows-Env) (row : ℕ) (a b : cells-Item) →
+  plain_value left env row ≡ Some a → plain_value right env row ≡ Some b → last.op ≡ syntax-Op.Binary op →
+  value_of (left ++ (right ++ [ last ])) env row ≡ step_value last env row [ a, b ]
+pair-value left right last op env row a b one two is =
+  let first = plain-pushes left env row [] (right ++ [ last ]) a one in
+  let second = plain-pushes right env row [ a ] [ last ] b two in
+  let third = pairs-up last op env row [] a b [] is in
+  grind (auto, first, second, third)
+
+-- A list is two slices and its last item.
+split-ends : {A : Type 0} (xs : List A) (m n : ℕ) (last : A) → length xs ≡ n + 1 → m ≤ n → get_elem? xs n ≡ Some last →
+  xs ≡ take m xs ++ (drop m (take n xs) ++ [ last ])
+split-ends [] _ _ _ size _ _ = absurd (omega only size)
+split-ends (x ∷ []) zero zero last _ _ is = grind (auto, is)
+split-ends (_ ∷ _ ∷ _) _ zero _ size _ _ = absurd (omega only size)
+split-ends (_ ∷ []) _ (suc _) _ size _ _ = absurd (omega only size)
+split-ends (_ ∷ []) (suc _) zero _ _ less _ = absurd (omega only less)
+split-ends (x ∷ y ∷ rest) zero (suc n) last size _ is =
+  ap (λ ys. x ∷ ys) (split-ends (y ∷ rest) zero n last (omega only size) omega is)
+split-ends (x ∷ y ∷ rest) (suc m) (suc n) last size less is =
+  ap (λ ys. x ∷ ys) (split-ends (y ∷ rest) m n last (omega only size) (omega only less) is)
+
+pub rows-pair-returns-clause-same : rows-pair-returns-clause-same-goal {𝓁}
+rows-pair-returns-clause-same known =
+  let steps = known.args.steps.now in
+  let one : plain_value known.index.result.now known.args.env known.args.row ≡ Some known.in_ok-left.field-0 = grind auto in
+  let two : plain_value known.index-2.result.now known.args.env known.args.row ≡ Some known.in_ok-right.field-0 = grind auto in
+  let left = known.index.result.now in
+  let right = known.index-2.result.now in
+  let last = known.element-steps.value in
+  let whole : steps ≡ left ++ (right ++ [ last ]) = split-ends steps known.if-takes-eq0.middle (length steps - 1) last (grind auto) (grind auto) (grind auto) ∙ grind auto in
+  let is : last.op ≡ syntax-Op.Binary known.in-Binary.field-0 = grind auto in
+  let same = pair-value left right last known.in-Binary.field-0 known.args.env known.args.row known.in_ok-left.field-0 known.in_ok-right.field-0 one two is in
+  subst (λ steps. known.binary.result ≡ value_of steps known.args.env known.args.row) (sym whole) (grind (auto, same))

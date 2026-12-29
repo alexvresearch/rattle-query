@@ -234,6 +234,14 @@ top stack = elim (get_elem? stack (length stack - 1)) [ Some it ↦ it | None �
 abbrev pub value_of : Steps → rows-Env → ℕ → cells-Item
 value_of steps env row = top (stack_from env row [] steps)
 
+-- The value of a column, a literal, or an operator on two of them.
+abbrev pub plain_value : Steps → rows-Env → ℕ → Option cells-Item
+plain_value (a ∷ []) env row = cond (eqb (takes a.op) 0) (Some (step_value a env row [])) None
+plain_value (a ∷ b ∷ c ∷ []) env row = cond (eqb (takes a.op) 0 && eqb (takes b.op) 0)
+  (elim c.op [ syntax-Op.Binary op ↦ Some (binary op (step_value a env row []) (step_value b env row []) c.at) | _ ↦ None ])
+  None
+plain_value _ _ _ = None
+
 -- Whether a condition holds. An empty one always does.
 abbrev pub holds : Steps → rows-Env → ℕ → Result Bool Error
 holds steps env row = cond (eqb (length steps) 0) (Ok true) (elim (truth (value_of steps env row)) [

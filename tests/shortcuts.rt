@@ -1,0 +1,104 @@
+//! Direct paths for scans, sorts and simple conditions against general ones.
+
+use query::{Cell, Column, Error, Problem, Statement, Table, query};
+
+fn table(name: &str, size: usize) -> Table {
+    let mut seed = 7u64;
+    let mut ids = Vec::new();
+    let mut keys = Vec::new();
+    let mut words = Vec::new();
+    for row in 0..size {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let draw = seed >> 33;
+        ids.push(Some(row as i64));
+        keys.push(if draw % 11 == 0 { None } else { Some((draw % 7) as i64 - 3) });
+        words.push(if draw % 13 == 0 { None } else { Some(format!("w{}", draw % 5)) });
+    }
+    Table::new(name, vec![Column::ints("id", ids), Column::ints("k", keys), Column::texts("w", words)])
+}
+
+fn answer(sql: &str, tables: &[Table]) -> Result<Table, Error> { query(sql, tables, &[]) }
+
+/// Both queries give the same cells or the same problem.
+fn same(one: &str, two: &str, tables: &[Table]) {
+    match (answer(one, tables), answer(two, tables)) {
+        (Ok(a), Ok(b)) => {
+            assert_eq!(a.len(), b.len());
+            assert_eq!(a.columns.len(), b.columns.len());
+            for place in 0..a.columns.len() { assert!(a.columns[place].cells == b.columns[place].cells); }
+        }
+        (Err(a), Err(b)) => assert!(a.problem == b.problem),
+        _ => { println!("{}\n{}", one, two); panic!("one of the two failed"); }
+    }
+}
+
+fn fails(sql: &str, tables: &[Table], at: usize, problem: Problem) {
+    match answer(sql, tables) {
+        Ok(_) => panic!("expected an error"),
+        Err(error) => assert!(error == (Error { at, problem })),
+    }
+}
+
+/// Ties keep the order of the rows, whichever way the key goes.
+fn sorts(tables: &[Table], size: usize) {
+    for direction in ["", " DESC"].iter() {
+        let sql = format!("SELECT id, k FROM t ORDER BY k{}", direction);
+        let found = answer(&sql, tables).unwrap();
+        assert_eq!(found.len(), size);
+        let mut seen = Vec::new();
+        for _row in 0..size { seen.push(false); }
+        for row in 0..size {
+            let Cell::Int(id) = found.columns[0].cells[row] else { panic!("an id is missing"); };
+            assert!(!seen[id as usize]);
+            seen[id as usize] = true;
+            if row > 0 && found.columns[1].cells[row] == found.columns[1].cells[row - 1] {
+                let Cell::Int(before) = found.columns[0].cells[row - 1] else { panic!("an id is missing"); };
+                assert!(before < id);
+            }
+        }
+        same(&sql, &format!("SELECT id, k FROM t ORDER BY k{}, id", direction), tables);
+        same(&sql, &format!("{} LIMIT 1000000", sql), tables);
+    }
+}
+
+fn distinct(tables: &[Table]) {
+    let found = answer("SELECT DISTINCT k, w FROM t", tables).unwrap();
+    let firsts = answer("SELECT k, w FROM t GROUP BY k, w ORDER BY MIN(id)", tables).unwrap();
+    assert_eq!(found.len(), firsts.len());
+    for place in 0..2usize { assert!(found.columns[place].cells == firsts.columns[place].cells); }
+}
+
+fn main() {
+    // The sort changes its method with the length, so walk past each change.
+    for size in [0usize, 1, 2, 20, 21, 33, 64, 500, 3000].iter() {
+        let tables = [table("t", *size)];
+        sorts(&tables, *size);
+        distinct(&tables);
+        same("SELECT * FROM t", "SELECT id, k, w FROM t WHERE TRUE", &tables);
+        same("SELECT COUNT(*) FROM t", "SELECT COUNT(id) FROM t", &tables);
+        same("SELECT SUM(k), MIN(w) FROM t", "SELECT SUM(k) FILTER (WHERE TRUE), MIN(w) FILTER (WHERE TRUE) FROM t", &tables);
+        for op in ["AND", "OR"].iter() {
+            // COALESCE keeps the second of each pair off the direct path.
+            same(&format!("SELECT id FROM t WHERE k > 0 {} w = 'w1'", op),
+                &format!("SELECT id FROM t WHERE COALESCE(k, k) > 0 {} COALESCE(w, w) = 'w1'", op), &tables);
+            same(&format!("SELECT id FROM t WHERE k IS NULL {} w = 'w1'", op),
+                &format!("SELECT id FROM t WHERE COALESCE(k, k) IS NULL {} COALESCE(w, w) = 'w1'", op), &tables);
+        }
+        same("SELECT k * 2 + id FROM t", "SELECT COALESCE(k, k) * 2 + COALESCE(id, id) FROM t", &tables);
+        same("SELECT id - k * 2 FROM t", "SELECT COALESCE(id, id) - COALESCE(k, k) * 2 FROM t", &tables);
+        same("SELECT (id + k) * (id - k) FROM t", "SELECT (COALESCE(id, id) + k) * (id - COALESCE(k, k)) FROM t", &tables);
+    }
+
+    // The left operand's error comes first, and each has its own position.
+    let one = [Table::new("t", vec![Column::ints("big", vec![Some(9223372036854775807)]), Column::ints("zero", vec![Some(0)])])];
+    fails("SELECT big + 1 > big * 2 FROM t", &one, 11, Problem::Overflow);
+    fails("SELECT zero < big * 2 FROM t", &one, 18, Problem::Overflow);
+    fails("SELECT big / zero + big * 2 FROM t", &one, 24, Problem::Overflow);
+
+    // A scan counts against the pair limit, as a join does.
+    let tables = [table("t", 5)];
+    let scan = Statement::parse("SELECT id FROM t").unwrap();
+    assert!(scan.run(&tables, &[], 5).is_ok());
+    assert!(match scan.run(&tables, &[], 4) { Err(error) => error.problem == Problem::TooManyRows, Ok(_) => false });
+    println!("shortcuts hold");
+}

@@ -191,20 +191,17 @@ One million rows, times in **milliseconds** on one core. Lower is faster.
 
 | Query | Rattle | SQLite |
 | --- | ---: | ---: |
-| Filter and count | 174 | 46 |
-| Calculate two columns of 499,603 rows | 170 | 232 |
-| Group by integer | 291 | 295 |
-| Group by text | 309 | 360 |
-| Join and group | 398 | 520 |
-| Distinct pairs | 227 | 158 |
-| Sort all rows | 1211 | 583 |
-| Sort and keep ten rows | 1243 | 71 |
-| `IN` with a subquery of 143 values | 1307 | 99 |
+| Filter and count | 77 | 46 |
+| Calculate two columns of 499,603 rows | 86 | 234 |
+| Group by integer | 247 | 309 |
+| Group by text | 255 | 370 |
+| Join and group | 289 | 544 |
+| Sort and keep ten rows | 109 | 68 |
+| Sort all rows | 372 | 596 |
+| `IN` with a subquery of 143 values | 52 | 107 |
+| Distinct pairs | 152 | 165 |
 
-The last two measurements predate [ordering only the rows of a page](docs/README.md#order)
-and the [index for `IN` subqueries](docs/README.md#subqueries). They measure a full sort and a scan for each input row, respectively.
-
-These are the best of five runs with SQLite 3.46.1 in Linux x86-64 Docker under
+These are the best of five runs of `main` with SQLite 3.46.1 in Linux x86-64 Docker under
 Rosetta on an Apple M4 Pro. [How to run them](benches/README.md)
 
 ## Documentation

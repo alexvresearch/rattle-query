@@ -102,9 +102,9 @@ placed (Err problem) at = Err (record { at = at; problem = problem })
 abbrev pub distinct : Items → Result Items Error
 distinct items = then_ok (ranks items) (λ keys. Ok (items_at items (firsts rank_cmp keys)))
 
-abbrev pub total : syntax-Summary → rows-Env → List ℕ → Answer
-total summary env rows =
-  then_ok (counted summary env rows) (λ kept.
+-- The aggregate of rows that passed its filter.
+abbrev pub total_of : syntax-Summary → rows-Env → List ℕ → Answer
+total_of summary env kept =
   elim summary.total [
       syntax-Total.Rows ↦ Ok (Cell.Int (pos (length kept)))
     | other ↦ then_ok (inputs summary env kept) (λ all.
@@ -116,4 +116,7 @@ total summary env rows =
             | syntax-Total.Max ↦ extreme_item items Ordering.Greater
             | syntax-Total.BoolAnd ↦ extreme_item items Ordering.Less
             | syntax-Total.BoolOr ↦ extreme_item items Ordering.Greater
-            | _ ↦ Ok (Cell.Int (pos (length items))) ])) ])
+            | _ ↦ Ok (Cell.Int (pos (length items))) ])) ]
+
+abbrev pub total : syntax-Summary → rows-Env → List ℕ → Answer
+total summary env rows = then_ok (counted summary env rows) (λ kept. total_of summary env kept)

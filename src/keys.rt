@@ -65,11 +65,20 @@ pub(crate) fn rank<'a>(cell: &'a Cell, order: Direction) -> Rank<'a>
 }
 
 /// Every row's ranks, one for each column. Columns without a direction rise with nulls first.
-pub(crate) fn row_keys<'a>(columns: &'a [Vec<Cell>], orders: &[Direction], size: usize) -> Vec<Vec<Rank<'a>>>
-    ensures { result ≡ specs.row_keys columns.now orders.now size }
+pub(crate) fn row_keys<'a>(columns: &[&'a [Cell]], orders: &[Direction], size: usize) -> Vec<Vec<Rank<'a>>>
+    ensures { result ≡ specs.row_keys (specs.seen_cells columns.now) orders.now size }
 {
     let mut keys = Vec::with_capacity(size);
     for row in 0..size { keys.push(row_key(columns, orders, row)); }
+    keys
+}
+
+/// The ranks of some rows.
+pub(crate) fn keys_at<'a>(columns: &[&'a [Cell]], orders: &[Direction], rows: &[usize]) -> Vec<Vec<Rank<'a>>>
+    ensures { result ≡ specs.keys_at (specs.seen_cells columns.now) orders.now rows.now }
+{
+    let mut keys = Vec::with_capacity(rows.len());
+    for row in rows { keys.push(row_key(columns, orders, *row)); }
     keys
 }
 
@@ -82,12 +91,13 @@ fn order_at(orders: &[Direction], place: usize) -> Direction
     }
 }
 
-fn row_key<'a>(columns: &'a [Vec<Cell>], orders: &[Direction], row: usize) -> Vec<Rank<'a>>
-    ensures { result ≡ specs.row_key columns.now orders.now row }
+fn row_key<'a>(columns: &[&'a [Cell]], orders: &[Direction], row: usize) -> Vec<Rank<'a>>
+    ensures { result ≡ specs.row_key (specs.seen_cells columns.now) orders.now row }
 {
     let mut key = Vec::with_capacity(columns.len());
     let mut place = 0usize;
     for cells in columns {
+        let cells: &'a [Cell] = *cells;
         key.push(match pick(cells, row) { Some(cell) => rank(cell, order_at(orders, place)), None => Rank::NullFirst });
         place += 1;
     }
@@ -138,12 +148,26 @@ pub(crate) fn grouped<K: Ord + Drop>(keys: Vec<K>) -> Vec<Vec<usize>>
     groups
 }
 
+/// A row with its key. Rows with equal keys go by their numbers.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Drop)]
+struct Entry<'a, K> {
+    key: &'a K,
+    row: usize,
+}
+
 /// All rows in the keys' order. Rows with equal keys stay in their order.
 pub(crate) fn sorted<K: Ord + Drop>(keys: Vec<K>) -> Vec<usize>
     ensures { result ≡ specs.sorted K-Ord.cmp keys }
 {
-    let mut rows = Vec::with_capacity(keys.len());
-    for group in &grouped(keys) { rows.extend_from_slice(group); }
+    let mut order = Vec::with_capacity(keys.len());
+    let mut row = 0usize;
+    for key in &keys {
+        order.push(Entry { key, row });
+        row += 1;
+    }
+    order.sort_unstable();
+    let mut rows = Vec::with_capacity(order.len());
+    for entry in &order { rows.push(entry.row); }
     rows
 }
 

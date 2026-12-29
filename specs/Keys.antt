@@ -3,7 +3,7 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.core.specs.Numbers.F64 use to_bits, zero as float_zero
 from Rattle.core.specs.Traits.Cmp use Ordering, bool_cmp, int_cmp, list_cmp, nat_cmp, text_cmp
 from Rattle.query.types use Cell
-from Rattle.query.types use keys-Direction, keys-Rank, keys-Value
+from Rattle.query.types use keys-Direction, keys-Entry, keys-Rank, keys-Value
 from Rattle.query.specs.Cells use nan
 from Rattle.query.specs.Lexing use Text
 from Rattle.std.specs.Collections.BTree use Ascends, altered, has, lookup
@@ -88,8 +88,20 @@ count_from start (suc n) = start ∷ count_from (start + 1) n
 abbrev pub row_keys : List (List Cell) → List keys-Direction → ℕ → List Key
 row_keys columns orders size = map (row_key columns orders) (count_from 0 size)
 
+-- The keys of some rows.
+abbrev pub keys_at : List (List Cell) → List keys-Direction → List ℕ → List Key
+keys_at columns orders rows = map (row_key columns orders) rows
+
+abbrev pub seen_cells : List (RefValue (List Cell)) → List (List Cell)
+seen_cells columns = map (λ (cells : RefValue (List Cell)). cells.now) columns
+
 abbrev pub all : {K : Type 0} → List K → List (Option K)
 all = map (λ key. Some key)
+
+-- Each key with its row's number.
+abbrev pub entries_from : {K : Type 0} → ℕ → List K → List (keys-Entry K)
+entries_from _ [] = []
+entries_from row (key ∷ rest) = record { key = record { now = key }; row = row } ∷ entries_from (row + 1) rest
 
 -- Each key with its rows, in the keys' order.
 abbrev pub Index : Type 0 → Type 0

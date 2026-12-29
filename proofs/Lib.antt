@@ -12,6 +12,8 @@ pub mod Partitions
 pub mod Copies
 pub mod Leading
 pub mod Rankings
+pub mod Sorting
+pub mod Shortcuts
 pub mod Frames
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
@@ -20,17 +22,23 @@ from Rattle.core.specs.Numbers.FloatText use binary64, float_of
 from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.core.specs.Text.Utf8 use IsUtf8
 from Rattle.query.crate.needs use cells-nearest-returns-goal, lexer-before-returns-goal, lexer-pick-returns-goal, lexer-spelling-returns-goal
-from Rattle.query.specs use seen, neighbor, shifted, known, value_of, limit_of, place_of, settle
+from Rattle.query.specs use seen_cells, seen, neighbor, shifted, known, value_of, limit_of, place_of, settle
 from Rattle.query.types use Cell, runner-Shift
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from RattleIeee.Float use Float
 from native.List use get_elem?, length, take
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌∷◌, append-nil, append_assoc
+from RattleOwnership.References use RefValue
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
 from std.Logic use inl, inr, ◌↔◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-pub ruleset default_tactic = (auto, append-nil, append_assoc)
+-- Borrowed columns hold the cells they point to.
+pub seen-join : (a b : List (RefValue (List Cell))) → seen_cells (a ++ b) ≡ seen_cells a ++ seen_cells b
+seen-join [] _ = refl
+seen-join (cells ∷ rest) b = ap (λ all. cells.now ∷ all) (seen-join rest b)
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, seen-join)
 
 -- Bytes that aren't UTF-8 spell nothing.
 invalid : (bytes : List ℕ) → ¬ (IsUtf8 bytes) → is_utf8 bytes ≡ false

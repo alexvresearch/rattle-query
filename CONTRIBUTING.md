@@ -53,6 +53,12 @@ nulls and errors.
 [Calendar](proofs/Calendar.antt) proves that every date and time in the years
 1 through 9999 reads back from its own text.
 
+[Sorting](proofs/Sorting.antt) proves that sorting the keys with their row
+numbers gives the order that filing each row under its key gives.
+[Shortcuts](proofs/Shortcuts.antt) proves that the direct paths for a first
+table, an empty filter, an answer in its own order and an operator with simple
+operands give what the general rules give.
+
 [Pages](proofs/Pages.antt) proves that bounded insertion keeps exactly
 the first requested positions of the existing grouped sort and that
 applying the offset and limit yields the same page.

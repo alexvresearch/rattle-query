@@ -141,9 +141,16 @@ fn placed(answer: Result<Cell, Problem>, at: usize) -> Result<Cell, Error>
 pub(crate) fn total<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Cell, Error>
     ensures { result ≡ specs.total summary.now env rows.now }
 {
-    let rows = counted(summary, env, rows)?;
+    if summary.filter.is_empty() { return total_of(summary, env, rows); }
+    total_of(summary, env, &counted(summary, env, rows)?)
+}
+
+/// The aggregate of rows that passed its filter.
+fn total_of<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Cell, Error>
+    ensures { result ≡ specs.total_of summary.now env rows.now }
+{
     if let Total::Rows = summary.total { return Ok(Cell::Int(rows.len() as i64)); }
-    let all = inputs(summary, env, &rows)?;
+    let all = inputs(summary, env, rows)?;
     let items = if summary.distinct { distinct(all)? } else { all };
     match summary.total {
         Total::Sum => placed(sum(&items), summary.at),

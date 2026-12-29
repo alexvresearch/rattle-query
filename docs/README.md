@@ -502,7 +502,8 @@ SELECT id, score FROM people ORDER BY score DESC NULLS LAST LIMIT 10 OFFSET 2
 
 The limit applies after `DISTINCT`. Query still evaluates output expressions
 and sort keys for all rows, including for `LIMIT 0`, so errors remain visible.
-Queries without a limit use the full sort. The two give the same page, which is
+Queries without a limit use the full sort, which
+[Sorting.antt](../proofs/Sorting.antt) covers. The two give the same page, which is
 proved in [Pages.antt](../proofs/Pages.antt).
 
 ## Differences from SQLite

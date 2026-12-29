@@ -210,15 +210,21 @@ functions-shared = record {
 
 abbrev pub keys-row_keys : goal.keys-row_keys-given {0}
 keys-row_keys = record {
-  loop-row = λ now. now.keys ++ map (specs.row_key now.columns.now now.orders.now) (specs.count_from now.row (now.args.size - now.row))
-    ≡ specs.row_keys now.columns.now now.orders.now now.args.size;
+  loop-row = λ now. now.keys ++ map (specs.row_key (specs.seen_cells now.columns.now) now.orders.now) (specs.count_from now.row (now.args.size - now.row))
+    ≡ specs.row_keys (specs.seen_cells now.columns.now) now.orders.now now.args.size;
+}
+
+abbrev pub keys-keys_at : goal.keys-keys_at-given {0}
+keys-keys_at = record {
+  loop-row = λ now. now.keys ++ specs.keys_at (specs.seen_cells now.columns.now) now.orders.now now.row-iterator
+    ≡ specs.keys_at (specs.seen_cells now.columns.now) now.orders.now now.rows.now;
 }
 
 abbrev pub keys-row_key : goal.keys-row_key-given {0}
 keys-row_key = record {
   loop-cells = λ now. record {
     size : now.place + length now.cells-iterator ≡ length now.columns.now;
-    value : now.key ++ specs.row_key_from now.orders.now now.row now.place now.cells-iterator ≡ specs.row_key now.columns.now now.orders.now now.row;
+    value : now.key ++ specs.row_key_from now.orders.now now.row now.place (specs.seen_cells now.cells-iterator) ≡ specs.row_key (specs.seen_cells now.columns.now) now.orders.now now.row;
   };
 }
 
@@ -246,7 +252,11 @@ keys-grouped generics = record {
 
 abbrev pub keys-sorted : (generics : _) → goal.keys-sorted-given {0} generics
 keys-sorted generics = record {
-  loop-group = λ now. now.rows ++ specs.joined_rows generics.K-Ord.cmp now.group-iterator ≡ specs.sorted generics.K-Ord.cmp now.args.keys;
+  loop-key = λ now. record {
+    size : now.row + length now.key-iterator ≡ length now.keys;
+    value : now.order ++ specs.entries_from now.row now.key-iterator ≡ specs.entries_from 0 now.keys;
+  };
+  loop-entry = λ now. now.rows ++ map (λ entry. entry.row) now.entry-iterator ≡ map (λ entry. entry.row) now.order;
 }
 
 abbrev pub keys-joined :
@@ -757,7 +767,7 @@ runner-copied_cells = record {
 
 abbrev pub runner-cells_of : goal.runner-cells_of-given {0}
 runner-cells_of = record {
-  loop-column = λ now. now.cells ++ specs.cells_of now.column-iterator ≡ specs.cells_of now.columns.now;
+  loop-column = λ now. specs.seen_cells now.cells ++ specs.cells_of now.column-iterator ≡ specs.cells_of now.columns.now;
 }
 
 abbrev pub runner-totals : goal.runner-totals-given {0}
@@ -791,7 +801,20 @@ runner-has_key = record {
 
 abbrev pub runner-set_cells : goal.runner-set_cells-given {0}
 runner-set_cells = record {
-  loop-place = λ now. now.output ++ specs.set_cells now.parts.now now.place-iterator ≡ specs.set_cells now.parts.now now.set.now;
+  loop-place = λ now. specs.seen_cells now.output ++ specs.set_cells now.parts.now now.place-iterator ≡ specs.set_cells now.parts.now now.set.now;
+}
+
+abbrev pub runner-in_place : goal.runner-in_place-given {0}
+runner-in_place = record {
+  loop-row = λ now. record {
+    size : now.wanted + length now.row-iterator ≡ length now.rows.now;
+    value : specs.counts_from now.wanted now.row-iterator ≡ specs.counts_from 0 now.rows.now;
+  };
+}
+
+abbrev pub runner-all_long : goal.runner-all_long-given {0}
+runner-all_long = record {
+  loop-column = λ now. specs.all_long now.column-iterator now.args.size ≡ specs.all_long now.columns.now now.args.size;
 }
 
 abbrev pub runner-repeated : goal.runner-repeated-given {0}

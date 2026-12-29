@@ -12,7 +12,7 @@ from Rattle.core.specs.Numbers.Decimal use of_integer
 from Rattle.query.specs.Cells use joined, known, rounded, settle
 from Rattle.query.specs.Functions use join_kinds
 from Rattle.query.specs.Keys use
-    Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, order_at, rank, row_keys, sorted, leading, paired
+    Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, keys_at, order_at, rank, row_keys, sorted, leading, paired
 from Rattle.query.specs.Dates use is_day, is_tick
 from Rattle.query.specs.Lexing use Parsed, Text, fault, same_name, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, held, holds, passing, value_of, values_of
@@ -234,6 +234,14 @@ abbrev pub env_of : List binder-Place → List Table → runner-Rows → rows-En
 env_of places done rows =
   record { places = record { now = places }; picks = record { now = rows.picks }; right = None; done = record { now = done } }
 
+-- The size of the first table, if the join takes each of its rows once.
+abbrev pub every_row : runner-Rows → List binder-Place → Steps → syntax-Source → ℕ → Option ℕ
+every_row rows places on source limit =
+  cond (not (is_empty rows.picks) || not (eqb rows.size 1) || not (is_empty on) || keeps_left source.join || keeps_right source.join) None
+    (elim (get_elem? places 0) [
+        None ↦ None
+      | Some place ↦ cond (ltb limit (table_size place.table.now)) None (Some (table_size place.table.now)) ])
+
 abbrev pub join : runner-Rows → List binder-Place → List Table → Steps → syntax-Source → ℕ → Parsed runner-Rows
 join rows places done on source limit =
   then_ok (all_matches on (env_of places done rows) rows.size (equal_columns on places (length rows.picks)) source limit) (λ found.
@@ -444,6 +452,15 @@ chosen_cells cells rows = map (cell_or_null cells) rows
 abbrev pub chosen : Columns → List ℕ → Columns
 chosen columns rows = map (λ (column : Column-Type). record { name = column.name; kind = column.kind; cells = chosen_cells column.cells rows }) columns
 
+-- Whether the rows count up from a number.
+abbrev pub counts_from : ℕ → List ℕ → Bool
+counts_from _ [] = true
+counts_from wanted (row ∷ rest) = eqb row wanted && counts_from (wanted + 1) rest
+
+abbrev pub all_long : Columns → ℕ → Bool
+all_long [] _ = true
+all_long (column ∷ rest) size = eqb (length column.cells) size && all_long rest size
+
 abbrev pub name_at : List binder-Output → ℕ → Text
 name_at found index = elim (get_elem? found index) [ Some it ↦ it.name | None ↦ [] ]
 
@@ -481,7 +498,7 @@ abbrev pub arranged : Columns → Columns → List keys-Direction → ℕ → Bo
 arranged columns keys directions size distinct skipped limit =
   let rows = cond distinct (firsts key_cmp (row_keys (cells_of columns) [] size)) (numbers size) in
   cond (is_empty keys) rows
-    (ordered rows (row_keys (cells_of (chosen keys rows)) directions (length rows)) skipped limit)
+    (ordered rows (keys_at (cells_of keys) directions rows) skipped limit)
 
 -- Ranking windows are evaluated on all surviving rows, before final ordering.
 abbrev pub advance : ℕ → ℕ → Parsed ℕ

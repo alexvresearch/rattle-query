@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 ghost { from std.Path use ◌≡◌ };
+ghost { from RattleGenerated.Prelude use Some, None, ⊤ };
 
 /// For each source, the row that each joined row takes from it. None is a row of nulls.
 pub(crate) type Picks = Vec<Vec<Option<usize>>>;
@@ -349,6 +350,34 @@ fn step_value<'a>(step: &'a Step, env: Env<'a>, row: usize, args: &[Item<'a>]) -
     }
 }
 
+/// A column, a literal, or an operator on two of them.
+fn plain<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Option<Item<'a>>
+    ensures { result ≡ specs.plain_value steps.now env row }
+{
+    if steps.len() == 1 {
+        return if takes(&steps[0].op) == 0 { Some(step_value(&steps[0], env, row, &[])) } else { None };
+    }
+    if steps.len() != 3 || takes(&steps[0].op) != 0 || takes(&steps[1].op) != 0 { return None; }
+    let Op::Binary(op) = &steps[2].op else { return None; };
+    let left = step_value(&steps[0], env, row, &[]);
+    let right = step_value(&steps[1], env, row, &[]);
+    Some(binary(*op, &left, &right, steps[2].at))
+}
+
+/// An operator whose operands are both plain needs no expression stack.
+fn pair<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Option<Item<'a>>
+    ensures same { elim result [ Some it ↦ it ≡ specs.value_of steps.now env row | None ↦ ⊤ ] }
+{
+    let size = steps.len();
+    if size < 3 || size > 7 { return None; }
+    let Op::Binary(op) = &steps[size - 1].op else { return None; };
+    // The second operand is one step or three.
+    let middle = if takes(&steps[size - 2].op) == 0 { size - 2 } else if size < 5 { return None; } else { size - 4 };
+    let left = plain(&steps[..middle], env, row)?;
+    let right = plain(&steps[middle..size - 1], env, row)?;
+    Some(binary(*op, &left, &right, steps[size - 1].at))
+}
+
 /// The value of a bound expression for one row.
 pub(crate) fn value<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Item<'a>
     ensures { result ≡ specs.value_of steps.now env row }
@@ -357,16 +386,7 @@ pub(crate) fn value<'a>(steps: &'a [Step], env: Env<'a>, row: usize) -> Item<'a>
     if steps.len() == 1 {
         return step_value(&steps[0], env, row, &[]);
     }
-    // The second operand takes no stack entries, so it leaves the first in place.
-    if steps.len() == 3 {
-        if let Op::Binary(op) = &steps[2].op {
-            if takes(&steps[1].op) == 0 {
-                let left = step_value(&steps[0], env, row, &[]);
-                let right = step_value(&steps[1], env, row, &[]);
-                return binary(*op, &left, &right, steps[2].at);
-            }
-        }
-    }
+    if let Some(item) = pair(steps, env, row) { return item; }
     let mut stack: Vec<Item<'a>> = Vec::new();
     for step in steps {
         let count = takes(&step.op);

@@ -24,6 +24,7 @@ what a complete `SELECT` covers.
 | Patterns | [`LIKE` and `ILIKE` with `ESCAPE`](docs/README.md#literal-wildcards) | One Unicode code point as the escape |
 | Speed | [Ordering only the rows of a page](docs/README.md#order) | Still builds all sort keys |
 | Speed | [Indexed `IN` and `NOT IN` subqueries](docs/README.md#subqueries) | Integers and text. Floats and booleans scan |
+| Speed | Sorts, `DISTINCT` and filters [borrow the cells](benches/README.md#memory) they compare | An answer in a new order is a copy |
 | Speed | Joins on equal columns use an index | One thread. See the [benchmarks](benches/README.md) |
 
 ## Next
