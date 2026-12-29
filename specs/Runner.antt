@@ -12,7 +12,7 @@ from Rattle.core.specs.Numbers.Decimal use of_integer
 from Rattle.query.specs.Cells use joined, known, rounded, settle
 from Rattle.query.specs.Functions use join_kinds
 from Rattle.query.specs.Keys use
-    Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, order_at, rank, row_keys, sorted, leading
+    Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, order_at, rank, row_keys, sorted, leading, paired
 from Rattle.query.specs.Lexing use Parsed, Text, fault, same_name, then_ok
 from Rattle.query.specs.Rows use Steps, column_at, held, holds, passing, value_of, values_of
 from Rattle.query.specs.Summary use total
@@ -685,6 +685,8 @@ stacked left right at = cond (eqb (length left.columns) (length right.columns))
 abbrev pub combined_rows : syntax-SetOp → List Key → ℕ → List ℕ
 combined_rows syntax-SetOp.Intersect keys size = filtered key_cmp (take size keys) (drop size keys) true
 combined_rows syntax-SetOp.Except keys size = filtered key_cmp (take size keys) (drop size keys) false
+combined_rows syntax-SetOp.IntersectAll keys size = paired key_cmp (take size keys) (drop size keys) true
+combined_rows syntax-SetOp.ExceptAll keys size = paired key_cmp (take size keys) (drop size keys) false
 combined_rows _ keys _ = firsts key_cmp keys
 
 abbrev pub combine : syntax-SetOp → Table → Table → ℕ → Parsed Table

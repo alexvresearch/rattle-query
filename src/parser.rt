@@ -940,10 +940,11 @@ fn having(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<St
 fn set_at(tokens: &[Lexeme], at: usize) -> Option<SetOp>
     ensures { result ≡ specs.set_at tokens.now at }
 {
+    let all = is_key(tokens, next(tokens, at), Key::All);
     match key(tokens, at) {
-        Key::Union => if is_key(tokens, next(tokens, at), Key::All) { Some(SetOp::UnionAll) } else { Some(SetOp::Union) },
-        Key::Except => Some(SetOp::Except),
-        Key::Intersect => Some(SetOp::Intersect),
+        Key::Union => Some(if all { SetOp::UnionAll } else { SetOp::Union }),
+        Key::Except => Some(if all { SetOp::ExceptAll } else { SetOp::Except }),
+        Key::Intersect => Some(if all { SetOp::IntersectAll } else { SetOp::Intersect }),
         _ => None,
     }
 }
@@ -962,7 +963,7 @@ fn after_set(tokens: &[Lexeme], at: usize, op: SetOp) -> usize
     ensures { result ≡ specs.after_set tokens.now at op }
 {
     let one = next(tokens, at);
-    match op { SetOp::UnionAll => next(tokens, one), _ => skip_key(tokens, one, Key::Distinct) }
+    match op { SetOp::UnionAll | SetOp::IntersectAll | SetOp::ExceptAll => next(tokens, one), _ => skip_key(tokens, one, Key::Distinct) }
 }
 
 fn both_sides(op: SetOp, first: usize, right: (Draft, Body), at: usize) -> (Draft, Body)
@@ -983,14 +984,14 @@ fn combine(tokens: &[Lexeme], depth: usize, op: SetOp, left: (Draft, Body)) -> R
     Ok(both_sides(op, first, right, at))
 }
 
-fn meet(tokens: &[Lexeme], depth: usize, left: (Draft, Body)) -> Result<(Draft, Body), Error>
-    ensures { result ≡ specs.parse_meet tokens.now (specs.readers tokens.now depth) left }
+fn meet(tokens: &[Lexeme], depth: usize, op: SetOp, left: (Draft, Body)) -> Result<(Draft, Body), Error>
+    ensures { result ≡ specs.parse_meet tokens.now (specs.readers tokens.now depth) op left }
 {
     let at = offset(tokens, left.0.at);
-    let start = after_set(tokens, left.0.at, SetOp::Intersect);
+    let start = after_set(tokens, left.0.at, op);
     let (draft, first) = left_side(tokens, left);
     let right = core(tokens, depth, moved(draft, start))?;
-    Ok(both_sides(SetOp::Intersect, first, right, at))
+    Ok(both_sides(op, first, right, at))
 }
 
 /// Queries with UNION or EXCEPT between them, from left to right.
@@ -1014,7 +1015,8 @@ fn intersection(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, 
     let mut left = core(tokens, depth, from)?;
     for _token in tokens {
         match set_at(tokens, left.0.at) {
-            Some(SetOp::Intersect) => left = meet(tokens, depth, left)?,
+            Some(SetOp::Intersect) => left = meet(tokens, depth, SetOp::Intersect, left)?,
+            Some(SetOp::IntersectAll) => left = meet(tokens, depth, SetOp::IntersectAll, left)?,
             _ => return Ok(left),
         }
     }

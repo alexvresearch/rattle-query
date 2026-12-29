@@ -12,7 +12,7 @@ from RattleIeee.Compare use eq
 from RattleIeee.Float use Float
 from RattleIntegers.Integer use neg_ℤ, pos, ℤ
 from RattleOwnership.References use RefValue
-from native.Bool use ltb
+from native.Bool use eqb, ltb
 from native.List use get_elem?, length, take
 from std.Bool use Bool, cond, false, true, not
 from std.List use List, [], ◌∷◌, ◌++◌, map
@@ -95,6 +95,9 @@ Index K = List (RefValue K × List ℕ)
 
 abbrev pub Seen : Type 0 → Type 0
 Seen K = List (RefValue K × ⊤)
+
+abbrev pub agrees_with : Bool → Bool → Bool
+agrees_with a b = cond a b (not b)
 
 mod _ {K : Type 0} (cmp : K → K → Ordering) where
   abbrev pub against : K → RefValue K → Ordering
@@ -187,3 +190,26 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
 
   abbrev pub filtered : List K → List K → Bool → List ℕ
   filtered keys others wanted = filtered_from keys (noted_all others []) wanted (firsts keys)
+
+  -- A key's rows in the index, or none.
+  abbrev pub stocked : K → Index K → List ℕ
+  stocked key index = elim (lookup (against key) index) [ Some rows ↦ rows | None ↦ [] ]
+
+  abbrev pub is_stocked : K → Index K → Bool
+  is_stocked key index = not (eqb (length (stocked key index)) 0)
+
+  -- One row fewer for this key.
+  abbrev pub spent : K → Index K → Index K
+  spent key index = elim (lookup (against key) index) [
+      None ↦ index
+    | Some rows ↦ altered (against key) None (Some (take (length rows - 1) rows)) index ]
+
+  -- The rows that find a partner in the index, or those that don't.
+  abbrev pub paired_from : List K → ℕ → Index K → Bool → List ℕ
+  paired_from [] _ _ _ = []
+  paired_from (key ∷ rest) row index wanted =
+    let more = paired_from rest (row + 1) (spent key index) wanted in
+    cond (agrees_with (is_stocked key index) wanted) (row ∷ more) more
+
+  abbrev pub paired : List K → List K → Bool → List ℕ
+  paired keys others wanted = paired_from keys 0 (buckets (all others)) wanted

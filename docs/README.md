@@ -14,7 +14,7 @@ FROM table [AS name] [JOIN …]
 WHERE condition
 GROUP BY expression, …
 HAVING condition
-UNION | UNION ALL | INTERSECT | EXCEPT query
+UNION | INTERSECT | EXCEPT [ALL] query
 ORDER BY expression [ASC | DESC] [NULLS FIRST | NULLS LAST], …
 LIMIT count OFFSET count
 ```
@@ -398,6 +398,27 @@ filter, consider a join with distinct keys:
 ```sql
 SELECT name FROM people JOIN (SELECT DISTINCT id AS team FROM teams) AS known USING (team)
 ```
+
+## Set operations
+
+`UNION`, `INTERSECT` and `EXCEPT` give each row once, at the place of its first
+copy. Nulls count as equal here. With `ALL`, copies count.
+
+| Operation | Copies of a row found `l` times on the left and `r` times on the right |
+| --- | --- |
+| `UNION ALL` | `l + r` |
+| `INTERSECT ALL` | The first `min(l, r)` on the left |
+| `EXCEPT ALL` | Those on the left after the first `r` |
+
+For example, this lists the invoices that one export has and the other lacks,
+including a second copy of an invoice that the other has once.
+
+```sql
+SELECT number, cents FROM ours EXCEPT ALL SELECT number, cents FROM theirs
+```
+
+`INTERSECT` and `INTERSECT ALL` bind tighter than the others. The copy counts
+are proved in [Copies.antt](../proofs/Copies.antt).
 
 ## Order
 

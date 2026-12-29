@@ -2,6 +2,9 @@
 
 ## Unreleased on main
 
+- [`INTERSECT ALL` and `EXCEPT ALL`](docs/README.md#set-operations) count the
+  copies of a row.
+
 - `ORDER BY` with any `LIMIT` sorts [only the rows of the page](docs/README.md#order).
   0.2.0 did so for up to 16 positions.
 

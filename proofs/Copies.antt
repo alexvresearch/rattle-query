@@ -1,0 +1,168 @@
+-- INTERSECT ALL and EXCEPT ALL keep the right number of copies of each row.
+from RattleGenerated.Prelude use ThisTarget, Some, None, Option
+mod Copies {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use IsTotalOrder, Ordering, is_eq
+from Rattle.std.specs.Collections.BTree use Ascends, Each, altered, lookup
+from Rattle.query.crate.proofs.Partitions use In-order, held, held-buckets, order-buckets, ties
+from Rattle.query.specs use Index, against, all, buckets, is_stocked, paired, paired_from, spent
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+shorter : {A : Type 0} (xs : List A) → length (take (length xs - 1) xs) ≡ length xs - 1
+shorter {A = A} xs = go (length xs - 1) xs (omega)
+  where
+    go : (n : ℕ) (ys : List A) → n ≤ length ys → length (take n ys) ≡ n
+    go zero _ _ = refl
+    go (suc _) [] bad = absurd (omega only bad)
+    go (suc n) (_ ∷ ys) fits = let rest = go n ys (omega only fits) in grind (auto, rest)
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) (total : IsTotalOrder cmp) where
+  -- The entry of a tied key loses a row. The others stay.
+  abbrev left-of : K → K → List ℕ → List ℕ
+  left-of wanted key rows = cond (is_eq (cmp wanted key)) (take (length rows - 1) rows) rows
+
+  spent-past : (key : K) (first : RefValue K × List ℕ) (rest : Index K) → cmp key first.0.now ≡ Ordering.Greater →
+    spent cmp key (first ∷ rest) ≡ first ∷ spent cmp key rest
+  spent-past key first rest is = go (lookup (against cmp key) rest) refl
+    where
+      go : (it : Option (List ℕ)) → lookup (against cmp key) rest ≡ it → spent cmp key (first ∷ rest) ≡ first ∷ spent cmp key rest
+      go None at = grind (auto, is, at)
+      go (Some _) at = grind (auto, is, at)
+
+  each-spent : (P : K → Type 0) (key : K) (index : Index K) →
+    Each (λ (it : RefValue K × List ℕ). P it.0.now) index → Each (λ (it : RefValue K × List ℕ). P it.0.now) (spent cmp key index)
+  each-spent _ _ [] _ = tt
+  each-spent P key (first ∷ rest) all-of = go (cmp key first.0.now) refl (each-spent P key rest all-of.1)
+    where
+      go : (it : Ordering) → cmp key first.0.now ≡ it → Each (λ (it : RefValue K × List ℕ). P it.0.now) (spent cmp key rest) →
+        Each (λ (it : RefValue K × List ℕ). P it.0.now) (spent cmp key (first ∷ rest))
+      go Ordering.Less is _ =
+        let same : spent cmp key (first ∷ rest) ≡ first ∷ rest = grind (auto, is) in
+        subst (Each (λ (it : RefValue K × List ℕ). P it.0.now)) (sym same) all-of
+      go Ordering.Equal is _ =
+        let same : spent cmp key (first ∷ rest) ≡ (first.0, take (length first.1 - 1) first.1) ∷ rest = grind (auto, is) in
+        subst (Each (λ (it : RefValue K × List ℕ). P it.0.now)) (sym same) all-of
+      go Ordering.Greater is next =
+        subst (Each (λ (it : RefValue K × List ℕ). P it.0.now)) (sym (spent-past key first rest is)) (all-of.0, next)
+
+  order-spent : (key : K) (index : Index K) → In-order {𝓁} cmp index → In-order {𝓁} cmp (spent cmp key index)
+  order-spent _ [] _ = tt
+  order-spent key (first ∷ rest) valid = go (cmp key first.0.now) refl (order-spent key rest valid.1)
+    where
+      go : (it : Ordering) → cmp key first.0.now ≡ it → In-order {𝓁} cmp (spent cmp key rest) → In-order {𝓁} cmp (spent cmp key (first ∷ rest))
+      go Ordering.Less is _ =
+        let same : spent cmp key (first ∷ rest) ≡ first ∷ rest = grind (auto, is) in subst (In-order {𝓁} cmp) (sym same) valid
+      go Ordering.Equal is _ =
+        let same : spent cmp key (first ∷ rest) ≡ (first.0, take (length first.1 - 1) first.1) ∷ rest = grind (auto, is) in
+        subst (In-order {𝓁} cmp) (sym same) valid
+      go Ordering.Greater is next =
+        subst (In-order {𝓁} cmp) (sym (spent-past key first rest is))
+          (each-spent (λ other. cmp first.0.now other ≡ Ordering.Less) key rest valid.0, next)
+
+  held-spent : (wanted key : K) (index : Index K) → In-order {𝓁} cmp index →
+    held {𝓁} cmp wanted (spent cmp key index) ≡ left-of wanted key (held {𝓁} cmp wanted index)
+  held-spent wanted key [] _ = grind auto
+  held-spent wanted key (first ∷ rest) valid =
+    go (cmp key first.0.now) refl (cmp wanted first.0.now) refl (held-spent wanted key rest valid.1)
+    where
+      go : (a : Ordering) → cmp key first.0.now ≡ a → (b : Ordering) → cmp wanted first.0.now ≡ b →
+        held {𝓁} cmp wanted (spent cmp key rest) ≡ left-of wanted key (held {𝓁} cmp wanted rest) →
+        held {𝓁} cmp wanted (spent cmp key (first ∷ rest)) ≡ left-of wanted key (held {𝓁} cmp wanted (first ∷ rest))
+      go Ordering.Less is Ordering.Less at _ = grind (auto, is, at)
+      go Ordering.Less is Ordering.Equal at _ =
+        let same = total.congr wanted first.0.now key at in
+        let back = total.antisymm key first.0.now in
+        grind (auto, is, at, same, back)
+      go Ordering.Less is Ordering.Greater at _ =
+        let back = total.antisymm wanted first.0.now in
+        let turned = total.antisymm wanted key in
+        let after = total.trans key first.0.now wanted is (grind (auto, at, back)) in
+        grind (auto, is, at, after, turned)
+      go Ordering.Equal is b at _ =
+        let same = total.congr key first.0.now wanted is in
+        let one = total.antisymm wanted key in
+        let two = total.antisymm wanted first.0.now in
+        grind (auto, is, at, same, one, two)
+      go Ordering.Greater is Ordering.Less at _ =
+        let step = spent-past key first rest is in
+        let back = total.antisymm key first.0.now in
+        let before = total.trans wanted first.0.now key at (grind (auto, is, back)) in
+        grind (auto, step, at, before)
+      go Ordering.Greater is Ordering.Equal at _ =
+        let step = spent-past key first rest is in
+        let same = total.congr wanted first.0.now key at in
+        let back = total.antisymm key first.0.now in
+        grind (auto, step, is, at, same, back)
+      go Ordering.Greater is Ordering.Greater at next =
+        let step = spent-past key first rest is in
+        grind (auto, step, at, next)
+
+  -- Tied keys find the same entry.
+  held-same : (a b : K) (index : Index K) → cmp a b ≡ Ordering.Equal → held {𝓁} cmp a index ≡ held {𝓁} cmp b index
+  held-same _ _ [] _ = refl
+  held-same a b (first ∷ rest) is =
+    let here = total.congr a b first.0.now is in
+    let next = held-same a b rest is in
+    grind (auto, here, next)
+
+  -- Those of some rows whose key ties with this one.
+  abbrev pub copies : K → List K → List ℕ → List ℕ
+  copies _ _ [] = []
+  copies key keys (row ∷ rest) =
+    cond (elim (get_elem? keys row) [ Some other ↦ is_eq (cmp key other) | None ↦ false ]) (row ∷ copies key keys rest) (copies key keys rest)
+
+  first-of : (keys : List K) (row : ℕ) (key : K) (rest : List K) → drop row keys ≡ key ∷ rest →
+    (get_elem? keys row ≡ Some key) × (drop (row + 1) keys ≡ rest)
+  first-of [] _ _ _ bad = absurd (grind (auto, bad))
+  first-of (_ ∷ _) zero _ _ is = (grind (auto, is), grind (auto, is))
+  first-of (_ ∷ more) (suc row) key rest is = let more-of = first-of more row key rest (grind (auto, is)) in (grind (auto, more-of), grind (auto, more-of))
+
+  abbrev kept : Bool → ℕ → List ℕ → List ℕ
+  kept wanted n rows = cond wanted (take n rows) (drop n rows)
+
+  walk : (wanted : K) (keys part : List K) (row : ℕ) (index : Index K) (pairs : Bool) →
+    drop row keys ≡ part → In-order {𝓁} cmp index →
+    copies wanted keys (paired_from cmp part row index pairs) ≡ kept pairs (length (held {𝓁} cmp wanted index)) (ties {𝓁} cmp wanted part row)
+  walk _ _ [] _ _ true _ _ = grind auto
+  walk _ _ [] _ _ false _ _ = grind auto
+  walk wanted keys (key ∷ rest) row index pairs at valid =
+    let here = first-of keys row key rest at in
+    let next = walk wanted keys rest (row + 1) (spent cmp key index) pairs here.1 (order-spent key index valid) in
+    let fewer = held-spent wanted key index valid in
+    go (cmp wanted key) refl (held {𝓁} cmp wanted index) refl pairs refl here.0 next fewer
+    where
+      go : (it : Ordering) → cmp wanted key ≡ it → (rows : List ℕ) → held {𝓁} cmp wanted index ≡ rows → (way : Bool) → pairs ≡ way →
+        get_elem? keys row ≡ Some key →
+        copies wanted keys (paired_from cmp rest (row + 1) (spent cmp key index) pairs) ≡
+          kept pairs (length (held {𝓁} cmp wanted (spent cmp key index))) (ties {𝓁} cmp wanted rest (row + 1)) →
+        held {𝓁} cmp wanted (spent cmp key index) ≡ left-of wanted key (held {𝓁} cmp wanted index) →
+        copies wanted keys (paired_from cmp (key ∷ rest) row index pairs) ≡ kept pairs (length (held {𝓁} cmp wanted index)) (ties {𝓁} cmp wanted (key ∷ rest) row)
+      go Ordering.Less is rows has way pick found next fewer = grind (auto, is, has, pick, found, next, fewer)
+      go Ordering.Greater is rows has way pick found next fewer = grind (auto, is, has, pick, found, next, fewer)
+      go Ordering.Equal is [] has true pick found next fewer =
+        let same = held-same wanted key index is in grind (auto, is, has, pick, found, next, fewer, same)
+      go Ordering.Equal is [] has false pick found next fewer =
+        let same = held-same wanted key index is in grind (auto, is, has, pick, found, next, fewer, same)
+      go Ordering.Equal is (x ∷ xs) has true pick found next fewer =
+        let same = held-same wanted key index is in
+        let size = shorter (x ∷ xs) in grind (auto, is, has, pick, found, next, fewer, same, size)
+      go Ordering.Equal is (x ∷ xs) has false pick found next fewer =
+        let same = held-same wanted key index is in
+        let size = shorter (x ∷ xs) in grind (auto, is, has, pick, found, next, fewer, same, size)
+
+  -- With r copies on the right, INTERSECT ALL keeps the first r copies on
+  -- the left, or all if there are fewer. EXCEPT ALL drops them and keeps the rest.
+  pub copies-kept : (key : K) (keys others : List K) (pairs : Bool) →
+    copies key keys (paired cmp keys others pairs) ≡
+      cond pairs (take (length (ties {𝓁} cmp key others 0)) (ties {𝓁} cmp key keys 0)) (drop (length (ties {𝓁} cmp key others 0)) (ties {𝓁} cmp key keys 0))
+  copies-kept key keys others pairs =
+    let index = buckets cmp (all others) in
+    let valid = order-buckets {𝓁} cmp total others 0 [] tt in
+    let stock = held-buckets {𝓁} cmp total key others 0 [] tt in
+    walk key keys keys 0 index pairs refl valid ∙ ap (λ rows. kept pairs (length rows) (ties {𝓁} cmp key keys 0)) stock

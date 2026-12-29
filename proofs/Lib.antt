@@ -5,6 +5,7 @@ pub mod Orders
 pub mod Lookup
 pub mod Pages
 pub mod Partitions
+pub mod Copies
 pub mod Leading
 pub mod Rankings
 pub mod Frames

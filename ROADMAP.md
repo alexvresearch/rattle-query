@@ -17,7 +17,7 @@ what a complete `SELECT` covers.
 | Rankings | [`ROW_NUMBER`, `RANK` and `DENSE_RANK`](docs/README.md#window-rankings) | Standalone `SELECT` items. One partition expression and one order expression |
 | Common table expressions | [`WITH name(columns) AS (query)`](docs/README.md#name-the-columns-of-a-common-table-expression) | One distinct name per output column |
 | Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value | An inner query can't use the outer row. No `WITH RECURSIVE` |
-| Sets | `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` | No `INTERSECT ALL` or `EXCEPT ALL` |
+| Sets | [`UNION`, `INTERSECT` and `EXCEPT`](docs/README.md#set-operations), each with or without `ALL` | Both sides need the same number of columns |
 | Types | 64-bit integers and floats, text, booleans | No dates or decimals |
 | Text | [Find text with `INSTR`](docs/README.md#functions) and trim character sets with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
 | Patterns | [`LIKE` and `ILIKE` with `ESCAPE`](docs/README.md#literal-wildcards) | One Unicode code point as the escape |

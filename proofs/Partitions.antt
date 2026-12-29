@@ -84,10 +84,10 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
   ties _ [] _ = []
   ties key (other ∷ rest) row = cond (is_eq (cmp key other)) (row ∷ ties key rest (row + 1)) (ties key rest (row + 1))
 
-  abbrev held : K → Index K → List ℕ
+  abbrev pub held : K → Index K → List ℕ
   held key index = elim (lookup (against cmp key) index) [ Some rows ↦ rows | None ↦ [] ]
 
-  abbrev In-order : Index K → Type 0
+  abbrev pub In-order : Index K → Type 0
   In-order = Ascends (λ (a b : RefValue K). cmp a.now b.now)
 
   abbrev Below : K → Index K → Type 0
@@ -110,13 +110,13 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
           subst (Below low) (sym same) all-of
         go Ordering.Greater is next = subst (Below low) (sym (passed key row first rest is)) (all-of.0, next)
 
-    farther : (low mid : K) (index : Index K) → cmp low mid ≡ Ordering.Less →
+    pub farther : (low mid : K) (index : Index K) → cmp low mid ≡ Ordering.Less →
       Each (λ (it : RefValue K × List ℕ). cmp mid it.0.now ≡ Ordering.Less) index →
       Each (λ (it : RefValue K × List ℕ). cmp low it.0.now ≡ Ordering.Less) index
     farther _ _ [] _ _ = tt
     farther low mid (first ∷ rest) less all-of = (total.trans low mid first.0.now less all-of.0, farther low mid rest less all-of.1)
 
-    order-filed : (key : K) (row : ℕ) (index : Index K) → In-order index → In-order (filed cmp key row index)
+    pub order-filed : (key : K) (row : ℕ) (index : Index K) → In-order index → In-order (filed cmp key row index)
     order-filed _ _ [] _ = (tt, tt)
     order-filed key row (first ∷ rest) valid = go (cmp key first.0.now) refl (order-filed key row rest valid.1)
       where
@@ -131,7 +131,7 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
           let back : cmp first.0.now key ≡ Ordering.Less = grind (auto, is, total.antisymm key first.0.now) in
           subst In-order (sym (passed key row first rest is)) (each-filed first.0.now key row rest back valid.0, next)
 
-    held-filed : (wanted key : K) (row : ℕ) (index : Index K) → In-order index →
+    pub held-filed : (wanted key : K) (row : ℕ) (index : Index K) → In-order index →
       held wanted (filed cmp key row index) ≡ held wanted index ++ cond (is_eq (cmp wanted key)) [ row ] []
     held-filed wanted key row [] _ = grind auto
     held-filed wanted key row (first ∷ rest) valid =
@@ -173,7 +173,7 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
           let step = passed key row first rest is in
           grind (auto, step, at, next)
 
-    held-buckets : (wanted : K) (keys : List K) (row : ℕ) (index : Index K) → In-order index →
+    pub held-buckets : (wanted : K) (keys : List K) (row : ℕ) (index : Index K) → In-order index →
       held wanted (buckets_from cmp (all keys) row index) ≡ held wanted index ++ ties wanted keys row
     held-buckets wanted [] _ index _ = sym (append-nil (held wanted index))
     held-buckets wanted (key ∷ rest) row index valid =
@@ -182,11 +182,11 @@ mod _ {K : Type 0} (cmp : K → K → Ordering) where
       let shift = append_assoc (held wanted index) (cond (is_eq (cmp wanted key)) [ row ] []) (ties wanted rest (row + 1)) in
       next ∙ ap (λ xs. xs ++ ties wanted rest (row + 1)) step ∙ grind (auto, shift)
 
-    order-buckets : (keys : List K) (row : ℕ) (index : Index K) → In-order index → In-order (buckets_from cmp (all keys) row index)
+    pub order-buckets : (keys : List K) (row : ℕ) (index : Index K) → In-order index → In-order (buckets_from cmp (all keys) row index)
     order-buckets [] _ _ valid = valid
     order-buckets (key ∷ rest) row index valid = order-buckets rest (row + 1) (filed cmp key row index) (order-filed key row index valid)
 
-    itself : (key : K) → cmp key key ≡ Ordering.Equal
+    pub itself : (key : K) → cmp key key ≡ Ordering.Equal
     itself key = go (cmp key key) refl
       where
         go : (it : Ordering) → cmp key key ≡ it → cmp key key ≡ Ordering.Equal

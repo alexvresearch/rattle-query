@@ -4,7 +4,7 @@ use crate::binder::{
     Output, Pair, Place, Scope, bind, bind_groups, bind_order, condition, copied, equal_columns, fault, infer, is_condition,
     or_text, outputs, place_of, regroup, total_kind, using_condition,
 };
-use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, rank, row_keys, sorted, leading};
+use crate::keys::{Direction, Rank, Value, buckets, filtered, firsts, grouped, rank, row_keys, sorted, leading, paired};
 use crate::lexer::{after, before, pick, same_name};
 use crate::rows::{Env, Picks, column, column_at, held, holds, passing, value};
 use crate::summary::total;
@@ -1114,6 +1114,8 @@ fn combine(op: SetOp, left: &Table, right: &Table, at: usize) -> Result<Table, E
     let rows = match op {
         SetOp::Intersect => filtered(first, second, true),
         SetOp::Except => filtered(first, second, false),
+        SetOp::IntersectAll => paired(first, second, true),
+        SetOp::ExceptAll => paired(first, second, false),
         _ => firsts(&keys),
     };
     Ok(Table { name: String::new(), columns: chosen(&table.columns, &rows) })

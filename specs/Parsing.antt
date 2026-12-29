@@ -924,19 +924,23 @@ sealed draft body orders limit offset at aliases =
    length draft.queries)
 
 abbrev pub set_at : Tokens → ℕ → Option syntax-SetOp
-set_at tokens at = elim (key_of tokens at) [
-    lexer-Key.Union ↦ cond (is_key tokens (next_at tokens at) lexer-Key.All) (Some syntax-SetOp.UnionAll) (Some syntax-SetOp.Union)
-  | lexer-Key.Except ↦ Some syntax-SetOp.Except
-  | lexer-Key.Intersect ↦ Some syntax-SetOp.Intersect
+set_at tokens at =
+  let every = is_key tokens (next_at tokens at) lexer-Key.All in
+  elim (key_of tokens at) [
+    lexer-Key.Union ↦ Some (cond every syntax-SetOp.UnionAll syntax-SetOp.Union)
+  | lexer-Key.Except ↦ Some (cond every syntax-SetOp.ExceptAll syntax-SetOp.Except)
+  | lexer-Key.Intersect ↦ Some (cond every syntax-SetOp.IntersectAll syntax-SetOp.Intersect)
   | _ ↦ None ]
 
-abbrev pub is_union_all : syntax-SetOp → Bool
-is_union_all syntax-SetOp.UnionAll = true
-is_union_all _ = false
+abbrev pub is_all : syntax-SetOp → Bool
+is_all syntax-SetOp.UnionAll = true
+is_all syntax-SetOp.IntersectAll = true
+is_all syntax-SetOp.ExceptAll = true
+is_all _ = false
 
 abbrev pub after_set : Tokens → ℕ → syntax-SetOp → ℕ
 after_set tokens at op =
-  let one = next_at tokens at in cond (is_union_all op) (next_at tokens one) (skip_key tokens one lexer-Key.Distinct)
+  let one = next_at tokens at in cond (is_all op) (next_at tokens one) (skip_key tokens one lexer-Key.Distinct)
 
 abbrev pub left_side : Tokens → Bodied → Draft × ℕ
 left_side tokens left = sealed left.0 left.1 [] [] [] (offset_at tokens left.0.at) []
@@ -951,18 +955,19 @@ parse_sides tokens right op left =
   let side = left_side tokens left in
   then_ok (right (moved side.0 (after_set tokens left.0.at op))) (λ it. Ok (both_sides op side.1 it (offset_at tokens left.0.at)))
 
-abbrev pub parse_meet : Tokens → Readers → Bodied → Parsed Bodied
-parse_meet tokens read left = parse_sides tokens (parse_core tokens read) syntax-SetOp.Intersect left
+abbrev pub parse_meet : Tokens → Readers → syntax-SetOp → Bodied → Parsed Bodied
+parse_meet tokens read op left = parse_sides tokens (parse_core tokens read) op left
 
-abbrev pub is_intersect : Option syntax-SetOp → Bool
-is_intersect (Some syntax-SetOp.Intersect) = true
-is_intersect _ = false
+abbrev pub as_meet : Option syntax-SetOp → Option syntax-SetOp
+as_meet (Some syntax-SetOp.Intersect) = Some syntax-SetOp.Intersect
+as_meet (Some syntax-SetOp.IntersectAll) = Some syntax-SetOp.IntersectAll
+as_meet _ = None
 
 abbrev pub meets_from : Tokens → Readers → Tokens → Bodied → Parsed Bodied
 meets_from _ _ [] left = Ok left
-meets_from tokens read (_ ∷ fuel) left = cond (is_intersect (set_at tokens left.0.at))
-  (then_ok (parse_meet tokens read left) (λ next. meets_from tokens read fuel next))
-  (Ok left)
+meets_from tokens read (_ ∷ fuel) left = elim (as_meet (set_at tokens left.0.at)) [
+    None ↦ Ok left
+  | Some op ↦ then_ok (parse_meet tokens read op left) (λ next. meets_from tokens read fuel next) ]
 
 -- INTERSECT binds tighter than UNION and EXCEPT.
 abbrev pub parse_intersection : Tokens → Readers → Draft → Parsed Bodied

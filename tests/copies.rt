@@ -1,0 +1,75 @@
+//! INTERSECT ALL and EXCEPT ALL against counting the copies of each row.
+use query::{query, Cell, Column, Problem, Statement, Table};
+
+fn whole(seed: u64, i: usize, spread: u64) -> i64 {
+    let mut x = seed.wrapping_add((i as u64).wrapping_mul(11400714819323198485));
+    x = (x ^ (x >> 30)).wrapping_mul(13787848793156543929);
+    ((x ^ (x >> 27)) % spread) as i64
+}
+
+fn count(cells: &[Cell], end: usize, wanted: &Cell) -> usize {
+    let mut n = 0usize;
+    for i in 0..end { if cells[i] == *wanted { n += 1; } }
+    n
+}
+
+fn check(tables: &[Table], sql: &str, expected: &str) {
+    let table = query(sql, tables, &[]).unwrap();
+    let mut got = String::new();
+    for row in 0..table.len() {
+        if row > 0 { got.push_str(";"); }
+        for column in 0..table.columns.len() {
+            if column > 0 { got.push_str(","); }
+            match &table.columns[column].cells[row] {
+                Cell::Null => got.push_str("NULL"),
+                Cell::Int(n) => { let s = n.to_string(); got.push_str(s.as_str()); }
+                Cell::Text(s) => got.push_str(s.as_str()),
+                _ => got.push_str("?"),
+            }
+        }
+    }
+    assert_eq!(got.as_str(), expected);
+}
+
+fn main() {
+    let mut rows = 0usize;
+    for round in 0..80usize {
+        let sizes = [0usize, 1, 7, 60, 200];
+        let (n, m) = (sizes[round % 5], sizes[(round / 5) % 5]);
+        let spread = [2u64, 9, 70][round % 3];
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        for i in 0..n { let it = whole(round as u64, i, spread); a.push(if it == 1 { None } else { Some(it) }); }
+        for i in 0..m { let it = whole(round as u64 + 500, i, spread); b.push(if it == 1 { None } else { Some(it) }); }
+        let tables = [Table::new("a", vec![Column::ints("x", a)]), Table::new("b", vec![Column::ints("x", b)])];
+        let left = &tables[0].columns[0].cells;
+        let right = &tables[1].columns[0].cells;
+        for pairs in [true, false] {
+            let sql = if pairs { "SELECT x FROM a INTERSECT ALL SELECT x FROM b" } else { "SELECT x FROM a EXCEPT ALL SELECT x FROM b" };
+            let got = query(sql, &tables, &[]).unwrap();
+            let mut place = 0usize;
+            for i in 0..left.len() {
+                let earlier = count(left, i, &left[i]);
+                let has_pair = earlier < count(right, right.len(), &left[i]);
+                if has_pair == pairs {
+                    assert_eq!(got.columns[0].cells[place], left[i]);
+                    place += 1;
+                }
+            }
+            assert_eq!(place, got.len());
+            rows += place;
+        }
+    }
+    let tables = [Table::new("a", vec![Column::ints("x", vec![Some(1), Some(1), None, Some(2), None, Some(1)]), Column::texts("w", vec![Some("p".to_string()), Some("p".to_string()), None, Some("q".to_string()), None, Some("r".to_string())])])];
+    check(&tables, "SELECT x, w FROM a INTERSECT ALL VALUES (1, 'p'), (NULL, NULL), (1, 'r')", "1,p;NULL,NULL;1,r");
+    check(&tables, "SELECT x, w FROM a EXCEPT ALL VALUES (1, 'p'), (NULL, NULL), (1, 'r')", "1,p;2,q;NULL,NULL");
+    check(&tables, "SELECT x FROM a UNION ALL SELECT x FROM a INTERSECT ALL VALUES (2), (2)", "1;1;NULL;2;NULL;1;2");
+    check(&tables, "SELECT x FROM a EXCEPT ALL VALUES (1) EXCEPT ALL VALUES (1) ORDER BY 1 DESC", "2;1;NULL;NULL");
+    check(&tables, "SELECT x FROM a INTERSECT SELECT x FROM a", "1;NULL;2");
+    check(&tables, "SELECT x FROM a EXCEPT DISTINCT VALUES (1)", "NULL;2");
+    match Statement::parse("SELECT x, w FROM a INTERSECT ALL SELECT x FROM a").unwrap().run(&tables, &[], 100) {
+        Err(error) => assert_eq!(error.problem, Problem::ColumnCount),
+        Ok(_) => panic!("widths differ"),
+    }
+    println!("{rows} rows with the right number of copies");
+}

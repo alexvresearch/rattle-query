@@ -287,6 +287,18 @@ keys-filtered generics = record {
     ≡ specs.filtered generics.K-Ord.cmp now.keys.now now.others.now now.wanted;
 }
 
+abbrev pub keys-paired : (generics : _) → goal.keys-paired-given {0} generics
+keys-paired generics = record {
+  loop-key = λ now. record {
+    size : now.row + length now.key-iterator ≡ length now.others.now;
+    value : specs.buckets_from generics.K-Ord.cmp (specs.all now.key-iterator) now.row (entries now.stock) ≡ specs.buckets generics.K-Ord.cmp (specs.all now.others.now);
+  };
+  loop-key-2 = λ now. record {
+    size : now.place + length now.key-iterator ≡ length now.keys.now;
+    value : now.rows ++ specs.paired_from generics.K-Ord.cmp now.key-iterator now.place (entries now.stock) now.wanted ≡ specs.paired generics.K-Ord.cmp now.keys.now now.others.now now.wanted;
+  };
+}
+
 abbrev pub rows-among : goal.rows-among-given {0}
 rows-among = record {
   loop-choice = λ now. specs.among_from now.value.now now.at now.open now.choice-iterator ≡ specs.among now.value.now now.choices.now now.at;
@@ -1078,7 +1090,7 @@ abbrev pub parser-prefix-size : goal.parser-prefix-size-type
 parser-prefix-size = λ _ depth _. depth * 12 + 7
 
 abbrev pub parser-meet-size : goal.parser-meet-size-type
-parser-meet-size = λ _ depth _. depth * 12 + 7
+parser-meet-size = λ _ depth _ _. depth * 12 + 7
 
 abbrev pub parser-intersection-size : goal.parser-intersection-size-type
 parser-intersection-size = λ _ depth _. depth * 12 + 8

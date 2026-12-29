@@ -224,3 +224,34 @@ pub(crate) fn filtered<K: Ord + Drop>(keys: &[K], others: &[K], wanted: bool) ->
     }
     rows
 }
+
+/// Take one row off a key's list. Whether there was one.
+fn spend<'a, K: Ord + Drop>(stock: &mut BTreeMap<&'a K, Vec<usize>>, key: &'a K) -> bool
+    ensures found { result ≡ specs.is_stocked K-Ord.cmp key.now (entries stock.old) }
+    ensures left { entries stock.new ≡ specs.spent K-Ord.cmp key.now (entries stock.old) }
+{
+    match stock.get_mut(&key) {
+        Some(rows) => rows.pop().is_some(),
+        None => false,
+    }
+}
+
+/// Pair each row with a row of the others that has its key and no pair yet.
+/// Gives the rows with a pair, or the rows without one.
+pub(crate) fn paired<K: Ord + Drop>(keys: &[K], others: &[K], wanted: bool) -> Vec<usize>
+    ensures { result ≡ specs.paired K-Ord.cmp keys.now others.now wanted }
+{
+    let mut stock: BTreeMap<&K, Vec<usize>> = BTreeMap::new();
+    let mut row = 0usize;
+    for key in others {
+        file(&mut stock, key, row);
+        row += 1;
+    }
+    let mut rows = Vec::new();
+    let mut place = 0usize;
+    for key in keys {
+        if spend(&mut stock, key) == wanted { rows.push(place); }
+        place += 1;
+    }
+    rows
+}

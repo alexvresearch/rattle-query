@@ -146,7 +146,7 @@ pub(crate) struct Select {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
-pub(crate) enum SetOp { UnionAll, Union, Intersect, Except }
+pub(crate) enum SetOp { UnionAll, Union, Intersect, Except, IntersectAll, ExceptAll }
 
 #[derive(Clone, Debug, Drop)]
 pub(crate) enum Body {
