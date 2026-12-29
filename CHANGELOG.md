@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased (main)
+## 0.2.0
+
+- **Fixed.** NaN in float columns, parameters and casts is now SQL `NULL`,
+  including in comparisons, groups and joins. In 0.1.0 a NaN could give wrong
+  rows, so please update.
 
 - Compute [running and rolling aggregates](docs/README.md#running-and-rolling-totals)
   with explicit `ROWS` frames over preceding, current and following rows. An empty
@@ -57,9 +61,6 @@
 
 - `TRIM`, `LTRIM` and `RTRIM` now accept a second text argument listing the
   characters to remove. One argument still trims spaces.
-
-- Queries now treat NaN in float columns, parameters and casts as SQL
-  `NULL`, including in comparisons, groups and indexed joins.
 
 ## 0.1.0
 

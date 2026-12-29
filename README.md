@@ -16,12 +16,12 @@
 **rattle-query** is a SQL engine for [Rattle](https://github.com/anthropics/rattle)
 programs. Give it tables and a `SELECT`, and it returns a table.
 
-- [**Inline rows**](docs/README.md#inline-rows) on `main` with `VALUES (2, 'Ben'), (1, 'Ada')`
+- [**Inline rows**](docs/README.md#inline-rows) with `VALUES (2, 'Ben'), (1, 'Ada')`
 - **Joins**: `INNER`, `LEFT`, `RIGHT`, `FULL` and `CROSS`, with `ON` or `USING`
 - **Groups**: `GROUP BY`, `HAVING`, `DISTINCT` and `FILTER` inside aggregates
-- [**Running and rolling totals**](docs/README.md#running-and-rolling-totals) on `main` with explicit `ROWS` frames, including [centered and forward sums](examples/forecast.rt)
-- [**Previous and next values**](docs/README.md#previous-and-next-values) on `main` with `LAG` and `LEAD`
-- [**Window rankings**](docs/README.md#window-rankings) on `main` with `ROW_NUMBER`, `RANK` and `DENSE_RANK`
+- [**Running and rolling totals**](docs/README.md#running-and-rolling-totals) with explicit `ROWS` frames, including [centered and forward sums](examples/forecast.rt)
+- [**Previous and next values**](docs/README.md#previous-and-next-values) with `LAG` and `LEAD`
+- [**Window rankings**](docs/README.md#window-rankings) with `ROW_NUMBER`, `RANK` and `DENSE_RANK`
 - **Subqueries**: `WITH`, `IN`, `EXISTS`, in `FROM` and as one value
 - **Sets**: `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT`
 - **Expressions**: `CASE`, `CAST`, `LIKE`, `BETWEEN`, `IS DISTINCT FROM` and [scalar functions](docs/README.md#functions)
@@ -38,7 +38,7 @@ You need Docker with Linux x86-64 and AVX2. On Apple silicon it runs under
 translation. You can also [use a compiler that you built](docs/install.md#use-a-compiler-that-you-built).
 
 ```sh
-git clone --branch v0.1.0 https://github.com/alexvresearch/rattle-query.git
+git clone --branch v0.2.0 https://github.com/alexvresearch/rattle-query.git
 cd rattle-query
 ./run
 ```
@@ -198,8 +198,7 @@ One million rows, times in **milliseconds** on one core. Lower is faster.
 | `IN` with a subquery of 143 values | 1307 | 99 |
 
 The last two measurements predate [bounded ordering for small pages](docs/README.md#order)
-and the [integer index for `IN` subqueries](docs/README.md#subqueries)
-on `main`. They measure a full sort and a scan for each input row, respectively.
+and the [integer index for `IN` subqueries](docs/README.md#subqueries). They measure a full sort and a scan for each input row, respectively.
 
 These are the best of five runs with SQLite 3.46.1 in Linux x86-64 Docker under
 Rosetta on an Apple M4 Pro. [How to run them](benches/README.md)

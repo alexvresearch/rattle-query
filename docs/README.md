@@ -41,7 +41,7 @@ Positive and negative infinity keep their usual order.
 
 ## Inline rows
 
-On `main` (unreleased), `VALUES` creates a table directly in a query.
+`VALUES` creates a table directly in a query.
 Each parenthesized row must have the same positive number of expressions.
 Rows keep their written order and duplicates. Columns are named `column1`,
 `column2` and so on.
@@ -72,7 +72,7 @@ the wrong width. Evaluation checks columns from left to right and reports
 
 ### Name the columns of a common table expression
 
-On `main` (unreleased), list the output names after a `WITH` name to
+List the output names after a `WITH` name to
 replace `column1`, `column2` or the names returned by a `SELECT`.
 The names apply in order, after the inner query finishes sorting and
 limiting its rows. Later common table expressions and the outer query
@@ -118,7 +118,7 @@ tells capitals apart and `ILIKE` doesn't, for ASCII letters.
 
 ### Literal wildcards
 
-On `main` (unreleased), add `ESCAPE` to `LIKE`, `NOT LIKE`, `ILIKE` or
+Add `ESCAPE` to `LIKE`, `NOT LIKE`, `ILIKE` or
 `NOT ILIKE` to quote the next character in the pattern. With `!` as the
 escape character, `!%` matches a percent sign, `!_` matches an underscore
 and `!!` matches an exclamation mark. Without `ESCAPE` no character quotes
@@ -147,7 +147,7 @@ keyword when the expression runs.
 | `LENGTH` | The number of characters, not bytes |
 | `LOWER`, `UPPER` | ASCII letters only |
 | `TRIM(text [, chars])`, `LTRIM`, `RTRIM` | Remove characters from both ends, the left or the right. Defaults to spaces |
-| `INSTR(text, part)` (unreleased) | First matching character position from 1, or 0 if absent |
+| `INSTR(text, part)` | First matching character position from 1, or 0 if absent |
 | `SUBSTR(text, start [, length])` | Characters, counted from 1. Also `SUBSTRING` |
 | `REPLACE(text, old, new)` | Every `old` replaced |
 | `CONCAT(a, …)` | The arguments as one text, without nulls |
@@ -155,7 +155,7 @@ keyword when the expression runs.
 | `NULLIF(a, b)` | Null if both are equal, otherwise `a` |
 | `GREATEST(a, …)`, `LEAST(a, …)` | The largest or smallest argument that isn't null |
 
-On `main` (unreleased), `INSTR` searches for an exact, case-sensitive match.
+`INSTR` searches for an exact, case-sensitive match.
 Both arguments must be text. A null in either gives null. An empty search
 string matches at position 1, even in empty text. Positions count Unicode
 code points, so you can pass a match directly to `SUBSTR`.
@@ -165,7 +165,7 @@ SELECT INSTR('🥝日本日本', '日本')
 -- 2
 ```
 
-On `main` (unreleased), the optional second argument of `TRIM`, `LTRIM`
+The optional second argument of `TRIM`, `LTRIM`
 and `RTRIM` lists individual Unicode
 characters. Trimming stops at the first character outside the set on each
 chosen side. An empty set leaves the text unchanged. Both arguments must be
@@ -181,7 +181,7 @@ SELECT TRIM(' /reports/2026/ ', ' /'), LTRIM('00042', '0'), RTRIM('café…', '�
 `COUNT(*)` counts rows. `COUNT`, `SUM`, `AVG`, `MIN` and `MAX` skip nulls. Without
 any value `COUNT` is 0 and the others are null.
 
-On `main` (unreleased), `BOOL_AND` returns true if every non-null input is
+`BOOL_AND` returns true if every non-null input is
 true. `BOOL_OR` returns true if any non-null input is true. Both accept a
 boolean expression and skip nulls. Both return null when no non-null
 values remain, including when `FILTER` excludes every row. Passing a number
@@ -418,7 +418,7 @@ Larger pages and queries without a limit use the full sort.
 - `LAG` and `LEAD` reject negative offsets and text offsets such as `'1'`.
 - Values of different kinds are an error. SQLite compares and adds them anyway.
 - `LIKE` tells capitals apart. Use `ILIKE` for ASCII case-insensitive matching.
-- A trailing unpaired escape raises `InvalidEscape` on `main`. SQLite 3.49.1
+- A trailing unpaired escape raises `InvalidEscape`. SQLite 3.49.1
   returns false for `'a' LIKE 'a!' ESCAPE '!'`.
 - An integer sum that doesn't fit is an error, as in SQLite. So is an integer
   `+`, where SQLite turns to floats.
