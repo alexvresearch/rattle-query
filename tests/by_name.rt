@@ -1,0 +1,71 @@
+//! UNION BY NAME: columns meet by name, and nulls fill what one side lacks.
+use query::{query, Cell, Column, Problem, Statement, Table};
+
+fn texts(cells: &[&str]) -> Vec<Option<String>> {
+    let mut found = Vec::new();
+    for it in cells { found.push(Some(it.to_string())); }
+    found
+}
+
+fn shown(tables: &[Table], sql: &str) -> String {
+    let table = query(sql, tables, &[]).unwrap();
+    let mut got = String::new();
+    for column in 0..table.columns.len() {
+        if column > 0 { got.push_str(","); }
+        got.push_str(table.columns[column].name.as_str());
+    }
+    for row in 0..table.len() {
+        got.push_str(";");
+        for column in 0..table.columns.len() {
+            if column > 0 { got.push_str(","); }
+            match &table.columns[column].cells[row] {
+                Cell::Null => got.push_str("NULL"),
+                Cell::Int(n) => { let s = n.to_string(); got.push_str(s.as_str()); }
+                Cell::Float(x) => { let s = x.to_string(); got.push_str(s.as_str()); }
+                Cell::Text(s) => got.push_str(s.as_str()),
+                _ => got.push_str("?"),
+            }
+        }
+    }
+    got
+}
+
+fn fails(tables: &[Table], sql: &str, problem: Problem) {
+    match Statement::parse(sql) {
+        Err(error) => assert_eq!(error.problem, problem),
+        Ok(statement) => match statement.run(tables, &[], 1000) {
+            Err(error) => assert_eq!(error.problem, problem),
+            Ok(_) => panic!("{sql} should fail"),
+        },
+    }
+}
+
+fn main() {
+    let tables = [
+        Table::new("may", vec![Column::ints("id", vec![Some(1), Some(2)]), Column::texts("name", texts(&["Ada", "Ben"]))]),
+        Table::new("june", vec![Column::texts("Name", texts(&["Ben", "Cy"])), Column::ints("cents", vec![Some(5), None]), Column::ints("ID", vec![Some(2), Some(3)])]),
+    ];
+    let t = &tables;
+    // Order comes from the left side, then what only the right side has.
+    assert_eq!(shown(t, "SELECT * FROM may UNION ALL BY NAME SELECT * FROM june").as_str(), "id,name,cents;1,Ada,NULL;2,Ben,NULL;2,Ben,5;3,Cy,NULL");
+    assert_eq!(shown(t, "SELECT * FROM june UNION ALL BY NAME SELECT * FROM may").as_str(), "Name,cents,ID;Ben,5,2;Cy,NULL,3;Ada,NULL,1;Ben,NULL,2");
+    // Without ALL, rows that are equal after the fill come once.
+    let once = "SELECT id, name FROM may UNION BY NAME SELECT name, id FROM june";
+    assert_eq!(shown(t, once).as_str(), "id,name;1,Ada;2,Ben;3,Cy");
+    assert_eq!(shown(t, "SELECT id, name FROM may UNION DISTINCT BY NAME SELECT name, id FROM june").as_str(), "id,name;1,Ada;2,Ben;3,Cy");
+    // No name in common.
+    assert_eq!(shown(t, "SELECT 1 AS a union all by name SELECT 'x' AS b").as_str(), "a,b;1,NULL;NULL,x");
+    // Kinds widen as in a plain UNION, and other sets still go by position.
+    assert_eq!(shown(t, "SELECT 1 AS a UNION ALL BY NAME SELECT 2.5 AS a").as_str(), "a;1;2.5");
+    assert_eq!(shown(t, "SELECT 1 AS a UNION ALL SELECT 2 AS b UNION ALL BY NAME SELECT 3 AS b ORDER BY b, a").as_str(), "a,b;1,NULL;2,NULL;NULL,3");
+    assert_eq!(shown(t, "WITH x AS (SELECT 1 AS a UNION BY NAME SELECT 2 AS b) SELECT b, a FROM x").as_str(), "b,a;NULL,1;2,NULL");
+    assert_eq!(shown(t, "SELECT id FROM may WHERE id > 9 UNION ALL BY NAME SELECT cents FROM june").as_str(), "id,cents;NULL,5;NULL,NULL");
+    // A name that a side has twice, kinds that don't meet, and words out of place.
+    fails(t, "SELECT id, id FROM may UNION ALL BY NAME SELECT id FROM june", Problem::AmbiguousColumn);
+    fails(t, "SELECT id FROM may UNION ALL BY NAME SELECT id, cents AS id FROM june", Problem::AmbiguousColumn);
+    fails(t, "SELECT id FROM may UNION ALL BY NAME SELECT name AS id FROM june", Problem::WrongKind);
+    assert!(Statement::parse("SELECT id FROM may INTERSECT BY NAME SELECT id FROM june").is_err());
+    assert!(Statement::parse("SELECT id FROM may UNION BY SELECT id FROM june").is_err());
+    fails(t, "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL BY NAME SELECT n + 1 AS n FROM r) SELECT n FROM r", Problem::UnknownTable);
+    println!("ok UNION BY NAME");
+}

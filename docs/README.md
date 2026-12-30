@@ -15,6 +15,7 @@ WHERE condition
 GROUP BY expression, … | ROLLUP (expression, …) | CUBE (expression, …) | GROUPING SETS ((expression, …), …)
 HAVING condition
 UNION | INTERSECT | EXCEPT [ALL] query
+UNION [ALL] BY NAME query
 ORDER BY expression [ASC | DESC] [NULLS FIRST | NULLS LAST], …
 LIMIT count OFFSET count
 ```
@@ -654,6 +655,21 @@ SELECT number, cents FROM ours EXCEPT ALL SELECT number, cents FROM theirs
 
 `INTERSECT` and `INTERSECT ALL` bind tighter than the others. The copy counts
 are proved in [Copies.antt](../proofs/Copies.antt).
+
+### Union by name
+
+`UNION BY NAME` and `UNION ALL BY NAME` put columns together by name, not by
+place. Use them to stack exports whose columns moved or grew over time.
+
+```sql
+SELECT 1 AS id, 'Ada' AS name UNION ALL BY NAME SELECT 5 AS cents, 2 AS id
+```
+
+This gives `id`, `name`, `cents` with the rows `1, 'Ada', NULL` and
+`2, NULL, 5`. The left side's columns come first, then those that only the
+right side has. Letters match in either case. A name that one side has twice is
+`AmbiguousColumn`. The second part of a recursive query can't use its own name
+in a union by name.
 
 ## Order
 

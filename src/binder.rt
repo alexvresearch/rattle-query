@@ -90,7 +90,7 @@ pub(crate) fn has_name(names: &[String], name: &str) -> bool
 }
 
 /// The column with this name in one table. A second one is an error.
-fn in_table(table: &Table, name: &str, at: usize) -> Result<Option<usize>, Error>
+pub(crate) fn in_table(table: &Table, name: &str, at: usize) -> Result<Option<usize>, Error>
     ensures { result ≡ specs.in_table table.now name.now at }
 {
     let mut found = None;

@@ -23,7 +23,7 @@ programs. Give it tables and a `SELECT`, and it returns a table.
 - [**Previous and next values**](docs/README.md#previous-and-next-values) with `LAG` and `LEAD`
 - [**Window rankings**](docs/README.md#window-rankings) with `ROW_NUMBER`, `RANK` and `DENSE_RANK`
 - **Subqueries**: `WITH`, [`WITH RECURSIVE`](docs/README.md#recursive-queries), `IN`, `EXISTS`, in `FROM` and as one value, also [with the outer row](docs/README.md#subqueries)
-- **Sets**: `UNION`, `INTERSECT` and `EXCEPT`, each with or without `ALL`
+- **Sets**: `UNION`, `INTERSECT` and `EXCEPT`, each with or without `ALL`, and `UNION BY NAME`
 - **Expressions**: `CASE`, `CAST`, `LIKE`, `BETWEEN`, `IS DISTINCT FROM` and [scalar functions](docs/README.md#functions)
 - [**Dates and UTC times**](docs/README.md#dates-and-times) with `EXTRACT`, `DATE_TRUNC` and day arithmetic
 - **Values** in place of each `?`, so text from a user never becomes SQL

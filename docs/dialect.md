@@ -100,6 +100,7 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | `SELECT n FROM t EXCEPT ALL SELECT 5` | `NULL; 5; 7` | 0.3.0 | Error |
 | `SELECT n FROM t INTERSECT ALL SELECT 5` | `5` | 0.3.0 | Error |
 | `SELECT n FROM t UNION SELECT s FROM t` | `WrongKind at 0` | 0.1.0 | `NULL; 5; 7; Ada; Zoë; ada` |
+| `SELECT 1 AS a, 2 AS b UNION ALL BY NAME SELECT 3 AS c, 4 AS a` | `1, 2, NULL; 4, NULL, 3` | main | Error |
 
 ## Joins
 

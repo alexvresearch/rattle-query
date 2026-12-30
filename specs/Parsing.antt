@@ -1128,11 +1128,22 @@ sealed draft body orders limit offset at aliases =
     (draft.queries ++ [ record { body = body; summaries = draft.summaries; orders = orders; limit = limit; offset = offset; at = at; aliases = aliases; inner = false } ]),
    length draft.queries)
 
+-- The place after UNION, and ALL or DISTINCT.
+abbrev pub after_all : Tokens → ℕ → ℕ
+after_all tokens at =
+  let one = next_at tokens at in cond (is_key tokens one lexer-Key.All) (next_at tokens one) (skip_key tokens one lexer-Key.Distinct)
+
+abbrev pub is_by_name : Tokens → ℕ → Bool
+is_by_name tokens at = is_key tokens at lexer-Key.By && same (word_at tokens (next_at tokens at)) [ 78, 65, 77, 69 ]  -- NAME
+
+abbrev pub union_kind : (every named : Bool) → syntax-SetOp
+union_kind every named = cond named (cond every syntax-SetOp.NamedAll syntax-SetOp.Named) (cond every syntax-SetOp.UnionAll syntax-SetOp.Union)
+
 abbrev pub set_at : Tokens → ℕ → Option syntax-SetOp
 set_at tokens at =
   let every = is_key tokens (next_at tokens at) lexer-Key.All in
   elim (key_of tokens at) [
-    lexer-Key.Union ↦ Some (cond every syntax-SetOp.UnionAll syntax-SetOp.Union)
+    lexer-Key.Union ↦ Some (union_kind every (is_by_name tokens (after_all tokens at)))
   | lexer-Key.Except ↦ Some (cond every syntax-SetOp.ExceptAll syntax-SetOp.Except)
   | lexer-Key.Intersect ↦ Some (cond every syntax-SetOp.IntersectAll syntax-SetOp.Intersect)
   | _ ↦ None ]
@@ -1143,9 +1154,15 @@ is_all syntax-SetOp.IntersectAll = true
 is_all syntax-SetOp.ExceptAll = true
 is_all _ = false
 
+abbrev pub is_named : syntax-SetOp → Bool
+is_named syntax-SetOp.NamedAll = true
+is_named syntax-SetOp.Named = true
+is_named _ = false
+
 abbrev pub after_set : Tokens → ℕ → syntax-SetOp → ℕ
 after_set tokens at op =
-  let one = next_at tokens at in cond (is_all op) (next_at tokens one) (skip_key tokens one lexer-Key.Distinct)
+  let one = next_at tokens at in
+  cond (is_named op) (next_at tokens (next_at tokens (after_all tokens at))) (cond (is_all op) (next_at tokens one) (skip_key tokens one lexer-Key.Distinct))
 
 abbrev pub left_side : Tokens → Bodied → Draft × ℕ
 left_side tokens left = sealed left.0 left.1 [] [] [] (offset_at tokens left.0.at) []

@@ -5,7 +5,7 @@ from Rattle.query.types use
     binder-Output, binder-Pair, binder-Place, binder-Scope, cells-Item, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
     runner-Job, runner-Progress, runner-Shift, runner-Sorting, runner-WindowValue, summary-Tally, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Recursion, syntax-Select,
     syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Bound, syntax-WindowFn
-from Rattle.query.specs.Binder use
+from Rattle.query.specs.Binder use in_table,
     Pairs, Waits, asks, bind, bind_groups, bind_input, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, is_unknown,
     joined_each, key_place, only, opened, or_text, output, outputs, place_of, regroup, scope_of, sole, step, table_size, total_kind, typed,
     using_condition, wait, waiting
@@ -1116,12 +1116,57 @@ combined_rows syntax-SetOp.IntersectAll keys size = paired key_cmp (take size ke
 combined_rows syntax-SetOp.ExceptAll keys size = paired key_cmp (take size keys) (drop size keys) false
 combined_rows _ keys _ = firsts key_cmp keys
 
-abbrev pub combine : syntax-SetOp → Table → Table → ℕ → Parsed Table
-combine op left right at = then_ok (stacked left right at) (λ columns.
+abbrev pub combined : syntax-SetOp → Table → Table → ℕ → Parsed Table
+combined op left right at = then_ok (stacked left right at) (λ columns.
   let keys = row_keys (cells_of columns) [] (table_size (table_of columns)) in
   Ok (elim op [
       syntax-SetOp.UnionAll ↦ table_of columns
     | other ↦ table_of (chosen columns (combined_rows other keys (table_size left))) ]))
+
+-- A column of nulls in place of one that the other table has.
+abbrev pub padding : Column-Type → ℕ → Column-Type
+padding column size = record { name = column.name; kind = column.kind; cells = repeated Cell.Null size }
+
+-- The table's column with this one's name, or nulls if it has none.
+abbrev pub by_name : Table → ℕ → Column-Type → Parsed Column-Type
+by_name table at column = then_ok (in_table table column.name at) (λ found. elim found [
+    Some index ↦ elim (get_elem? table.columns index) [ Some it ↦ Ok it | None ↦ fault at Problem.UnknownColumn ]
+  | None ↦ Ok (padding column (table_size table)) ])
+
+-- The table's columns with the names of these, in their order.
+abbrev pub by_names : Table → ℕ → Columns → Parsed Columns
+by_names _ _ [] = Ok []
+by_names table at (column ∷ rest) = then_ok (by_name table at column) (λ first.
+  then_ok (by_names table at rest) (λ more. Ok (first ∷ more)))
+
+-- The column alone, or nothing if the table has its name.
+abbrev pub if_missing : Table → ℕ → Column-Type → Parsed Columns
+if_missing table at column = then_ok (in_table table column.name at) (λ found. Ok (elim found [ Some _ ↦ [] | None ↦ [ column ] ]))
+
+-- The columns whose names the table lacks.
+abbrev pub only_here : Table → ℕ → Columns → Parsed Columns
+only_here _ _ [] = Ok []
+only_here table at (column ∷ rest) = then_ok (if_missing table at column) (λ one.
+  then_ok (only_here table at rest) (λ more. Ok (one ++ more)))
+
+-- The left table's columns, then those that only the right one has.
+abbrev pub all_names : Table → Table → ℕ → Parsed Columns
+all_names left right at = then_ok (only_here left at right.columns) (λ more. Ok (left.columns ++ more))
+
+abbrev pub aligned : Table → Columns → ℕ → Parsed Table
+aligned table columns at = then_ok (by_names table at columns) (λ found. Ok (table_of found))
+
+abbrev pub by_position : syntax-SetOp → Option syntax-SetOp
+by_position syntax-SetOp.NamedAll = Some syntax-SetOp.UnionAll
+by_position syntax-SetOp.Named = Some syntax-SetOp.Union
+by_position _ = None
+
+abbrev pub combine : syntax-SetOp → Table → Table → ℕ → Parsed Table
+combine op left right at = elim (by_position op) [
+    Some plain ↦ then_ok (all_names left right at) (λ columns.
+      then_ok (aligned left columns at) (λ first.
+      then_ok (aligned right columns at) (λ second. combined plain first second at)))
+  | None ↦ combined op left right at ]
 
 -- The table's distinct rows, in the order of their first places.
 abbrev pub unique : Table → Table

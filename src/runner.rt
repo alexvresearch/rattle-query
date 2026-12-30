@@ -1827,8 +1827,98 @@ fn stacked(left: &Table, right: &Table, at: usize) -> Result<Vec<Column>, Error>
     Ok(columns)
 }
 
+fn copied_column(column: &Column) -> Column
+    ensures { result ≡ column.now }
+{
+    Column { name: column.name.clone(), kind: column.kind, cells: copied_cells(&column.cells) }
+}
+
+/// A column of nulls in place of one that the other table has.
+fn padding(column: &Column, size: usize) -> Column
+    ensures { result ≡ specs.padding column.now size }
+{
+    Column { name: column.name.clone(), kind: column.kind, cells: repeated(&Cell::Null, size) }
+}
+
+/// The table's column with this one's name, or nulls if it has none.
+fn by_name(table: &Table, at: usize, column: &Column) -> Result<Column, Error>
+    ensures { result ≡ specs.by_name table.now at column.now }
+{
+    match crate::binder::in_table(table, column.name.as_str(), at)? {
+        Some(index) => match pick(&table.columns, index) { Some(it) => Ok(copied_column(it)), None => fault(at, Problem::UnknownColumn) },
+        None => Ok(padding(column, table.len())),
+    }
+}
+
+/// The table's columns with the names of these, in their order.
+fn by_names(columns: &[Column], table: &Table, at: usize) -> Result<Vec<Column>, Error>
+    ensures { result ≡ specs.by_names table.now at columns.now }
+{
+    let mut found = Vec::with_capacity(columns.len());
+    for column in columns { found.push(by_name(table, at, column)?); }
+    Ok(found)
+}
+
+/// The column alone, or nothing if the table has its name.
+fn if_missing(table: &Table, at: usize, column: &Column) -> Result<Vec<Column>, Error>
+    ensures { result ≡ specs.if_missing table.now at column.now }
+{
+    match crate::binder::in_table(table, column.name.as_str(), at)? {
+        Some(_) => Ok(Vec::new()),
+        None => Ok(vec![copied_column(column)]),
+    }
+}
+
+/// The columns whose names the table lacks.
+fn only_here(columns: &[Column], table: &Table, at: usize) -> Result<Vec<Column>, Error>
+    ensures { result ≡ specs.only_here table.now at columns.now }
+{
+    let mut found = Vec::new();
+    for column in columns {
+        let mut one = if_missing(table, at, column)?;
+        found.append(&mut one);
+    }
+    Ok(found)
+}
+
+/// The left table's columns, then those that only the right one has.
+fn all_names(left: &Table, right: &Table, at: usize) -> Result<Vec<Column>, Error>
+    ensures { result ≡ specs.all_names left.now right.now at }
+{
+    let mut more = only_here(&right.columns, left, at)?;
+    let mut columns = copied_columns(&left.columns);
+    columns.append(&mut more);
+    Ok(columns)
+}
+
+fn aligned(table: &Table, columns: &[Column], at: usize) -> Result<Table, Error>
+    ensures { result ≡ specs.aligned table.now columns.now at }
+{
+    let columns = by_names(columns, table, at)?;
+    Ok(Table { name: String::new(), columns })
+}
+
+/// A union by name as one by position, once the columns are aligned.
+fn by_position(op: SetOp) -> Option<SetOp>
+    ensures { result ≡ specs.by_position op }
+{
+    match op { SetOp::NamedAll => Some(SetOp::UnionAll), SetOp::Named => Some(SetOp::Union), _ => None }
+}
+
 fn combine(op: SetOp, left: &Table, right: &Table, at: usize) -> Result<Table, Error>
     ensures { result ≡ specs.combine op left.now right.now at }
+{
+    match by_position(op) {
+        Some(plain) => {
+            let columns = all_names(left, right, at)?;
+            combined(plain, &aligned(left, &columns, at)?, &aligned(right, &columns, at)?, at)
+        }
+        None => combined(op, left, right, at),
+    }
+}
+
+fn combined(op: SetOp, left: &Table, right: &Table, at: usize) -> Result<Table, Error>
+    ensures { result ≡ specs.combined op left.now right.now at }
 {
     let columns = stacked(left, right, at)?;
     let table = Table { name: String::new(), columns };
@@ -2110,7 +2200,7 @@ fn copied_columns(columns: &[Column]) -> Vec<Column>
     ensures { result ≡ columns.now }
 {
     let mut output = Vec::with_capacity(columns.len());
-    for column in columns { output.push(Column { name: column.name.clone(), kind: column.kind, cells: copied_cells(&column.cells) }); }
+    for column in columns { output.push(copied_column(column)); }
     output
 }
 

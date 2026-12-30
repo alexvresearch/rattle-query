@@ -6,6 +6,7 @@
 - [`GROUP BY CUBE`](docs/README.md#subtotals) groups by every choice of its keys.
 - [`MEDIAN`, `QUANTILE_CONT`, `VAR_SAMP`, `VAR_POP`, `STDDEV_SAMP`, `STDDEV_POP` and `STRING_AGG`](docs/README.md#aggregates),
   with the names `VARIANCE`, `STDDEV` and `GROUP_CONCAT` too.
+- [`UNION BY NAME`](docs/README.md#union-by-name) and `UNION ALL BY NAME` match columns by name and fill gaps with nulls.
 
 ## 0.3.0
 

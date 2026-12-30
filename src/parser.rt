@@ -1144,12 +1144,32 @@ fn having(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, Vec<St
     aside(tokens, depth, moved(from, start))
 }
 
+/// The place after UNION, and ALL or DISTINCT.
+fn after_all(tokens: &[Lexeme], at: usize) -> usize
+    ensures { result ≡ specs.after_all tokens.now at }
+{
+    let one = next(tokens, at);
+    if is_key(tokens, one, Key::All) { next(tokens, one) } else { skip_key(tokens, one, Key::Distinct) }
+}
+
+fn is_by_name(tokens: &[Lexeme], at: usize) -> bool
+    ensures { result ≡ specs.is_by_name tokens.now at }
+{
+    is_key(tokens, at, Key::By) && same(word(tokens, next(tokens, at)).as_str(), "NAME")
+}
+
+fn union_kind(all: bool, named: bool) -> SetOp
+    ensures { result ≡ specs.union_kind all named }
+{
+    if named { if all { SetOp::NamedAll } else { SetOp::Named } } else if all { SetOp::UnionAll } else { SetOp::Union }
+}
+
 fn set_at(tokens: &[Lexeme], at: usize) -> Option<SetOp>
     ensures { result ≡ specs.set_at tokens.now at }
 {
     let all = is_key(tokens, next(tokens, at), Key::All);
     match key(tokens, at) {
-        Key::Union => Some(if all { SetOp::UnionAll } else { SetOp::Union }),
+        Key::Union => Some(union_kind(all, is_by_name(tokens, after_all(tokens, at)))),
         Key::Except => Some(if all { SetOp::ExceptAll } else { SetOp::Except }),
         Key::Intersect => Some(if all { SetOp::IntersectAll } else { SetOp::Intersect }),
         _ => None,
@@ -1170,6 +1190,7 @@ fn after_set(tokens: &[Lexeme], at: usize, op: SetOp) -> usize
     ensures { result ≡ specs.after_set tokens.now at op }
 {
     let one = next(tokens, at);
+    if is_named(op) { return next(tokens, next(tokens, after_all(tokens, at))); }
     match op { SetOp::UnionAll | SetOp::IntersectAll | SetOp::ExceptAll => next(tokens, one), _ => skip_key(tokens, one, Key::Distinct) }
 }
 
@@ -1279,6 +1300,12 @@ fn is_union(op: SetOp) -> bool
     ensures { result ≡ specs.is_union op }
 {
     match op { SetOp::Union | SetOp::UnionAll => true, _ => false }
+}
+
+fn is_named(op: SetOp) -> bool
+    ensures { result ≡ specs.is_named op }
+{
+    match op { SetOp::NamedAll | SetOp::Named => true, _ => false }
 }
 
 fn is_all(op: SetOp) -> bool

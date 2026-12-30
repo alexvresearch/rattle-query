@@ -993,6 +993,18 @@ runner-stacked = record {
   };
 }
 
+abbrev pub runner-by_names : goal.runner-by_names-given {0}
+runner-by_names = record {
+  loop-column = λ now. specs.then_ok (specs.by_names now.table.now now.at now.column-iterator) (λ rest. Ok (now.found ++ rest))
+    ≡ specs.by_names now.table.now now.at now.columns.now;
+}
+
+abbrev pub runner-only_here : goal.runner-only_here-given {0}
+runner-only_here = record {
+  loop-column = λ now. specs.then_ok (specs.only_here now.table.now now.at now.column-iterator) (λ rest. Ok (now.found ++ rest))
+    ≡ specs.only_here now.table.now now.at now.columns.now;
+}
+
 abbrev pub runner-whole_outputs : goal.runner-whole_outputs-given {0}
 runner-whole_outputs = record {
   loop-column = λ now. record {
