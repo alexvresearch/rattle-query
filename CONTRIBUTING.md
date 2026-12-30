@@ -10,6 +10,7 @@ into it. To use your own build of the compiler instead, set
 | Command | What it checks |
 | --- | --- |
 | `./run test` | Known answers and errors |
+| `./run test-optimized` | The same programs built with `-O3` |
 | `./run prove` | The proofs of the whole library |
 | `./run check` | Tests, examples and proofs |
 | `python3 tools/against_decimal.py 1500 7` | 1,500 random decimal expressions from seed 7 against Python's `decimal` |
