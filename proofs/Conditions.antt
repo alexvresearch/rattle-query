@@ -569,6 +569,7 @@ mod _ (env : rows-Env) (row other : ℕ) (own : binder-Place)
           each-op (syntax-Op.Case _) _ _ _ = λ _. tt
           each-op (syntax-Op.Match _) _ _ _ = λ _. tt
           each-op (syntax-Op.Cast _) _ _ _ = λ _. tt
+          each-op (syntax-Op.TryCast _ _) _ _ _ = λ _. tt
           each-op (syntax-Op.Window _ _ _) _ _ _ = λ _. tt
           each-op syntax-Op.Divider _ _ _ = λ _. tt
           each-op (syntax-Op.Summary _) _ _ _ = λ _. tt

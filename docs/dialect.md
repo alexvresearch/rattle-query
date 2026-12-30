@@ -1,6 +1,6 @@
 # Dialect
 
-What each query gives, the version that first gave it, and SQLite 3.46.1's answer if it differs.
+What each query gives, the version that first gave it, and SQLite 3.49.1's answer if it differs.
 SQLite writes true and false as 1 and 0, which counts as the same here. `Overflow at 27`
 is the problem and the byte in the query where it shows. Rows are separated by semicolons.
 
@@ -26,6 +26,7 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | `SELECT 1 = 1.0` | `true` | 0.1.0 | Same |
 | `SELECT CAST('12' AS INTEGER), CAST(2.7 AS INTEGER)` | `12, 2` | 0.1.0 | Same |
 | `SELECT CAST('12x' AS INTEGER)` | `Cast at 7` | 0.1.0 | `12` |
+| `SELECT TRY_CAST('12x' AS INTEGER), TRY_CAST('12' AS INTEGER)` | `NULL, 12` | main | Error |
 
 ## Nulls
 

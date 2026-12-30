@@ -4,7 +4,7 @@ from Rattle.core.specs.Traits.Cmp use Ordering, int_cmp, text_cmp
 from Rattle.std.specs.Collections.BTree use altered
 from Rattle.query.types use Cell, Error, Kind, Table
 from Rattle.query.types use binder-Place, cells-Item, cells-Truth, rows-Env, syntax-Binary, syntax-Members, syntax-Op, syntax-Step
-from Rattle.query.specs.Cells use binary, casted, flag, is_null, known, nan, nothing, ranged, settle, truth, unary
+from Rattle.query.specs.Cells use binary, casted, flag, is_null, known, nan, nothing, ranged, settle, tried, truth, unary
 from Rattle.query.specs.Functions use call
 from Rattle.query.specs.Keys use count_from
 from Rattle.query.specs.Lexing use Text, then_ok
@@ -37,6 +37,7 @@ takes (syntax-Op.In count) = plus count 1
 takes (syntax-Op.Case count) = plus count count + 1
 takes (syntax-Op.Match count) = plus count count + 2
 takes (syntax-Op.Cast _) = 1
+takes (syntax-Op.TryCast _ _) = 1
 takes (syntax-Op.Call _ count) = count
 takes (syntax-Op.Within _ _) = 1
 takes _ = 0
@@ -214,6 +215,7 @@ step_value step env row args = elim step.op [
   | syntax-Op.Call function _ ↦ call function args step.at
   | syntax-Op.Unary op ↦ with_item args 0 (λ a. unary op a step.at)
   | syntax-Op.Cast kind ↦ with_item args 0 (λ a. casted a kind step.at)
+  | syntax-Op.TryCast kind digits ↦ with_item args 0 (λ a. tried a kind digits step.at)
   | syntax-Op.Within index cache ↦ with_item args 0 (λ a. probe a (first_cells env.done.now index) step.at cache)
   | syntax-Op.In _ ↦ with_item args 0 (λ a. among a (drop 1 args) step.at)
   | syntax-Op.Match _ ↦ with_item args 0 (λ a. choose (Some (record { now = a })) (drop 1 args) step.at)

@@ -1,0 +1,65 @@
+//! TRY_CAST gives NULL where CAST gives an error, and the same answer everywhere else.
+use query::{query, Column, Table};
+
+fn answer(tables: &[Table], sql: &str) -> String {
+    match query(sql, tables, &[]) {
+        Err(error) => format!("{:?} at {}", error.problem, error.at),
+        Ok(table) => {
+            let mut out = String::new();
+            for row in 0..table.len() {
+                if row > 0 { out.push_str("; "); }
+                out.push_str(table.line(row).as_str());
+            }
+            out
+        }
+    }
+}
+
+fn check(tables: &[Table], sql: &str, expected: &str) {
+    let got = answer(tables, sql);
+    if got.as_str() != expected { println!("{sql}\n  gives {got}\n  not   {expected}"); panic!("a wrong answer"); }
+}
+
+fn main() {
+    let texts = |list: &[&str]| list.iter().map(|it| Some(it.to_string())).collect::<Vec<_>>();
+    let mut raw = texts(&["12", " 7 ", "12x", "", "9223372036854775808", "-3"]);
+    raw.push(None);
+    let tables = [Table::new("form", vec![
+        Column::ints("id", vec![Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7)]),
+        Column::texts("raw", raw),
+        Column::ints("try_cast", vec![Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70)]),
+    ])];
+    let t = &tables[..];
+
+    check(t, "SELECT TRY_CAST(raw AS INTEGER) FROM form", "12; 7; NULL; NULL; NULL; -3; NULL");
+    check(t, "SELECT CAST(raw AS INTEGER) FROM form", "Cast at 7");
+    check(t, "SELECT id FROM form WHERE raw IS NOT NULL AND TRY_CAST(raw AS INTEGER) IS NULL", "3; 4; 5");
+    check(t, "SELECT SUM(TRY_CAST(raw AS INTEGER)), COUNT(try_cast(raw AS INTEGER)) FROM form", "16  3");
+    check(t, "SELECT TRY_CAST(raw AS INTEGER) AS n, COUNT(*) FROM form GROUP BY TRY_CAST(raw AS INTEGER) ORDER BY n DESC LIMIT 2", "12  1; 7  1");
+
+    // Each kind, with one value that fits and one that doesn't.
+    check(t, "SELECT TRY_CAST('2.5' AS REAL), TRY_CAST('2.5.1' AS REAL)", "2.5  NULL");
+    check(t, "SELECT TRY_CAST('true' AS BOOLEAN), TRY_CAST('maybe' AS BOOLEAN)", "true  NULL");
+    check(t, "SELECT TRY_CAST(12 AS TEXT), TRY_CAST(NULL AS TEXT)", "12  NULL");
+    check(t, "SELECT TRY_CAST('2024-02-29' AS DATE), TRY_CAST('2023-02-29' AS DATE), TRY_CAST(5 AS DATE)", "2024-02-29  NULL  NULL");
+    check(t, "SELECT TRY_CAST('2026-12-28T09:30Z' AS TIMESTAMP), TRY_CAST('9:30' AS TIMESTAMP)", "2026-12-28 09:30:00  NULL");
+    check(t, "SELECT TRY_CAST(1e30 AS INTEGER), TRY_CAST(2.7 AS INTEGER)", "NULL  2");
+    // A digit too many after the point, one too many in all, and just enough.
+    check(t, "SELECT TRY_CAST('1.255' AS DECIMAL(5, 2)), TRY_CAST('1000' AS DECIMAL(3)), TRY_CAST('999' AS DECIMAL(3))", "NULL  NULL  999");
+    check(t, "SELECT TRY_CAST('-9.99' AS DECIMAL(3, 2)), TRY_CAST('-10' AS DECIMAL(3, 2))", "-9.99  NULL");
+    check(t, "SELECT CAST('1000' AS DECIMAL(3))", "Cast at 7");
+
+    // The kind holds even if every value is NULL.
+    check(t, "SELECT COALESCE(TRY_CAST('x' AS INTEGER), 0) + 1", "1");
+    check(t, "SELECT TRY_CAST('x' AS INTEGER) = 'x'", "WrongKind at 32");
+    // Only the cast is forgiven, not what it reads.
+    check(t, "SELECT TRY_CAST(9223372036854775807 + 1 AS TEXT)", "Overflow at 36");
+    check(t, "SELECT TRY_CAST(CAST('x' AS INTEGER) AS TEXT)", "Cast at 16");
+
+    // Without a parenthesis it is a name, as before.
+    check(t, "SELECT try_cast FROM form WHERE try_cast > 50 ORDER BY try_cast", "60; 70");
+    check(t, "SELECT form.try_cast + 1 AS try_cast FROM form LIMIT 1", "11");
+    check(t, "SELECT TRY_CAST(raw) FROM form", "Expected(As) at 19");
+    check(t, "SELECT TRY_CAST(1 AS DECIMAL(19, 2))", "Expected(Type) at 29");
+    println!("ok TRY_CAST");
+}

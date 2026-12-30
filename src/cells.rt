@@ -701,6 +701,27 @@ pub(crate) fn casted<'a>(item: &Item<'_>, kind: Kind, at: usize) -> Item<'a>
     }
 }
 
+/// A cast that gives NULL for what doesn't fit, also a decimal with too many digits.
+fn attempt(cell: &Cell, kind: Kind, digits: u8) -> Cell
+    ensures { result ≡ specs.attempt cell.now kind digits }
+{
+    match cast(cell, kind) {
+        Ok(Cell::Decimal(units, scale)) => if decimals::has_digits(units, digits) { Cell::Decimal(units, scale) } else { Cell::Null },
+        Ok(it) => it,
+        Err(_) => Cell::Null,
+    }
+}
+
+/// An error in the value itself stays one.
+pub(crate) fn tried<'a>(item: &Item<'_>, kind: Kind, digits: u8, at: usize) -> Item<'a>
+    ensures { result ≡ specs.tried item.now kind digits at }
+{
+    match known(item) {
+        Ok(cell) => give(Ok(attempt(cell, kind, digits)), at),
+        Err(error) => Item::Fault(error),
+    }
+}
+
 /// An integer in a column of floats becomes one.
 pub(crate) fn settle(cell: Cell, kind: Kind) -> Cell
     ensures { result ≡ specs.settle cell kind }

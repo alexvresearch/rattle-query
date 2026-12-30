@@ -15,7 +15,7 @@ pub(crate) enum Key {
     Select, Distinct, All, From, As, Where, Group, By, Having, Order, Asc, Desc,
     Nulls, First, Last, Limit, Offset, Join, Inner, Left, Right, Full, Outer, Cross,
     On, Using, Union, Intersect, Except, With, Case, When, Then, Else, End, And,
-    Or, Not, In, Is, Null, True, False, Between, Like, ILike, Cast, Exists,
+    Or, Not, In, Is, Null, True, False, Between, Like, ILike, Cast, TryCast, Exists,
     Filter,
 }
 
@@ -167,6 +167,7 @@ pub(crate) fn keyword(word: &str) -> Key
     if same(word, "LIKE") { return Key::Like; }
     if same(word, "ILIKE") { return Key::ILike; }
     if same(word, "CAST") { return Key::Cast; }
+    if same(word, "TRY_CAST") { return Key::TryCast; }
     if same(word, "EXISTS") { return Key::Exists; }
     if same(word, "FILTER") { return Key::Filter; }
     Key::Plain

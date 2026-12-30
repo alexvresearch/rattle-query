@@ -92,6 +92,7 @@ key_number lexer-Key.ILike = 46
 key_number lexer-Key.Cast = 47
 key_number lexer-Key.Exists = 48
 key_number lexer-Key.Filter = 49
+key_number lexer-Key.TryCast = 50
 
 abbrev pub mark_number : lexer-Mark → ℕ
 mark_number lexer-Mark.Open = 0
@@ -161,6 +162,7 @@ is_free lexer-Key.First = true
 is_free lexer-Key.Last = true
 is_free lexer-Key.Nulls = true
 is_free lexer-Key.Filter = true
+is_free lexer-Key.TryCast = true
 is_free _ = false
 
 abbrev pub free_name : Tokens → ℕ → Option Text
@@ -486,16 +488,21 @@ parse_decimal_type tokens at = then_ok (want_open tokens at) (λ start.
         (then_ok (want_close tokens (next_at tokens place)) (λ end. Ok (end, (digits, scale))))))
     (then_ok (want_close tokens one) (λ end. Ok (end, (digits, 0))))))
 
-abbrev pub parse_cast : Tokens → Readers → ℕ → Draft → Parsed Draft
-parse_cast tokens read at draft = then_ok (read.0 0 draft) (λ value.
+-- The kind, and the limit for digits that only decimals have.
+abbrev pub cast_op : Bool → Kind → syntax-Op
+cast_op quiet kind = cond quiet (syntax-Op.TryCast kind 18) (syntax-Op.Cast kind)
+
+abbrev pub parse_cast : Tokens → Readers → Bool → ℕ → Draft → Parsed Draft
+parse_cast tokens read quiet at draft = then_ok (read.0 0 draft) (λ value.
   then_ok (want_key tokens value.at lexer-Key.As Wanted.As) (λ place.
   cond (is_decimal_word (word_at tokens place))
     (then_ok (parse_decimal_type tokens (next_at tokens place)) (λ found.
       then_ok (want_close tokens found.0) (λ close.
-        Ok (moved (pushed (pushed value (syntax-Op.Cast (Kind.Decimal found.1.1)) at)
-          (syntax-Op.Call (syntax-Function.Digits found.1.0) 1) at) close))))
+        Ok (moved (cond quiet (pushed value (syntax-Op.TryCast (Kind.Decimal found.1.1) found.1.0) at)
+          (pushed (pushed value (syntax-Op.Cast (Kind.Decimal found.1.1)) at)
+            (syntax-Op.Call (syntax-Function.Digits found.1.0) 1) at)) close))))
     (then_ok (parse_kind tokens place) (λ kind.
-      then_ok (want_close tokens (next_at tokens place)) (λ end. Ok (moved (pushed value (syntax-Op.Cast kind) at) end))))))
+      then_ok (want_close tokens (next_at tokens place)) (λ end. Ok (moved (pushed value (cast_op quiet kind) at) end))))))
 
 abbrev pub parse_extract : Tokens → Readers → ℕ → Draft → Parsed Draft
 parse_extract tokens read at draft = elim (field_named (word_at tokens draft.at)) [
@@ -613,7 +620,8 @@ parse_worded tokens read key draft =
     | lexer-Key.Exists ↦ then_ok (want_open tokens one) (λ start.
         then_ok (parse_asked tokens read (moved draft start)) (λ inside. Ok (pushed inside.0 (syntax-Op.Exists inside.1) at)))
     | lexer-Key.Case ↦ parse_cases tokens read at (moved draft one)
-    | lexer-Key.Cast ↦ then_ok (want_open tokens one) (λ start. parse_cast tokens read at (moved draft start))
+    | lexer-Key.Cast ↦ then_ok (want_open tokens one) (λ start. parse_cast tokens read false at (moved draft start))
+    | lexer-Key.TryCast ↦ cond (is_mark tokens one lexer-Mark.Open) (parse_cast tokens read true at (moved draft (next_at tokens one))) (parse_moment tokens draft)
     | other ↦ parse_free tokens read other draft ]
 
 abbrev pub parse_parens : Tokens → Readers → ℕ → Draft → Parsed Draft
@@ -994,6 +1002,15 @@ abbrev pub prefixes : ℕ → List (List ℕ)
 prefixes zero = [ [] ]
 prefixes (suc n) = count_from 0 (suc n) ∷ prefixes n
 
+abbrev pub with_key : ℕ → List (List ℕ) → List (List ℕ)
+with_key key [] = []
+with_key key (set ∷ rest) = (key ∷ set) ∷ with_key key rest
+
+-- Every choice of the keys from one number on. Those with a key come before those without it.
+abbrev pub subsets : ℕ → ℕ → List (List ℕ)
+subsets from zero = [ [] ]
+subsets from (suc n) = with_key from (subsets (suc from) n) ++ subsets (suc from) n
+
 abbrev pub flattened_from : List Steps → List (List ℕ) → List (List Steps) → Sets
 flattened_from keys sets [] = (keys, sets)
 flattened_from keys sets (set ∷ rest) = flattened_from (keys ++ set) (sets ++ [ count_from (length keys) (length set) ]) rest
@@ -1022,11 +1039,16 @@ parse_grouping tokens read draft = cond (is_key tokens draft.at lexer-Key.Group)
     cond (same (word_at tokens start) [ 82, 79, 76, 76, 85, 80 ] && is_mark tokens one lexer-Mark.Open)  -- ROLLUP
       (then_ok (some_items tokens (parse_plain tokens read) (moved draft two)) (λ keys.
        then_ok (want_close tokens keys.0.at) (λ end. Ok (moved keys.0 end, (keys.1, prefixes (length keys.1))))))
+    (cond (same (word_at tokens start) [ 67, 85, 66, 69 ] && is_mark tokens one lexer-Mark.Open)  -- CUBE
+      (then_ok (some_items tokens (parse_plain tokens read) (moved draft two)) (λ keys.
+       then_ok (want_close tokens keys.0.at) (λ end.
+         cond (ltb 12 (length keys.1)) (Err (mistake tokens start Problem.Arguments))
+           (Ok (moved keys.0 end, (keys.1, subsets 0 (length keys.1)))))))
     (cond (same (word_at tokens start) [ 71, 82, 79, 85, 80, 73, 78, 71 ] && same (word_at tokens one) [ 83, 69, 84, 83 ])  -- GROUPING SETS
       (then_ok (want_open tokens two) (λ first.
        then_ok (parse_sets tokens read (moved draft first)) (λ sets.
        then_ok (want_close tokens sets.0.at) (λ end. Ok (moved sets.0 end, flattened sets.1)))))
-      (then_ok (some_items tokens (parse_plain tokens read) (moved draft start)) (λ keys. Ok (keys.0, (keys.1, [])))))))
+      (then_ok (some_items tokens (parse_plain tokens read) (moved draft start)) (λ keys. Ok (keys.0, (keys.1, []))))))))
   (Ok (draft, ([], [])))
 
 abbrev pub Bodied : Type 0

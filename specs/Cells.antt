@@ -10,7 +10,7 @@ from Rattle.core.specs.Traits.Cmp use Ordering, bool_cmp, int_cmp, text_cmp
 from Rattle.query.types use Cell, Error, Kind, Problem
 from Rattle.query.types use cells-Item, cells-Truth, syntax-Binary, syntax-Unary
 from Rattle.query.specs.Dates use date_text, day_index, day_value, is_day, is_tick, read_date, read_stamp, tick_day, tick_value, time_text
-from Rattle.query.specs.Decimals use decimal_order, decimal_text, fitted, is_scale, read_units, rescaled
+from Rattle.query.specs.Decimals use decimal_order, decimal_text, fitted, has_digits, is_scale, read_units, rescaled
 from Rattle.query.specs.Lexing use Text, byte_at, between, raised, read_float, rest, same, spelling, strip, whole, nearest
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
 from RattleIeee.Arithmetic use add, div, mul, sub
@@ -425,6 +425,18 @@ cast cell kind = cond (is_null cell) (Ok Cell.Null) (elim kind [
 
 abbrev pub casted : cells-Item → Kind → ℕ → cells-Item
 casted item kind at = on_known item (λ cell. give (cast cell kind) at)
+
+-- A cast that gives NULL for what doesn't fit, also a decimal with too many digits.
+abbrev pub kept : ℕ → Outcome → Cell
+kept digits (Ok (Cell.Decimal units scale)) = cond (has_digits units digits) (Cell.Decimal units scale) Cell.Null
+kept digits (Ok cell) = cell
+kept digits (Err _) = Cell.Null
+
+abbrev pub attempt : Cell → Kind → ℕ → Cell
+attempt cell kind digits = kept digits (cast cell kind)
+
+abbrev pub tried : cells-Item → Kind → ℕ → ℕ → cells-Item
+tried item kind digits at = on_known item (λ cell. give (Ok (attempt cell kind digits)) at)
 
 abbrev pub settle : Cell → Kind → Cell
 settle (Cell.Int it) Kind.Float = Cell.Float (rounded it)

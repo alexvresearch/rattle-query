@@ -53,6 +53,16 @@ fn main() {
          UNION ALL SELECT shop, CAST(NULL AS INTEGER), MAX(cents) FROM sales WHERE cents > 20 GROUP BY shop HAVING COUNT(*) > 2");
     same(&tables, "SELECT shop, SUM(cents) AS total FROM sales GROUP BY ROLLUP (1) ORDER BY GROUPING(shop) DESC, total DESC LIMIT 3",
         "SELECT NULL, SUM(cents) FROM sales UNION ALL SELECT * FROM (SELECT shop, SUM(cents) AS total FROM sales GROUP BY shop ORDER BY total DESC LIMIT 2) AS t");
+    // CUBE takes every choice of keys.
+    same(&tables, "SELECT shop, month, SUM(cents), COUNT(*), GROUPING(shop), GROUPING(month) FROM sales GROUP BY CUBE (shop, month)",
+        "SELECT shop, month, SUM(cents), COUNT(*), 0, 0 FROM sales GROUP BY shop, month
+         UNION ALL SELECT shop, CAST(NULL AS INTEGER), SUM(cents), COUNT(*), 0, 1 FROM sales GROUP BY shop
+         UNION ALL SELECT NULL, month, SUM(cents), COUNT(*), 1, 0 FROM sales GROUP BY month
+         UNION ALL SELECT CAST(NULL AS TEXT), CAST(NULL AS INTEGER), SUM(cents), COUNT(*), 1, 1 FROM sales");
+    same(&tables, "SELECT shop, month, cents, COUNT(*) FROM sales GROUP BY CUBE (shop, month, cents)",
+        "SELECT shop, month, cents, COUNT(*) FROM sales GROUP BY GROUPING SETS ((shop, month, cents), (shop, month), (shop, cents), (shop), (month, cents), (month), (cents), ())");
+    same(&tables, "SELECT shop, COUNT(*) FROM sales GROUP BY CUBE (shop)", "SELECT shop, COUNT(*) FROM sales GROUP BY ROLLUP (shop)");
+    same(&tables, "SELECT COUNT(*) FROM (SELECT 1 FROM none GROUP BY CUBE (1 + 0, 1 + 1, 1 + 2, 1 + 3, 1 + 4, 1 + 5, 1 + 6, 1 + 7, 1 + 8, 1 + 9, 1 + 10, 1 + 11)) AS t", "SELECT 1");
     // Grouping by every key once is the plain GROUP BY.
     same(&tables, "SELECT shop, month, COUNT(cents) FROM sales GROUP BY GROUPING SETS ((shop, month))", "SELECT shop, month, COUNT(cents) FROM sales GROUP BY shop, month");
     same(&tables, "SELECT shop, GROUPING(shop) FROM sales GROUP BY shop", "SELECT shop, 0 FROM sales GROUP BY shop");
@@ -61,7 +71,9 @@ fn main() {
     same(&tables, "SELECT COUNT(*) FROM none GROUP BY GROUPING SETS ((), ())", "SELECT COUNT(*) FROM none UNION ALL SELECT COUNT(*) FROM none");
     same(&tables, "SELECT 1 FROM none GROUP BY GROUPING SETS (())", "SELECT 1");
     same(&tables, "SELECT shop FROM none GROUP BY GROUPING SETS ((shop))", "SELECT shop FROM none");
-    // ROLLUP and SETS stay free as names.
+    fails(&tables, "SELECT 1 FROM none GROUP BY CUBE (1 + 0, 1 + 1, 1 + 2, 1 + 3, 1 + 4, 1 + 5, 1 + 6, 1 + 7, 1 + 8, 1 + 9, 1 + 10, 1 + 11, 1 + 12)", 28, Problem::Arguments);
+    // CUBE, ROLLUP and SETS stay free as names.
+    same(&tables, "SELECT cube FROM (SELECT month AS cube FROM sales) AS t GROUP BY cube", "SELECT month FROM sales GROUP BY month");
     same(&tables, "SELECT rollup FROM (SELECT month AS rollup FROM sales) AS t GROUP BY rollup", "SELECT month FROM sales GROUP BY month");
     same(&tables, "SELECT grouping FROM (SELECT month AS grouping FROM sales) AS t GROUP BY grouping", "SELECT month FROM sales GROUP BY month");
 

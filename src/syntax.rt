@@ -57,6 +57,8 @@ pub(crate) enum Op {
     /// value, then as in Case
     Match(usize),
     Cast(Kind),
+    /// As Cast, with NULL for what doesn't fit. A decimal has at most this many digits.
+    TryCast(Kind, u8),
     Call(Function, usize),
     /// A header for the number of partition keys and the direction of each order key.
     /// Those keys and then the arguments follow, each after a Divider.

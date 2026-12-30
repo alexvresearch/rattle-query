@@ -1356,6 +1356,18 @@ parser-prefixes = record {
   loop-left = λ now. now.sets ++ specs.prefixes now.left ≡ specs.prefixes now.args.size;
 }
 
+abbrev pub parser-subsets : goal.parser-subsets-given {0}
+parser-subsets = record {
+  loop-key-measure = λ now. now.key;
+  loop-key = λ now. (now.key ≤ now.args.size) × (now.sets ≡ specs.subsets now.key (now.args.size - now.key));
+}
+
+abbrev pub parser-doubled : goal.parser-doubled-given {0}
+parser-doubled = record {
+  loop-set = λ now. now.output ++ specs.with_key now.args.key now.set-iterator ≡ specs.with_key now.args.key now.args.sets;
+  loop-set-2 = λ now. now.output ++ now.set-iterator ≡ specs.with_key now.args.key now.args.sets ++ now.args.sets;
+}
+
 abbrev pub parser-numbered : goal.parser-numbered-given {0}
 parser-numbered = record {
   loop-key = λ now. record {
@@ -1437,7 +1449,7 @@ abbrev pub parser-extracted-size : goal.parser-extracted-size-type
 parser-extracted-size = λ _ depth _ _. depth * 16 + 1
 
 abbrev pub parser-cast-size : goal.parser-cast-size-type
-parser-cast-size = λ _ depth _ _. depth * 16 + 1
+parser-cast-size = λ _ depth _ _ _. depth * 16 + 1
 
 abbrev pub parser-is_test-size : goal.parser-is_test-size-type
 parser-is_test-size = λ _ depth _ _. depth * 16 + 2

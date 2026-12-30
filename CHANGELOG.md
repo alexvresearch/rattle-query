@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- [`TRY_CAST`](docs/README.md) gives `NULL` for text or a number that doesn't fit, where `CAST` is an error.
+- [`GROUP BY CUBE`](docs/README.md#subtotals) groups by every choice of its keys.
+
 ## 0.3.0
 
 This release changes public types. If you match every `Kind`, `Cell` or

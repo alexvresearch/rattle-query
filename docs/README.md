@@ -12,7 +12,7 @@ WITH [RECURSIVE] name [(column, …)] AS (query), …
 SELECT [DISTINCT] expression [AS name], …
 FROM table [AS name] [JOIN …]
 WHERE condition
-GROUP BY expression, … | ROLLUP (expression, …) | GROUPING SETS ((expression, …), …)
+GROUP BY expression, … | ROLLUP (expression, …) | CUBE (expression, …) | GROUPING SETS ((expression, …), …)
 HAVING condition
 UNION | INTERSECT | EXCEPT [ALL] query
 ORDER BY expression [ASC | DESC] [NULLS FIRST | NULLS LAST], …
@@ -35,6 +35,15 @@ LIMIT count OFFSET count
 Integers turn into floats where the two meet. Other kinds don't mix, so
 `1 + 'a'` is an error before any row is read. Use `CAST(value AS kind)` with
 `INTEGER`, `REAL`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP` or `DECIMAL(digits, scale)`.
+
+A value that doesn't fit the kind is a `Cast` error. `TRY_CAST(value AS kind)` gives
+`NULL` for it instead, so you can find the bad rows of an import:
+
+```sql
+SELECT id, raw FROM form WHERE raw IS NOT NULL AND TRY_CAST(raw AS INTEGER) IS NULL
+```
+
+An error inside `value`, such as an overflow, is still an error.
 
 NaN from a column, a parameter or a cast gives SQL `NULL`, just
 as it does in arithmetic. For example, `CAST('nan' AS REAL) = 1` gives
@@ -333,6 +342,9 @@ SELECT shop, month, SUM(cents) AS cents, GROUPING(month) AS is_subtotal
 FROM sales GROUP BY ROLLUP (shop, month)
 ```
 
+`GROUP BY CUBE (shop, month)` takes every choice of the keys: both, `shop` alone,
+`month` alone and none. It takes up to 12 keys.
+
 `GROUP BY GROUPING SETS ((shop, month), (month), ())` lists the sets yourself.
 The rows come out set by set, as in a `UNION ALL` of one query for each set, and
 a set that you write twice counts twice. The empty set gives one row even for an
@@ -340,7 +352,7 @@ empty table.
 
 A key that a set leaves out is null in its rows. `GROUPING(key)` is 1 there and
 0 elsewhere, which tells it from a null in the data. It takes one key, and works
-in `HAVING` and `ORDER BY` too. There is no `CUBE`, and `ROLLUP` or
+in `HAVING` and `ORDER BY` too. `ROLLUP`, `CUBE` or
 `GROUPING SETS` must be the whole `GROUP BY`.
 
 ## Window rankings
@@ -655,6 +667,9 @@ first gave each.
 - `LAG` and `LEAD` reject negative offsets and text offsets such as `'1'`.
 - SQLite keeps dates as text. Here they are kinds of their own.
 - Values of different kinds are an error. SQLite compares and adds them anyway.
+- `CAST('12x' AS INTEGER)` is an error. SQLite takes the 12. `TRY_CAST` gives `NULL`.
+- `(SELECT n FROM t)` as a value needs at most one row. SQLite takes the first.
+  Add `ORDER BY` and `LIMIT 1` to choose it.
 - `LIKE` tells capitals apart. Use `ILIKE` for ASCII case-insensitive matching.
 - A trailing unpaired escape raises `InvalidEscape`. SQLite 3.49.1
   returns false for `'a' LIKE 'a!' ESCAPE '!'`.

@@ -536,6 +536,7 @@ pub(crate) fn takes(op: &Op) -> usize
         Op::Case(count) => plus(*count, *count) + 1,
         Op::Match(count) => plus(*count, *count) + 2,
         Op::Cast(_) => 1,
+        Op::TryCast(_, _) => 1,
         Op::Call(_, count) => *count,
         Op::Within(_, _) => 1,
         _ => 0,
@@ -572,6 +573,7 @@ fn step_kind(step: &Step, scope: Scope<'_>, kinds: &[Option<Kind>]) -> Result<Op
         Op::Case(_) => located(arms_kind(kinds, Some(Kind::Bool)), at),
         Op::Match(_) => located(arms_kind(tail(kinds), first), at),
         Op::Cast(kind) => Ok(Some(*kind)),
+        Op::TryCast(kind, _) => Ok(Some(*kind)),
         Op::Call(function, count) => located(call_kind(*function, *count, kinds), at),
         Op::Within(index, _) => {
             let other = within_kind(scope.done, *index, at)?;
@@ -952,6 +954,7 @@ fn same_op(a: &Op, b: &Op) -> bool
         (Op::Case(x), Op::Case(y)) => *x == *y,
         (Op::Match(x), Op::Match(y)) => *x == *y,
         (Op::Cast(x), Op::Cast(y)) => crate::functions::same_kind(*x, *y),
+        (Op::TryCast(x, i), Op::TryCast(y, j)) => crate::functions::same_kind(*x, *y) && *i == *j,
         (Op::Call(x, i), Op::Call(y, j)) => function_number(*x) == function_number(*y) && *i == *j,
         (Op::Summary(x), Op::Summary(y)) => *x == *y,
         (Op::Scalar(x), Op::Scalar(y)) => *x == *y,

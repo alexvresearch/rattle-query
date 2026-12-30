@@ -316,6 +316,7 @@ step_kind it scope kinds = elim it.op [
   | syntax-Op.Case _ ↦ located (arms_kind kinds (Some Kind.Bool)) it.at
   | syntax-Op.Match _ ↦ located (arms_kind (drop 1 kinds) (kind_at kinds 0)) it.at
   | syntax-Op.Cast kind ↦ Ok (Some kind)
+  | syntax-Op.TryCast kind _ ↦ Ok (Some kind)
   | syntax-Op.Call function count ↦ located (call_kind function count kinds) it.at
   | syntax-Op.Within index _ ↦ then_ok (within_kind scope.done.now index it.at) (λ other.
       then_ok (located (compare_kinds (kind_at kinds 0) other) it.at) (λ _. Ok (Some Kind.Bool)))
@@ -556,6 +557,7 @@ same_op (syntax-Op.In x) (syntax-Op.In y) = eqb x y
 same_op (syntax-Op.Case x) (syntax-Op.Case y) = eqb x y
 same_op (syntax-Op.Match x) (syntax-Op.Match y) = eqb x y
 same_op (syntax-Op.Cast x) (syntax-Op.Cast y) = same_kind x y
+same_op (syntax-Op.TryCast x i) (syntax-Op.TryCast y j) = same_kind x y && eqb i j
 same_op (syntax-Op.Call x i) (syntax-Op.Call y j) = eqb (function_number x) (function_number y) && eqb i j
 same_op (syntax-Op.Summary x) (syntax-Op.Summary y) = eqb x y
 same_op (syntax-Op.Scalar x) (syntax-Op.Scalar y) = eqb x y

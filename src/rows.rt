@@ -1,7 +1,7 @@
 //! An expression's value for one row.
 
 use crate::binder::{Place, takes};
-use crate::cells::{Item, Truth, binary, casted, is_null, known, owned, ranged, truth, unary};
+use crate::cells::{Item, Truth, binary, casted, is_null, known, owned, ranged, tried, truth, unary};
 use crate::functions::call;
 use crate::lexer::{after, pick};
 use crate::syntax::{Binary, Members, Op, Step};
@@ -335,6 +335,7 @@ fn step_value<'a>(step: &'a Step, env: Env<'a>, row: usize, args: &[Item<'a>]) -
     match &step.op {
         Op::Unary(op) => unary(*op, first, at),
         Op::Cast(kind) => casted(first, *kind, at),
+        Op::TryCast(kind, digits) => tried(first, *kind, *digits, at),
         Op::Within(index, cache) => probe(first, first_cells(env.done, *index), at, cache),
         Op::In(_) => among(first, after(args, 1), at),
         Op::Match(_) => choose(Some(first), after(args, 1), at),

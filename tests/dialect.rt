@@ -49,6 +49,7 @@ fn main() {
     case(t, "0.1.0", "Values", "SELECT 1 = 1.0", "true");
     case(t, "0.1.0", "Values", "SELECT CAST('12' AS INTEGER), CAST(2.7 AS INTEGER)", "12, 2");
     case(t, "0.1.0", "Values", "SELECT CAST('12x' AS INTEGER)", "Cast at 7");
+    case(t, "main", "Values", "SELECT TRY_CAST('12x' AS INTEGER), TRY_CAST('12' AS INTEGER)", "NULL, 12");
     case(t, "0.1.0", "Nulls", "SELECT NULL = NULL, NULL IS NULL", "NULL, true");
     case(t, "0.1.0", "Nulls", "SELECT NULL AND FALSE, NULL OR TRUE", "false, true");
     case(t, "0.1.0", "Nulls", "SELECT 1 NOT IN (2, NULL), 1 IN (1, NULL)", "NULL, true");

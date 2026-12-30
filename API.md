@@ -79,7 +79,7 @@ Positive and negative infinity remain numbers.
 | `TooDeep` | Expressions or subqueries nested about 100 levels deep. |
 | `UnknownTable`, `UnknownColumn`, `UnknownFunction` | A name that nothing has. |
 | `AmbiguousColumn` | A name that several columns have, including a repeated name in a `WITH` column list. |
-| `Arguments` | A function called with the wrong number of arguments. |
+| `Arguments` | A function called with the wrong number of arguments, or `CUBE` with more than 12 keys. |
 | `InvalidEscape` | [`ESCAPE`](docs/README.md#literal-wildcards) has a length other than one character, or the pattern ends with an unpaired escape. |
 | `WrongKind` | A value of the wrong kind, such as text in a sum. |
 | `MisplacedWindow` | A window function outside a standalone `SELECT` item, including a nested window or grouping by its alias. |

@@ -120,6 +120,7 @@ fn key_number(it: Key) -> usize
         Key::Cast => 47,
         Key::Exists => 48,
         Key::Filter => 49,
+        Key::TryCast => 50,
     }
 }
 
@@ -213,6 +214,7 @@ fn is_free(key: Key) -> bool
         Key::Last => true,
         Key::Nulls => true,
         Key::Filter => true,
+        Key::TryCast => true,
         _ => false,
     }
 }
@@ -610,7 +612,12 @@ fn worded(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<Draf
         Key::Case => cases(tokens, depth, at, moved(from, one)),
         Key::Cast => {
             let start = want_mark(tokens, one, Mark::Open, Wanted::Open)?;
-            cast(tokens, depth, at, moved(from, start))
+            cast(tokens, depth, false, at, moved(from, start))
+        }
+        // Without a parenthesis it may be a column.
+        Key::TryCast => {
+            if !is_mark(tokens, one, Mark::Open) { return moment(tokens, from); }
+            cast(tokens, depth, true, at, moved(from, next(tokens, one)))
         }
         // LEFT and RIGHT are joins, so only free words can be functions.
         _ => {
@@ -620,21 +627,22 @@ fn worded(tokens: &[Lexeme], depth: usize, key: Key, from: Draft) -> Result<Draf
     }
 }
 
-/// After CAST and its opening parenthesis.
-fn cast(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<Draft, Error>
-    ensures { result ≡ specs.parse_cast tokens.now (specs.readers tokens.now depth) at from }
+/// After CAST or TRY_CAST and its opening parenthesis.
+fn cast(tokens: &[Lexeme], depth: usize, quiet: bool, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_cast tokens.now (specs.readers tokens.now depth) quiet at from }
 {
     let value = expression(tokens, depth, 0, from)?;
     let place = want_key(tokens, value.at, Key::As, Wanted::As)?;
     if is_decimal(word(tokens, place).as_str()) {
         let (end, (digits, scale)) = decimal_type(tokens, next(tokens, place))?;
         let close = want_mark(tokens, end, Mark::Close, Wanted::Close)?;
+        if quiet { return Ok(moved(push(value, Op::TryCast(Kind::Decimal(scale), digits), at), close)); }
         let cast = push(value, Op::Cast(Kind::Decimal(scale)), at);
         return Ok(moved(push(cast, Op::Call(Function::Digits(digits), 1), at), close));
     }
     let kind = kind_at(tokens, place)?;
     let end = want_mark(tokens, next(tokens, place), Mark::Close, Wanted::Close)?;
-    Ok(moved(push(value, Op::Cast(kind), at), end))
+    Ok(moved(push(value, if quiet { Op::TryCast(kind, 18) } else { Op::Cast(kind) }, at), end))
 }
 
 fn is_decimal(name: &str) -> bool
@@ -1750,6 +1758,13 @@ fn grouping(tokens: &[Lexeme], depth: usize, from: Draft) -> Result<(Draft, (Vec
         let sets = prefixes(keys.len());
         return Ok((moved(draft, end), (keys, sets)));
     }
+    if same(word(tokens, start).as_str(), "CUBE") && is_mark(tokens, one, Mark::Open) {
+        let (draft, keys) = plain_list(tokens, depth, moved(from, two))?;
+        let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
+        if keys.len() > 12 { return Err(fail(tokens, start, Problem::Arguments)); }
+        let sets = subsets(keys.len());
+        return Ok((moved(draft, end), (keys, sets)));
+    }
     if same(word(tokens, start).as_str(), "GROUPING") && same(word(tokens, one).as_str(), "SETS") {
         let first = want_mark(tokens, two, Mark::Open, Wanted::Open)?;
         let (draft, list) = grouping_sets(tokens, depth, moved(from, first))?;
@@ -1772,6 +1787,35 @@ fn prefixes(size: usize) -> Vec<Vec<usize>>
     }
     sets.push(Vec::new());
     sets
+}
+
+/// Every choice of keys. Those with a key come before those without it.
+fn subsets(size: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.subsets 0 size }
+{
+    let mut sets = Vec::new();
+    sets.push(Vec::new());
+    let mut key = size;
+    while key > 0 {
+        key -= 1;
+        sets = doubled(key, sets);
+    }
+    sets
+}
+
+/// Each set with this key first, and then each without it.
+fn doubled(key: usize, sets: Vec<Vec<usize>>) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.with_key key sets ++ sets }
+{
+    let mut output = Vec::new();
+    for set in &sets {
+        let mut more = Vec::new();
+        more.push(key);
+        more.extend_from_slice(set);
+        output.push(more);
+    }
+    for set in sets { output.push(set); }
+    output
 }
 
 /// One expression, or a list in parentheses that may be empty.

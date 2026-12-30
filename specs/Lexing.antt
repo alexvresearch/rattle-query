@@ -101,6 +101,7 @@ keywords =
   ([ 76, 73, 75, 69 ], lexer-Key.Like) ∷  -- LIKE
   ([ 73, 76, 73, 75, 69 ], lexer-Key.ILike) ∷  -- ILIKE
   ([ 67, 65, 83, 84 ], lexer-Key.Cast) ∷  -- CAST
+  ([ 84, 82, 89, 95, 67, 65, 83, 84 ], lexer-Key.TryCast) ∷  -- TRY_CAST
   ([ 69, 88, 73, 83, 84, 83 ], lexer-Key.Exists) ∷  -- EXISTS
   ([ 70, 73, 76, 84, 69, 82 ], lexer-Key.Filter) ∷  -- FILTER
   []
