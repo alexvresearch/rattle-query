@@ -572,7 +572,7 @@ pub(crate) fn read_float(text: &[u8]) -> Option<f64>
 }
 
 /// Toward zero, or None beyond 64 bits.
-fn truncated(value: f64) -> Option<i64>
+pub(crate) fn truncated(value: f64) -> Option<i64>
     ensures { result ≡ specs.truncated value }
 {
     if value >= -9223372036854775808.0 && value < 9223372036854775808.0 { Some(FloatCast::<i64>::cast(value)) } else { None }

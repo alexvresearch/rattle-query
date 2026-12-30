@@ -318,6 +318,26 @@ ORDER BY team
 For a team with IDs 1 and 3, the results are false and true. A team with
 only null IDs gets two nulls.
 
+`MEDIAN(x)` is the middle number, and `QUANTILE_CONT(x, share)` the one that lies
+`share` of the way from the least to the greatest, such as 0.9. Between two
+numbers both take a point on the line between them, like SQL's `PERCENTILE_CONT`
+and NumPy's default. `share` is a number from 0 through 1, not an expression.
+
+`VAR_SAMP` and `STDDEV_SAMP` give the variance and standard deviation of a sample,
+also as `VARIANCE` and `STDDEV`. One number alone has none, so it gives null.
+`VAR_POP` and `STDDEV_POP` take the numbers as the whole population. All of these
+give a `REAL`, and take no decimals, so cast those first.
+
+`STRING_AGG(text, ', ')` puts texts together in the order of the rows, also as
+`GROUP_CONCAT`. The mark between them is a text in quotes, or a comma if you leave
+it out. Sort in a subquery to choose the order.
+
+```sql
+SELECT team, MEDIAN(score), QUANTILE_CONT(score, 0.9), STDDEV(score), STRING_AGG(name, ', ')
+FROM (SELECT team, score, name FROM people ORDER BY name) AS sorted
+GROUP BY team
+```
+
 ```sql
 SELECT shop,
        COUNT(DISTINCT customer) AS customers,
@@ -492,10 +512,10 @@ is empty, as is a frame entirely outside the partition. `COUNT(*)` counts all
 rows, `COUNT(value)` counts non-null values and `SUM(value)` returns null
 when there are no non-null values. Integer overflow is an error.
 
-The same syntax works with `AVG`, `MIN`, `MAX`, `BOOL_AND` and `BOOL_OR`.
-Use one complete `SELECT` item, with the same keys as for
+The same syntax works with `AVG`, `MIN`, `MAX`, `BOOL_AND`, `BOOL_OR`, medians,
+quantiles and variances. Use one complete `SELECT` item, with the same keys as for
 [rankings](#window-rankings). A `ROWS` frame without an `ORDER BY` uses input
-order. Query rejects `DISTINCT` or `FILTER` on a window aggregate, and `RANGE`
+order. Query rejects `STRING_AGG`, `DISTINCT` or `FILTER` on a window aggregate, and `RANGE`
 and `GROUPS` frames.
 
 A frame that starts at the first row of its partition, as it does without

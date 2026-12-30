@@ -4,9 +4,11 @@ mod Orders {𝓁} ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Traits.Cmp use Ordering, and_then
 from Rattle.query.contracts {𝓁} use keys-Rank-impl-Ord-members, keys-Value-impl-Ord-members
-from Rattle.query.crate.needs use summary-distinct-loop-place-init-goal
-from Rattle.query.specs use firsts, items_at, rank_cmp, value_cmp
+from Rattle.query.crate.needs use summary-distinct-loop-place-init-goal, summary-quantile-returns-goal
+from Rattle.query.specs use at_place, firsts, items_at, rank_cmp, sorted, value_cmp
 from Rattle.query.types use keys-Rank, keys-Value
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Float use binary64
 from std.List use append-nil, append_assoc, ◌++◌
 from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
 
@@ -69,3 +71,10 @@ summary-distinct-loop-place-init known =
   let found : known.new-kept.result ++ items_at known.args.items known.into_iter.result
       ≡ items_at known.args.items (firsts keys-Rank-impl-Ord-members.cmp keys) = grind auto in
   found ∙ ap (λ cmp. items_at known.args.items (firsts cmp keys)) same-order
+
+pub summary-quantile-returns : summary-quantile-returns-goal {𝓁}
+summary-quantile-returns known =
+  let keys = known.in_ok-keys.field-0 in let place = mul binary64 known.args.share known.cast-last.result in
+  let found : known.at_place.result ≡ at_place known.args.items.now (sorted keys-Rank-impl-Ord-members.cmp keys) place = grind auto in
+  let order = found ∙ ap (λ cmp. at_place known.args.items.now (sorted cmp keys) place) same-order in
+  grind (auto, order)

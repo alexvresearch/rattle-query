@@ -92,7 +92,13 @@ pub(crate) struct Step {
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub(crate) enum Total {
-    Rows, Count, Sum, Avg, Min, Max, BoolAnd, BoolOr,
+    Rows, Count, Sum, Avg, Min, Max, BoolAnd, BoolOr, Median,
+    /// The value below which this share of the inputs lies.
+    Quantile(f64),
+    /// Whether the inputs are all there is and not a sample, and whether to take the root.
+    Variance(bool, bool),
+    /// Texts one after the other.
+    Joined,
     /// Whether a grouping set leaves a key out.
     Grouping,
 }
@@ -101,6 +107,8 @@ pub(crate) enum Total {
 pub(crate) struct Summary {
     pub total: Total,
     pub distinct: bool,
+    /// What stands between joined texts.
+    pub mark: String,
     pub input: Vec<Step>,
     /// Empty if every row counts.
     pub filter: Vec<Step>,

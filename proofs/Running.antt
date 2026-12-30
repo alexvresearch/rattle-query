@@ -140,6 +140,10 @@ answer summary env most rows plain low top = go (inputs summary env rows) refl (
       Follows (side which) most blank_tally items to → length items ≤ most →
       then_ok (grown summary env most blank_tally rows) (finished summary) ≡ total summary env rows
     kinds items to one two size small syntax-Total.Rows which _ _ = absurd (grind (auto, plain, which))
+    kinds items to one two size small syntax-Total.Median which _ _ = absurd (grind (auto, plain, which))
+    kinds items to one two size small (syntax-Total.Quantile _) which _ _ = absurd (grind (auto, plain, which))
+    kinds items to one two size small (syntax-Total.Variance _ _) which _ _ = absurd (grind (auto, plain, which))
+    kinds items to one two size small syntax-Total.Joined which _ _ = absurd (grind (auto, plain, which))
     kinds items to one two size small syntax-Total.Count which _ _ = grind (auto, plain, pass, one, two, size, small, which)
     kinds items to one two size small syntax-Total.Grouping which _ _ = grind (auto, plain, pass, one, two, size, small, which)
     kinds items to one two size small syntax-Total.Sum which more fits =

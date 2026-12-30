@@ -650,6 +650,14 @@ pub(crate) fn total_kind(summary: &Summary, input: Option<Kind>) -> Result<Kind,
             located(crate::functions::averages(input), summary.at)?;
             Ok(Kind::Float)
         }
+        Total::Median | Total::Quantile(_) | Total::Variance(_, _) => {
+            located(crate::functions::averages(input), summary.at)?;
+            Ok(Kind::Float)
+        }
+        Total::Joined => {
+            located(is_or_null(input, Kind::Text), summary.at)?;
+            Ok(Kind::Text)
+        }
         Total::BoolAnd => {
             located(is_or_null(input, Kind::Bool), summary.at)?;
             Ok(Kind::Bool)

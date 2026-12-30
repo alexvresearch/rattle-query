@@ -1,20 +1,21 @@
 -- Aggregates over the rows of a group.
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from Rattle.core.specs.Numbers.Int use greatest, least
-from Rattle.core.specs.Numbers.F64 use zero as float_zero
+from Rattle.core.specs.Numbers.F64 use sqrt as float_sqrt, zero as float_zero
 from Rattle.core.specs.Traits.Cmp use Ordering
 from Rattle.query.types use Cell, Error, Problem
 from Rattle.query.types use cells-Item, keys-Rank, rows-Env, summary-Tally, syntax-Summary, syntax-Total
-from Rattle.query.specs.Cells use Answer, Outcome, exact, is_null, known, maybe, real, rounded, units_or
+from Rattle.query.specs.Cells use Answer, Outcome, exact, is_null, known, maybe, real, rounded, truncated, units_or
 from Rattle.query.specs.Decimals use fitted
 from Rattle.query.specs.Functions use is_beyond
-from Rattle.query.specs.Keys use firsts, order_at, rank, rank_cmp
-from Rattle.query.specs.Lexing use go, then_ok
+from Rattle.query.specs.Keys use firsts, order_at, rank, rank_cmp, sorted
+from Rattle.query.specs.Lexing use Text, go, spelling, then_ok
 from Rattle.query.specs.Rows use not_null, nothing_there, passing_from, value_of
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option
-from RattleIeee.Arithmetic use add, div
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq
 from RattleIeee.Float use Float, binary64
-from RattleIntegers.Integer use leb_ℤ, pos, ℤ, ◌+ℤ◌
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, pos, positive_part, ℤ, ◌+ℤ◌
 from native.Bool use eqb, leb
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
@@ -96,6 +97,73 @@ average items =
     (cond (all_ints items)
       (then_ok (whole_sum items) (λ sum. Ok (real (div binary64 (rounded sum) count))))
       (Ok (real (div binary64 (float_sum items) count))))
+
+-- A number as a float. The binder lets no other kind through.
+abbrev pub float_in : cells-Item → Float
+float_in item = elim (known item) [
+    Ok cell ↦ elim cell [ Cell.Float it ↦ maybe it | Cell.Int it ↦ maybe (rounded it) | _ ↦ maybe float_zero ]
+  | Err _ ↦ maybe float_zero ]
+
+abbrev pub number_at : Items → List ℕ → ℕ → Float
+number_at items order place = elim (get_elem? order place) [
+    Some row ↦ elim (get_elem? items row) [ Some item ↦ float_in item | None ↦ maybe float_zero ]
+  | None ↦ maybe float_zero ]
+
+-- The number so many places from the least, on a line between its two neighbors.
+abbrev pub between_places : Items → List ℕ → Float → ℤ → Cell
+between_places items order place whole =
+  let index = positive_part whole in
+  let rest = sub binary64 place (maybe (rounded whole)) in
+  let low = number_at items order index in
+  let high = number_at items order (index + 1) in
+  cond (leb (length items - 1) index || eq rest (maybe float_zero)) (real low)
+    (cond (eq low high) (real low) (real (add binary64 low (mul binary64 (sub binary64 high low) rest))))
+
+abbrev pub at_place : Items → List ℕ → Float → Cell
+at_place items order place = elim (real place) [
+    Cell.Float exact ↦ elim (truncated exact) [
+        Some whole ↦ cond (ltb_ℤ whole (pos 0)) Cell.Null (between_places items order place whole)
+      | None ↦ Cell.Null ]
+  | _ ↦ Cell.Null ]
+
+abbrev pub quantile : Items → Float → Answer
+quantile items share = cond (eqb (length items) 0) (Ok Cell.Null)
+  (then_ok (ranks items) (λ keys. Ok (at_place items (sorted rank_cmp keys) (mul binary64 share (rounded (pos (length items - 1)))))))
+
+abbrev pub half : Float
+half = div binary64 (maybe (rounded (pos 1))) (maybe (rounded (pos 2)))
+
+-- The sums of the distances from a middle, and of their squares.
+abbrev pub spread_from : Float → Float → Items → Float → Float × Float
+spread_from sum squares [] _ = (sum, squares)
+spread_from sum squares (item ∷ rest) middle =
+  let away = sub binary64 (float_in item) middle in
+  spread_from (add binary64 sum away) (add binary64 squares (mul binary64 away away)) rest middle
+
+abbrev pub spread : Items → Float → Float × Float
+spread = spread_from (maybe float_zero) (maybe float_zero)
+
+-- The mean square distance from the average, or its root. A sample divides by one less than its size.
+abbrev pub variance : Items → Bool → Bool → Outcome
+variance items whole root = cond (eqb (length items) 0 || (eqb (length items) 1 && not whole)) (Ok Cell.Null)
+  (let count = rounded (pos (length items)) in
+   then_ok (cond (all_ints items) (then_ok (whole_sum items) (λ sum. Ok (rounded sum))) (Ok (float_sum items))) (λ total.
+     let sums = spread items (div binary64 total count) in
+     let less = cond whole count (rounded (pos (length items - 1))) in
+     let mean = div binary64 (sub binary64 sums.1 (div binary64 (mul binary64 sums.0 sums.0) count)) less in
+     Ok (real (cond root (float_sqrt mean) mean))))
+
+-- The texts one after the other, with a mark between them.
+abbrev pub text_in : cells-Item → Text
+text_in item = elim (known item) [ Ok cell ↦ elim cell [ Cell.Text it ↦ it | _ ↦ [] ] | Err _ ↦ [] ]
+
+abbrev pub trailing : Items → Text → Text
+trailing [] _ = []
+trailing (item ∷ rest) mark = mark ++ text_in item ++ trailing rest mark
+
+abbrev pub joined_texts : Items → Text → Cell
+joined_texts [] _ = Cell.Null
+joined_texts (item ∷ rest) mark = Cell.Text (spelling (text_in item ++ trailing rest mark))
 
 -- The least or greatest value, and the first of equals.
 abbrev pub extreme_item_from : Ordering → cells-Item → Items → Answer
@@ -185,13 +253,18 @@ finished summary tally = elim summary.total [
   | syntax-Total.BoolOr ↦ Ok tally.best
   | _ ↦ cond (leb tally.count 9223372036854775807) (Ok (Cell.Int (pos tally.count))) (Err (record { at = summary.at; problem = Problem.Overflow })) ]
 
-abbrev pub is_rows : syntax-Total → Bool
-is_rows syntax-Total.Rows = true
-is_rows _ = false
+-- Whether an aggregate needs all its rows at once, or only their number.
+abbrev pub needs_rows : syntax-Total → Bool
+needs_rows syntax-Total.Rows = true
+needs_rows syntax-Total.Median = true
+needs_rows (syntax-Total.Quantile _) = true
+needs_rows (syntax-Total.Variance _ _) = true
+needs_rows syntax-Total.Joined = true
+needs_rows _ = false
 
 -- Whether a tally gives this aggregate.
 abbrev pub tallies : syntax-Summary → Bool
-tallies summary = not (is_rows summary.total) && not summary.distinct && eqb (length summary.filter) 0
+tallies summary = not (needs_rows summary.total) && not summary.distinct && eqb (length summary.filter) 0
 
 abbrev pub distinct : Items → Result Items Error
 distinct items = then_ok (ranks items) (λ keys. Ok (items_at items (firsts rank_cmp keys)))
@@ -210,6 +283,10 @@ total_of summary env kept =
             | syntax-Total.Max ↦ extreme_item items Ordering.Greater
             | syntax-Total.BoolAnd ↦ extreme_item items Ordering.Less
             | syntax-Total.BoolOr ↦ extreme_item items Ordering.Greater
+            | syntax-Total.Median ↦ quantile items half
+            | syntax-Total.Quantile share ↦ quantile items (maybe share)
+            | syntax-Total.Variance whole root ↦ placed (variance items whole root) summary.at
+            | syntax-Total.Joined ↦ Ok (joined_texts items summary.mark)
             | _ ↦ Ok (Cell.Int (pos (length items))) ])) ]
 
 abbrev pub total : syntax-Summary → rows-Env → List ℕ → Answer

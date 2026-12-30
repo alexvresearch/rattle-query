@@ -814,6 +814,16 @@ fn total_named(name: &str) -> Option<Total>
     if same(name, "MAX") { return Some(Total::Max); }
     if same(name, "BOOL_AND") { return Some(Total::BoolAnd); }
     if same(name, "BOOL_OR") { return Some(Total::BoolOr); }
+    if same(name, "MEDIAN") { return Some(Total::Median); }
+    if same(name, "QUANTILE_CONT") { return Some(Total::Quantile(0.0)); }
+    if same(name, "VAR_SAMP") { return Some(Total::Variance(false, false)); }
+    if same(name, "VARIANCE") { return Some(Total::Variance(false, false)); }
+    if same(name, "VAR_POP") { return Some(Total::Variance(true, false)); }
+    if same(name, "STDDEV_SAMP") { return Some(Total::Variance(false, true)); }
+    if same(name, "STDDEV") { return Some(Total::Variance(false, true)); }
+    if same(name, "STDDEV_POP") { return Some(Total::Variance(true, true)); }
+    if same(name, "STRING_AGG") { return Some(Total::Joined); }
+    if same(name, "GROUP_CONCAT") { return Some(Total::Joined); }
     None
 }
 
@@ -921,15 +931,43 @@ fn aggregate(tokens: &[Lexeme], depth: usize, total: Total, at: usize, from: Dra
     if is_mark(tokens, from.at, Mark::Star) {
         let end = want_mark(tokens, next(tokens, from.at), Mark::Close, Wanted::Close)?;
         return match total {
-            Total::Count => filtered(tokens, depth, Total::Rows, false, Vec::new(), at, moved(from, end)),
+            Total::Count => filtered(tokens, depth, Total::Rows, String::new(), false, Vec::new(), at, moved(from, end)),
             _ => Err(fail(tokens, from.at, Problem::Expected(Wanted::Expression))),
         };
     }
     let distinct = is_key(tokens, from.at, Key::Distinct);
     let start = skip_key(tokens, from.at, Key::Distinct);
     let (draft, input) = plain(tokens, depth, moved(from, start))?;
-    let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
-    filtered(tokens, depth, total, distinct, input, at, moved(draft, end))
+    let (place, (total, mark)) = detail(tokens, total, at, draft.at)?;
+    let end = want_mark(tokens, place, Mark::Close, Wanted::Close)?;
+    filtered(tokens, depth, total, mark, distinct, input, at, moved(draft, end))
+}
+
+/// An aggregate's second argument: a quantile's share, or what stands between joined texts.
+fn detail(tokens: &[Lexeme], total: Total, at: usize, place: usize) -> Result<(usize, (Total, String)), Error>
+    ensures { result ≡ specs.parse_detail tokens.now total at place }
+{
+    let one = next(tokens, place);
+    let more = is_mark(tokens, place, Mark::Comma);
+    match total {
+        Total::Quantile(_) => {
+            if !more { return Err(Error { at, problem: Problem::Arguments }); }
+            let share = match token(tokens, one) {
+                Token::Float(it) => *it,
+                Token::Int(it) => crate::cells::rounded(*it),
+                _ => return Err(fail(tokens, one, Problem::WrongKind)),
+            };
+            if share >= 0.0 && share <= 1.0 { Ok((next(tokens, one), (Total::Quantile(share), String::new()))) } else { Err(fail(tokens, one, Problem::Limit)) }
+        }
+        Total::Joined => {
+            if !more { return Ok((place, (total, ",".to_string()))); }
+            match token(tokens, one) {
+                Token::Text(it) => Ok((next(tokens, one), (total, it.clone()))),
+                _ => Err(fail(tokens, one, Problem::WrongKind)),
+            }
+        }
+        _ => Ok((place, (total, String::new()))),
+    }
 }
 
 /// GROUPING's key.
@@ -938,22 +976,22 @@ fn indicator(tokens: &[Lexeme], depth: usize, at: usize, from: Draft) -> Result<
 {
     let (draft, input) = plain(tokens, depth, from)?;
     let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
-    Ok(summed(moved(draft, end), Summary { total: Total::Grouping, distinct: false, input, filter: Vec::new(), at }))
+    Ok(summed(moved(draft, end), Summary { total: Total::Grouping, distinct: false, mark: String::new(), input, filter: Vec::new(), at }))
 }
 
 /// An aggregate's optional FILTER (WHERE …).
-fn filtered(tokens: &[Lexeme], depth: usize, total: Total, distinct: bool, input: Vec<Step>, at: usize, from: Draft)
+fn filtered(tokens: &[Lexeme], depth: usize, total: Total, mark: String, distinct: bool, input: Vec<Step>, at: usize, from: Draft)
     -> Result<Draft, Error>
-    ensures { result ≡ specs.parse_filtered tokens.now (specs.readers tokens.now depth) total distinct input at from }
+    ensures { result ≡ specs.parse_filtered tokens.now (specs.readers tokens.now depth) total mark distinct input at from }
 {
     let one = next(tokens, from.at);
     if !is_key(tokens, from.at, Key::Filter) || !is_mark(tokens, one, Mark::Open) {
-        return Ok(summed(from, Summary { total, distinct, input, filter: Vec::new(), at }));
+        return Ok(summed(from, Summary { total, distinct, mark, input, filter: Vec::new(), at }));
     }
     let start = want_key(tokens, next(tokens, one), Key::Where, Wanted::Expression)?;
     let (draft, filter) = plain(tokens, depth, moved(from, start))?;
     let end = want_mark(tokens, draft.at, Mark::Close, Wanted::Close)?;
-    Ok(summed(moved(draft, end), Summary { total, distinct, input, filter, at }))
+    Ok(summed(moved(draft, end), Summary { total, distinct, mark, input, filter, at }))
 }
 
 fn summed(draft: Draft, summary: Summary) -> Draft
@@ -1464,6 +1502,7 @@ fn window_total(tokens: &[Lexeme], mut draft: Draft, steps: &[Step], at: usize)
     let Op::Summary(index) = &steps[0].op else { return Err(bad); };
     let Some(summary) = pick(&draft.summaries, *index) else { return Err(bad); };
     if summary.distinct || !summary.filter.is_empty() { return Err(bad); }
+    if let Total::Joined = summary.total { return Err(bad); }
     let which = WindowFn::Aggregate(summary.total, Bound::Current, Bound::Current);
     let mut args = vec![Step { op: Op::Divider, at }];
     let mut input = crate::binder::copied(&summary.input);

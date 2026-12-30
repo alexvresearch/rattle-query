@@ -504,7 +504,7 @@ fn bound_summary(summary: &Summary, scope: Scope<'_>) -> Result<Summary, Error>
 {
     let input = bind_input(&summary.input, scope, summary.at)?;
     let filter = condition(&summary.filter, scope)?;
-    Ok(Summary { total: summary.total, distinct: summary.distinct, input, filter, at: summary.at })
+    Ok(Summary { total: summary.total, distinct: summary.distinct, mark: summary.mark.clone(), input, filter, at: summary.at })
 }
 
 fn input_kind(steps: &[Step], scope: Scope<'_>) -> Result<Option<Kind>, Error>
@@ -1142,7 +1142,7 @@ fn projected<'a>(steps: &'a [Step], scope: Scope<'a>, rows: &'a Rows) -> Result<
                     return Ok(unnamed(Kind::Int, cells));
                 }
                 WindowFn::Aggregate(op, first, last) => {
-                    let summary = Summary { total: op, distinct: false, input: copied(args), filter: Vec::new(), at: header.at };
+                    let summary = Summary { total: op, distinct: false, mark: String::new(), input: copied(args), filter: Vec::new(), at: header.at };
                     let kind = total_kind(&summary, input_kind(args, scope)?)?;
                     let env = Env { places: scope.places, picks: &rows.picks, right: None, done: scope.done };
                     let calc = WindowValue::Frame(&summary, env, kind, first, last);
@@ -1581,7 +1581,7 @@ fn resummed(summaries: &[Summary], list: &[Vec<Step>]) -> Vec<Summary>
     for summary in summaries {
         let input = match pick(list, index) { Some(steps) => copied(steps), None => Vec::new() };
         let filter = match pick(after(list, count), index) { Some(steps) => copied(steps), None => Vec::new() };
-        output.push(Summary { total: summary.total, distinct: summary.distinct, input, filter, at: summary.at });
+        output.push(Summary { total: summary.total, distinct: summary.distinct, mark: summary.mark.clone(), input, filter, at: summary.at });
         index += 1;
     }
     output

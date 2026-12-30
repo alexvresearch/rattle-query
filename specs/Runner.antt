@@ -316,7 +316,7 @@ cell_or_null cells row = elim (get_elem? cells row) [ Some cell ↦ cell | None 
 abbrev pub bound_summary : syntax-Summary → binder-Scope → Parsed syntax-Summary
 bound_summary summary scope =
   then_ok (bind_input summary.input scope summary.at) (λ input. then_ok (condition summary.filter scope) (λ filter.
-    Ok (record { total = summary.total; distinct = summary.distinct; input = input; filter = filter; at = summary.at })))
+    Ok (record { total = summary.total; distinct = summary.distinct; mark = summary.mark; input = input; filter = filter; at = summary.at })))
 
 abbrev pub totals : syntax-Summary → rows-Env → Groups → Kind → Parsed (List Cell)
 totals summary env groups kind = each (λ group. then_ok (total summary env group) (λ cell. Ok (settle cell kind))) groups
@@ -683,7 +683,7 @@ shifted_column args ahead scope rows order direction parts blank =
 abbrev pub frame_column : syntax-Total → ℕ → syntax-Bound → syntax-Bound → Steps → binder-Scope → runner-Rows →
   List (List Cell) → List keys-Direction → Groups → List Cell → Parsed Column-Type
 frame_column op at first last args scope rows order direction parts blank =
-  let summary : syntax-Summary = record { total = op; distinct = false; input = args; filter = []; at = at } in
+  let summary : syntax-Summary = record { total = op; distinct = false; mark = []; input = args; filter = []; at = at } in
   let env = env_of scope.places.now scope.done.now rows in
   then_ok (input_kind args scope) (λ input.
   then_ok (total_kind summary input) (λ kind.
@@ -963,7 +963,7 @@ summary_steps summaries scope = then_ok (summary_parts summaries scope) (λ part
 abbrev pub resummed : List Steps → ℕ → ℕ → List syntax-Summary → List syntax-Summary
 resummed _ _ _ [] = []
 resummed list count index (summary ∷ rest) =
-  record { total = summary.total; distinct = summary.distinct; input = steps_at list index; filter = steps_at (drop count list) index; at = summary.at }
+  record { total = summary.total; distinct = summary.distinct; mark = summary.mark; input = steps_at list index; filter = steps_at (drop count list) index; at = summary.at }
     ∷ resummed list count (index + 1) rest
 
 -- Settle the keys and aggregates that wait for a row, then group.

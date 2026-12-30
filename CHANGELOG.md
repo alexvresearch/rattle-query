@@ -4,6 +4,8 @@
 
 - [`TRY_CAST`](docs/README.md) gives `NULL` for text or a number that doesn't fit, where `CAST` is an error.
 - [`GROUP BY CUBE`](docs/README.md#subtotals) groups by every choice of its keys.
+- [`MEDIAN`, `QUANTILE_CONT`, `VAR_SAMP`, `VAR_POP`, `STDDEV_SAMP`, `STDDEV_POP` and `STRING_AGG`](docs/README.md#aggregates),
+  with the names `VARIANCE`, `STDDEV` and `GROUP_CONCAT` too.
 
 ## 0.3.0
 

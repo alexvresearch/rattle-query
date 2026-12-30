@@ -6,7 +6,9 @@ from Rattle.query.types use
     parser-Title, syntax-Function, syntax-Item, syntax-Recursion, syntax-JoinKind, syntax-Label, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking,
     syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary, syntax-Bound, syntax-WindowFn
 from Rattle.query.specs.Binder use has_name, only
-from Rattle.query.specs.Cells use cast
+from Rattle.query.specs.Cells use cast, rounded
+from Rattle.core.specs.Numbers.F64 use zero as float_zero
+from RattleIeee.Compare use le
 from Rattle.query.specs.Dates use field_named
 from Rattle.query.specs.Decimals use read_decimal
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
@@ -306,7 +308,17 @@ total_named name =
   cond (same name [ 77, 65, 88 ]) (Some syntax-Total.Max) (  -- MAX
   cond (same name [ 66, 79, 79, 76, 95, 65, 78, 68 ]) (Some syntax-Total.BoolAnd) (  -- BOOL_AND
   cond (same name [ 66, 79, 79, 76, 95, 79, 82 ]) (Some syntax-Total.BoolOr) (  -- BOOL_OR
-  None)))))))
+  cond (same name [ 77, 69, 68, 73, 65, 78 ]) (Some syntax-Total.Median) (  -- MEDIAN
+  cond (same name [ 81, 85, 65, 78, 84, 73, 76, 69, 95, 67, 79, 78, 84 ]) (Some (syntax-Total.Quantile float_zero)) (  -- QUANTILE_CONT
+  cond (same name [ 86, 65, 82, 95, 83, 65, 77, 80 ]) (Some (syntax-Total.Variance false false)) (  -- VAR_SAMP
+  cond (same name [ 86, 65, 82, 73, 65, 78, 67, 69 ]) (Some (syntax-Total.Variance false false)) (  -- VARIANCE
+  cond (same name [ 86, 65, 82, 95, 80, 79, 80 ]) (Some (syntax-Total.Variance true false)) (  -- VAR_POP
+  cond (same name [ 83, 84, 68, 68, 69, 86, 95, 83, 65, 77, 80 ]) (Some (syntax-Total.Variance false true)) (  -- STDDEV_SAMP
+  cond (same name [ 83, 84, 68, 68, 69, 86 ]) (Some (syntax-Total.Variance false true)) (  -- STDDEV
+  cond (same name [ 83, 84, 68, 68, 69, 86, 95, 80, 79, 80 ]) (Some (syntax-Total.Variance true true)) (  -- STDDEV_POP
+  cond (same name [ 83, 84, 82, 73, 78, 71, 95, 65, 71, 71 ]) (Some syntax-Total.Joined) (  -- STRING_AGG
+  cond (same name [ 71, 82, 79, 85, 80, 95, 67, 79, 78, 67, 65, 84 ]) (Some syntax-Total.Joined) (  -- GROUP_CONCAT
+  None)))))))))))))))))
 
 abbrev pub function_named : Text → Option syntax-Function
 function_named name =
@@ -524,38 +536,60 @@ abbrev pub summed : Draft → syntax-Summary → Draft
 summed draft summary =
   pushed (given_summaries draft (draft.summaries ++ [ summary ])) (syntax-Op.Summary (length draft.summaries)) summary.at
 
-abbrev pub summary_with : syntax-Total → Bool → Steps → Steps → ℕ → syntax-Summary
-summary_with total distinct input filter at = record { total = total; distinct = distinct; input = input; filter = filter; at = at }
+abbrev pub summary_with : syntax-Total → Text → Bool → Steps → Steps → ℕ → syntax-Summary
+summary_with total mark distinct input filter at = record { total = total; distinct = distinct; mark = mark; input = input; filter = filter; at = at }
 
 -- An aggregate's optional FILTER (WHERE …).
-abbrev pub parse_filtered : Tokens → Readers → syntax-Total → Bool → Steps → ℕ → Draft → Parsed Draft
-parse_filtered tokens read total distinct input at draft =
+abbrev pub parse_filtered : Tokens → Readers → syntax-Total → Text → Bool → Steps → ℕ → Draft → Parsed Draft
+parse_filtered tokens read total mark distinct input at draft =
   let one = next_at tokens draft.at in
   cond (is_key tokens draft.at lexer-Key.Filter && is_mark tokens one lexer-Mark.Open)
     (then_ok (want_key tokens (next_at tokens one) lexer-Key.Where Wanted.Expression) (λ start.
      then_ok (parse_plain tokens read (moved draft start)) (λ filter.
      then_ok (want_close tokens filter.0.at) (λ end.
-       Ok (summed (moved filter.0 end) (summary_with total distinct input filter.1 at))))))
-    (Ok (summed draft (summary_with total distinct input [] at)))
+       Ok (summed (moved filter.0 end) (summary_with total mark distinct input filter.1 at))))))
+    (Ok (summed draft (summary_with total mark distinct input [] at)))
 
 abbrev pub is_count : syntax-Total → Bool
 is_count syntax-Total.Count = true
 is_count _ = false
 
+-- An aggregate's second argument: a quantile's share, or what stands between joined texts.
+abbrev pub parse_detail : Tokens → syntax-Total → ℕ → ℕ → Parsed (ℕ × (syntax-Total × Text))
+parse_detail tokens total at place =
+  let one = next_at tokens place in
+  let more = is_mark tokens place lexer-Mark.Comma in
+  elim total [
+      syntax-Total.Quantile _ ↦ cond more
+        (then_ok (elim (token_at tokens one) [
+            lexer-Token.Float it ↦ Ok it
+          | lexer-Token.Int it ↦ Ok (rounded it)
+          | _ ↦ Err (mistake tokens one Problem.WrongKind) ]) (λ share.
+          cond (le float_zero share && le share (rounded (pos 1)))
+            (Ok (next_at tokens one, (syntax-Total.Quantile share, []))) (Err (mistake tokens one Problem.Limit))))
+        (Err (record { at = at; problem = Problem.Arguments }))
+    | syntax-Total.Joined ↦ cond more
+        (elim (token_at tokens one) [
+            lexer-Token.Text it ↦ Ok (next_at tokens one, (syntax-Total.Joined, it))
+          | _ ↦ Err (mistake tokens one Problem.WrongKind) ])
+        (Ok (place, (syntax-Total.Joined, [ 44 ])))
+    | other ↦ Ok (place, (other, [])) ]
+
 -- After an aggregate's opening parenthesis.
 abbrev pub parse_aggregate : Tokens → Readers → syntax-Total → ℕ → Draft → Parsed Draft
 parse_aggregate tokens read total at draft = cond (is_mark tokens draft.at lexer-Mark.Star)
   (then_ok (want_close tokens (next_at tokens draft.at)) (λ end.
-    cond (is_count total) (parse_filtered tokens read syntax-Total.Rows false [] at (moved draft end)) (expected tokens draft.at Wanted.Expression)))
+    cond (is_count total) (parse_filtered tokens read syntax-Total.Rows [] false [] at (moved draft end)) (expected tokens draft.at Wanted.Expression)))
   (then_ok (parse_plain tokens read (moved draft (skip_key tokens draft.at lexer-Key.Distinct))) (λ input.
-    then_ok (want_close tokens input.0.at) (λ end.
-      parse_filtered tokens read total (is_key tokens draft.at lexer-Key.Distinct) input.1 at (moved input.0 end))))
+    then_ok (parse_detail tokens total at input.0.at) (λ more.
+    then_ok (want_close tokens more.0) (λ end.
+      parse_filtered tokens read more.1.0 more.1.1 (is_key tokens draft.at lexer-Key.Distinct) input.1 at (moved input.0 end)))))
 
 -- GROUPING's key.
 abbrev pub parse_indicator : Tokens → Readers → ℕ → Draft → Parsed Draft
 parse_indicator tokens read at draft = then_ok (parse_plain tokens read draft) (λ input.
   then_ok (want_close tokens input.0.at) (λ end.
-    Ok (summed (moved input.0 end) (summary_with syntax-Total.Grouping false input.1 [] at))))
+    Ok (summed (moved input.0 end) (summary_with syntax-Total.Grouping [] false input.1 [] at))))
 
 abbrev pub parse_applied : Tokens → Readers → syntax-Function → ℕ → Draft → Parsed Draft
 parse_applied tokens read function at draft = then_ok (parse_list tokens read draft) (λ inside.
@@ -808,6 +842,10 @@ window_args tokens read which at draft = elim which [
     syntax-WindowFn.Ranking _ ↦ Ok (draft, [])
   | _ ↦ shift_args tokens read at draft ]
 
+abbrev pub is_joined : syntax-Total → Bool
+is_joined syntax-Total.Joined = true
+is_joined _ = false
+
 abbrev pub window_total : Tokens → Draft → Steps → ℕ → Parsed (Draft × (syntax-WindowFn × Steps))
 window_total tokens draft steps at =
   let bad = mistake tokens draft.at Problem.WindowSyntax in
@@ -817,7 +855,7 @@ window_total tokens draft steps at =
       | Some it ↦ elim it.op [
           syntax-Op.Summary index ↦ elim (get_elem? draft.summaries index) [
               None ↦ Err bad
-            | Some summary ↦ cond (summary.distinct || not (eqb (length summary.filter) 0)) (Err bad)
+            | Some summary ↦ cond (summary.distinct || not (eqb (length summary.filter) 0) || is_joined summary.total) (Err bad)
                 (Ok (given_summaries draft (take index draft.summaries), (syntax-WindowFn.Aggregate summary.total syntax-Bound.Current syntax-Bound.Current,
                   only syntax-Op.Divider at ++ summary.input))) ]
         | _ ↦ Err bad ] ])

@@ -90,7 +90,7 @@ Positive and negative infinity remain numbers.
 | `ColumnCount` | A subquery, `WITH` column list, set operation or [`VALUES` row](docs/README.md#inline-rows) with the wrong number of columns. |
 | `RowCount` | A subquery used as one value that returned several rows. |
 | `MissingParameter` | A `?` without a value. |
-| `Limit` | A negative or noninteger limit or offset, including offsets in [`LAG` and `LEAD`](docs/README.md#previous-and-next-values). |
+| `Limit` | A quantile's share outside 0 through 1, or a negative or noninteger limit or offset, including offsets in [`LAG` and `LEAD`](docs/README.md#previous-and-next-values). |
 | `Overflow` | An integer or decimal result that doesn't fit in 64 bits, a scale above 18, or a date outside the years 1 through 9999. |
 | `Cast` | Text or a number that doesn't fit the kind it is cast to, such as `DATE '2023-02-29'`, or a decimal that would lose digits. |
 | `TooManyRows` | More pairs in a join, or rows in an intermediate result, than the [limits](docs/README.md#limits) allow. |

@@ -432,6 +432,18 @@ summary-all_ints = record {
   loop-item = λ now. specs.all_ints now.item-iterator ≡ specs.all_ints now.items.now;
 }
 
+abbrev pub summary-spread : goal.summary-spread-given {0}
+summary-spread = record {
+  loop-item = λ now. specs.spread_from now.sum now.squares now.item-iterator now.middle ≡ specs.spread now.items.now now.middle;
+}
+
+abbrev pub summary-joined : goal.summary-joined-given {0}
+summary-joined = record {
+  loop-item = λ now. cond now.first
+    ((now.bytes ≡ []) × (now.item-iterator ≡ now.items.now))
+    (Cell.Text (specs.spelling (now.bytes ++ specs.trailing now.item-iterator now.mark.now)) ≡ specs.joined_texts now.items.now now.mark.now);
+}
+
 abbrev pub summary-extreme : goal.summary-extreme-given {0}
 summary-extreme = record {
   loop-item = λ now. specs.extreme_item_from now.wanted now.best now.item-iterator ≡ specs.extreme_item now.args.items now.wanted;
@@ -1503,7 +1515,7 @@ abbrev pub parser-cases-size : goal.parser-cases-size-type
 parser-cases-size = λ _ depth _ _. depth * 16 + 3
 
 abbrev pub parser-filtered-size : goal.parser-filtered-size-type
-parser-filtered-size = λ _ depth _ _ _ _ _. depth * 16 + 3
+parser-filtered-size = λ _ depth _ _ _ _ _ _. depth * 16 + 3
 
 abbrev pub parser-clause-size : goal.parser-clause-size-type
 parser-clause-size = λ _ depth _ _. depth * 16 + 3

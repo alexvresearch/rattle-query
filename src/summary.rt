@@ -1,16 +1,19 @@
 //! Aggregates over the rows of a group.
 
-use crate::cells::{Item, compare, known, maybe, owned, real, rounded};
+use crate::cells::{Item, compare, known, maybe, owned, real, rounded, truncated};
 use crate::functions::is_beyond;
-use crate::keys::{Direction, Rank, firsts, rank};
+use crate::keys::{Direction, Rank, firsts, rank, sorted};
 use crate::rows::{Env, holds, not_null, value};
-use crate::lexer::{go, pick};
+use crate::lexer::{go, pick, spelling};
 use crate::syntax::{Summary, Total};
 use crate::{Cell, Error, Problem};
 use std::cmp::Ordering;
 use std::num::MaybeNan;
 use std::num::casts::FloatCast;
 
+ghost { from Prim.Native.Nat use ◌<◌ };
+ghost { from RattleIntegers.Integer use leb_ℤ, pos };
+ghost { from native.List use length };
 ghost { from std.Path use ◌≡◌ };
 
 /// The rows that pass the aggregate's own filter.
@@ -136,6 +139,115 @@ fn average(items: &[Item<'_>]) -> Result<Cell, Problem>
     if !all_ints(items) { return Ok(real(float_sum(items) / count)); }
     let exact: MaybeNan<f64> = FloatCast::cast(whole_sum(items)?);
     Ok(real(exact / count))
+}
+
+/// A number as a float. The binder lets no other kind through.
+fn number(item: &Item<'_>) -> MaybeNan<f64>
+    ensures { result ≡ specs.float_in item.now }
+{
+    match known(item) {
+        Ok(Cell::Float(it)) => maybe(*it),
+        Ok(Cell::Int(it)) => maybe(rounded(*it)),
+        _ => maybe(0.0),
+    }
+}
+
+/// The number at a place in the order.
+fn number_at(items: &[Item<'_>], order: &[usize], place: usize) -> MaybeNan<f64>
+    ensures { result ≡ specs.number_at items.now order.now place }
+{
+    match pick(order, place) {
+        Some(row) => match pick(items, *row) { Some(item) => number(item), None => maybe(0.0) },
+        None => maybe(0.0),
+    }
+}
+
+/// The number so many places from the least, on a line between its two neighbors.
+fn between_places(items: &[Item<'_>], order: &[usize], place: MaybeNan<f64>, whole: i64) -> Cell
+    requires some { 0 < length items.now }
+    requires natural { leb_ℤ (pos 0) whole ≡ true }
+    ensures { result ≡ specs.between_places items.now order.now place whole }
+{
+    let index = whole as usize;
+    let low = number_at(items, order, index);
+    let rest = place - maybe(rounded(whole));
+    if index >= items.len() - 1 || rest == maybe(0.0) { return real(low); }
+    let high = number_at(items, order, index + 1);
+    // Two equal infinities have no distance.
+    if low == high { return real(low); }
+    real(low + (high - low) * rest)
+}
+
+/// The same for a place that may not be a number.
+fn at_place(items: &[Item<'_>], order: &[usize], place: MaybeNan<f64>) -> Cell
+    requires { 0 < length items.now }
+    ensures { result ≡ specs.at_place items.now order.now place }
+{
+    let Cell::Float(exact) = real(place) else { return Cell::Null; };
+    match truncated(exact) {
+        Some(whole) => if whole < 0 { Cell::Null } else { between_places(items, order, place, whole) },
+        None => Cell::Null,
+    }
+}
+
+/// The number this share of the way from the least to the greatest.
+fn quantile(items: &[Item<'_>], share: MaybeNan<f64>) -> Result<Cell, Error>
+    ensures { result ≡ specs.quantile items.now share }
+{
+    if items.is_empty() { return Ok(Cell::Null); }
+    let keys = ranks(items)?;
+    let order = sorted(keys);
+    let last: MaybeNan<f64> = FloatCast::cast(items.len() - 1);
+    Ok(at_place(items, &order, share * last))
+}
+
+fn half() -> MaybeNan<f64>
+    ensures { result ≡ specs.half }
+{
+    maybe(rounded(1)) / maybe(rounded(2))
+}
+
+/// The sums of the distances from a middle, and of their squares.
+fn spread(items: &[Item<'_>], middle: MaybeNan<f64>) -> (MaybeNan<f64>, MaybeNan<f64>)
+    ensures { result ≡ specs.spread items.now middle }
+{
+    let mut sum: MaybeNan<f64> = maybe(0.0);
+    let mut squares: MaybeNan<f64> = maybe(0.0);
+    for item in items {
+        let away = number(item) - middle;
+        sum = sum + away;
+        squares = squares + away * away;
+    }
+    (sum, squares)
+}
+
+/// The mean square distance from the average, or its root. A sample divides by one less than its size.
+fn variance(items: &[Item<'_>], whole: bool, root: bool) -> Result<Cell, Problem>
+    ensures { result ≡ specs.variance items.now whole root }
+{
+    if items.is_empty() || (items.len() == 1 && !whole) { return Ok(Cell::Null); }
+    let count: MaybeNan<f64> = FloatCast::cast(items.len());
+    let total: MaybeNan<f64> = if all_ints(items) { FloatCast::cast(whole_sum(items)?) } else { float_sum(items) };
+    // The first sum is zero but for rounding in the average, which it corrects.
+    let (sum, squares) = spread(items, total / count);
+    let less: MaybeNan<f64> = if whole { count } else { FloatCast::cast(items.len() - 1) };
+    let mean = (squares - sum * sum / count) / less;
+    Ok(real(if root { mean.sqrt() } else { mean }))
+}
+
+/// The texts one after the other, with a mark between them.
+fn joined(items: &[Item<'_>], mark: &str) -> Cell
+    ensures { result ≡ specs.joined_texts items.now mark.now }
+{
+    if items.is_empty() { return Cell::Null; }
+    let mut bytes = Vec::new();
+    let mut first = true;
+    for item in items {
+        if !first { bytes.extend_from_slice(mark.as_bytes()); }
+        first = false;
+        if let Ok(Cell::Text(it)) = known(item) { bytes.extend_from_slice(it.as_bytes()); }
+    }
+    Cell::Text(spelling(&bytes))
 }
 
 /// The least or greatest value, and the first of equals.
@@ -267,7 +379,10 @@ pub(crate) fn finished(summary: &Summary, tally: &Tally) -> Result<Cell, Error>
 pub(crate) fn tallies(summary: &Summary) -> bool
     ensures { result ≡ specs.tallies summary.now }
 {
-    let counts = match summary.total { Total::Rows => false, _ => true };
+    let counts = match summary.total {
+        Total::Rows | Total::Median | Total::Quantile(_) | Total::Variance(_, _) | Total::Joined => false,
+        _ => true,
+    };
     counts && !summary.distinct && summary.filter.is_empty()
 }
 
@@ -303,6 +418,10 @@ fn total_of<'a>(summary: &'a Summary, env: Env<'a>, rows: &[usize]) -> Result<Ce
         // False sorts before true, and an empty input has no extreme.
         Total::BoolAnd => extreme(items, Ordering::Less),
         Total::BoolOr => extreme(items, Ordering::Greater),
+        Total::Median => quantile(&items, half()),
+        Total::Quantile(share) => quantile(&items, maybe(share)),
+        Total::Variance(whole, root) => placed(variance(&items, whole, root), summary.at),
+        Total::Joined => Ok(joined(&items, summary.mark.as_str())),
         _ => Ok(Cell::Int(items.len() as i64)),
     }
 }

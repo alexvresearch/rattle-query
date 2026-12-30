@@ -1,0 +1,121 @@
+//! Medians, quantiles, variances and joined text. The expected numbers come from exact fractions.
+use query::{query, Cell, Column, Table};
+
+fn answer(tables: &[Table], sql: &str) -> String {
+    match query(sql, tables, &[]) {
+        Err(error) => format!("{:?} at {}", error.problem, error.at),
+        Ok(table) => {
+            let mut out = String::new();
+            for row in 0..table.len() {
+                if row > 0 { out.push_str("; "); }
+                out.push_str(table.line(row).as_str());
+            }
+            out
+        }
+    }
+}
+
+fn check(tables: &[Table], sql: &str, expected: &str) {
+    let got = answer(tables, sql);
+    if got.as_str() != expected { println!("{sql}\n  gives {got}\n  not   {expected}"); panic!("a wrong answer"); }
+}
+
+/// Checks one number to a few units in its last place.
+fn near(tables: &[Table], what: &str, column: &str, expected: f64) {
+    let table = query(format!("SELECT {what} FROM {column}").as_str(), tables, &[]).unwrap();
+    let Cell::Float(got) = table.columns[0].cells[0] else { panic!("no number") };
+    let gap = if got > expected { got - expected } else { expected - got };
+    let size = if expected < 0.0 { -expected } else { expected };
+    if gap > size * 1e-13 { println!("{what} gives {got:?}, not {expected:?}"); panic!("a wrong number"); }
+}
+
+fn main() {
+    let tables = [
+        Table::new("i", vec![Column::ints("i", vec![Some(275), Some(-477), Some(519), Some(-266), Some(628), Some(414), Some(930), Some(723), Some(515), Some(335), Some(888), Some(85), Some(-941), Some(721), Some(-47), Some(589), Some(931), Some(-490), Some(329), Some(-894), Some(845), Some(-679), Some(-769), Some(-239), Some(-40), Some(778), Some(-496), Some(-221), Some(113), Some(-792), Some(175), Some(-490), Some(-974), Some(497), Some(-557), Some(-165), Some(-428), Some(-628), Some(876), Some(776), Some(568)])]),
+        Table::new("f", vec![Column::floats("f", vec![Some(0.01673247739041228), Some(-133.4790979213162), Some(0.23380282336502578), Some(-0.029787016535695845), Some(-0.04865234100585854), Some(0.8521525202609995), Some(7.4688931852416225), Some(0.07638164128194434), Some(0.34706816264497276), Some(-0.08199759774527556), Some(85.98771747806346), Some(0.585466774246413), Some(0.19788805394729422), Some(0.16574326739964285), Some(61.63092092335498), Some(403.36951020404507), Some(5.135210994572294), Some(-2.2077305933870743), Some(68.2221689576485), Some(0.5357037691693881), Some(0.2774620634842366), Some(-0.023159888455705206), Some(8.390645720046313), Some(0.07138570672657556), Some(35.8879135141417), Some(139.4213710102326), Some(70.94809145547006), Some(-0.24392745756127018), Some(0.4484556372926822), Some(-0.15717533151147), Some(81.55863835170253), Some(1.132581756636144), Some(7.71253310364799), Some(0.06307236176387944), Some(4.077160455143277), Some(0.07316331830250962), Some(0.02195720220726743), Some(-49.81992834144356), Some(0.4329930457111491), Some(107.95143195101353)])]),
+        // Large numbers close together, whose squares would lose every digit that matters.
+        Table::new("n", vec![Column::floats("n", vec![Some(1000000000.0920733), Some(1000000000.6859658), Some(1000000000.3061711), Some(1000000000.7987736), Some(1000000000.6268058), Some(1000000000.721135), Some(1000000000.3093035), Some(1000000000.4837937), Some(1000000000.7201288), Some(1000000000.0809582), Some(1000000000.6006492), Some(1000000000.9236069), Some(1000000000.0318265), Some(1000000000.7405585), Some(1000000000.3438329), Some(1000000000.2502089), Some(1000000000.6509664), Some(1000000000.145629), Some(1000000000.9790506), Some(1000000000.6383244), Some(1000000000.8016645), Some(1000000000.3341852), Some(1000000000.2070599), Some(1000000000.9813005), Some(1000000000.5640476), Some(1000000000.132777), Some(1000000000.896496), Some(1000000000.4138224), Some(1000000000.1688209), Some(1000000000.3729976)])]),
+        Table::new("s", vec![
+            Column::texts("team", vec![Some("a".to_string()), Some("b".to_string()), Some("a".to_string()), Some("a".to_string()), Some("c".to_string()), Some("a".to_string())]),
+            Column::texts("name", vec![Some("Ada".to_string()), Some("Bo".to_string()), Some("Cy".to_string()), None, None, Some("Ada".to_string())]),
+            Column::ints("score", vec![Some(1), Some(5), Some(3), None, None, Some(9)]),
+        ]),
+    ];
+    let t = &tables[..];
+    near(t, "QUANTILE_CONT(i, 0.0)", "i", -974.0);
+    near(t, "QUANTILE_CONT(i, 0.1)", "i", -769.0);
+    near(t, "QUANTILE_CONT(i, 0.25)", "i", -490.0);
+    near(t, "QUANTILE_CONT(i, 0.5)", "i", 113.0);
+    near(t, "QUANTILE_CONT(i, 0.75)", "i", 589.0);
+    near(t, "QUANTILE_CONT(i, 0.9)", "i", 845.0);
+    near(t, "QUANTILE_CONT(i, 0.99)", "i", 930.6);
+    near(t, "QUANTILE_CONT(i, 1.0)", "i", 931.0);
+    near(t, "MEDIAN(i)", "i", 113.0);
+    near(t, "VAR_POP(i)", "i", 360246.46638905414);
+    near(t, "VAR_SAMP(i)", "i", 369252.6280487805);
+    near(t, "VARIANCE(i)", "i", 369252.6280487805);
+    near(t, "STDDEV_POP(i)", "i", 600.205353515823);
+    near(t, "STDDEV_SAMP(i)", "i", 607.661606528486);
+    near(t, "STDDEV(i)", "i", 607.661606528486);
+    near(t, "QUANTILE_CONT(f, 0.0)", "f", -133.4790979213162);
+    near(t, "QUANTILE_CONT(f, 0.1)", "f", -0.16585054411645);
+    near(t, "QUANTILE_CONT(f, 0.25)", "f", 0.020651021003053643);
+    near(t, "QUANTILE_CONT(f, 0.5)", "f", 0.3900306041780609);
+    near(t, "QUANTILE_CONT(f, 0.75)", "f", 7.882061257747571);
+    near(t, "QUANTILE_CONT(f, 0.9)", "f", 82.00154626433863);
+    near(t, "QUANTILE_CONT(f, 0.99)", "f", 300.4297359184581);
+    near(t, "QUANTILE_CONT(f, 1.0)", "f", 403.36951020404507);
+    near(t, "MEDIAN(f)", "f", 0.3900306041780609);
+    near(t, "VAR_POP(f)", "f", 5564.474335433686);
+    near(t, "VAR_SAMP(f)", "f", 5707.15316454737);
+    near(t, "VARIANCE(f)", "f", 5707.15316454737);
+    near(t, "STDDEV_POP(f)", "f", 74.59540425142615);
+    near(t, "STDDEV_SAMP(f)", "f", 75.54570248893957);
+    near(t, "STDDEV(f)", "f", 75.54570248893957);
+    near(t, "QUANTILE_CONT(n, 0.0)", "n", 1000000000.0318265);
+    near(t, "QUANTILE_CONT(n, 0.1)", "n", 1000000000.1287066);
+    near(t, "QUANTILE_CONT(n, 0.25)", "n", 1000000000.2641994);
+    near(t, "QUANTILE_CONT(n, 0.5)", "n", 1000000000.5239207);
+    near(t, "QUANTILE_CONT(n, 0.75)", "n", 1000000000.7208835);
+    near(t, "QUANTILE_CONT(n, 0.9)", "n", 1000000000.8992071);
+    near(t, "QUANTILE_CONT(n, 0.99)", "n", 1000000000.980648);
+    near(t, "QUANTILE_CONT(n, 1.0)", "n", 1000000000.9813005);
+    near(t, "MEDIAN(n)", "n", 1000000000.5239207);
+    near(t, "VAR_POP(n)", "n", 0.08230825454349365);
+    near(t, "VAR_SAMP(n)", "n", 0.08514647021740723);
+    near(t, "VARIANCE(n)", "n", 0.08514647021740723);
+    near(t, "STDDEV_POP(n)", "n", 0.2868941521598055);
+    near(t, "STDDEV_SAMP(n)", "n", 0.29179868097269945);
+    near(t, "STDDEV(n)", "n", 0.29179868097269945);
+
+    // The cases of the parity plan: 1, 3, 9 and a null.
+    check(t, "WITH v AS (SELECT 1 AS x UNION ALL SELECT 3 UNION ALL SELECT 9 UNION ALL SELECT CAST(NULL AS INTEGER)) SELECT QUANTILE_CONT(x, 0.75), MEDIAN(x), QUANTILE_CONT(x, 0), QUANTILE_CONT(x, 1) FROM v", "6  3  1  9");
+    // Groups, with none or one value.
+    check(t, "SELECT team, MEDIAN(score), VAR_SAMP(score), VAR_POP(score), STDDEV_POP(score) FROM s GROUP BY team ORDER BY team",
+        "a  3  17.333333333333336  11.555555555555557  3.39934634239519; b  5  NULL  0  0; c  NULL  NULL  NULL  NULL");
+    check(t, "SELECT team, STRING_AGG(name, ', '), STRING_AGG(DISTINCT name, ''), GROUP_CONCAT(name) FROM s GROUP BY team ORDER BY team",
+        "a  Ada, Cy, Ada  AdaCy  Ada,Cy,Ada; b  Bo  Bo  Bo; c  NULL  NULL  NULL");
+    check(t, "SELECT STRING_AGG(name, '|') FILTER (WHERE score > 2), MEDIAN(DISTINCT score) FROM s", "Bo|Cy|Ada  4");
+    check(t, "SELECT STRING_AGG(name, ' · ') FROM (SELECT name FROM s WHERE name IS NOT NULL ORDER BY name DESC) AS d", "Cy · Bo · Ada · Ada");
+    check(t, "SELECT team FROM s GROUP BY team HAVING MEDIAN(score) > 2 ORDER BY STDDEV_POP(score) DESC", "a; b");
+    check(t, "SELECT MEDIAN(score), STDDEV(score), STRING_AGG(name, ',') FROM s WHERE score > 100", "NULL  NULL  NULL");
+    // Windows, over the rows so far and over a frame.
+    check(t, "SELECT i, MEDIAN(i) OVER (ORDER BY i), QUANTILE_CONT(i, 0.5) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), VAR_POP(i) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM (SELECT score AS i FROM s WHERE score IS NOT NULL) AS d",
+        "1  1  1  0; 5  3  4  1; 3  2  2  1; 9  4  7  4");
+    // Infinities at one end don't spoil the other.
+    check(t, "WITH v AS (SELECT 1.0 AS x UNION ALL SELECT 2.0 UNION ALL SELECT CAST('inf' AS REAL) UNION ALL SELECT CAST('inf' AS REAL)) SELECT QUANTILE_CONT(x, 0.2), QUANTILE_CONT(x, 0.9), MEDIAN(x), VAR_POP(x) FROM v", "1.6  inf  inf  NULL");
+
+    check(t, "SELECT MEDIAN(name) FROM s", "WrongKind at 7");
+    check(t, "SELECT STDDEV(CAST(score AS DECIMAL(5, 2))) FROM s", "WrongKind at 7");
+    check(t, "SELECT STRING_AGG(score, ',') FROM s", "WrongKind at 7");
+    check(t, "SELECT STRING_AGG(name, 1) FROM s", "WrongKind at 24");
+    check(t, "SELECT QUANTILE_CONT(score) FROM s", "Arguments at 7");
+    check(t, "SELECT QUANTILE_CONT(score, 1.5) FROM s", "Limit at 28");
+    check(t, "SELECT QUANTILE_CONT(score, score) FROM s", "WrongKind at 28");
+    check(t, "SELECT MEDIAN(score, 1) FROM s", "Expected(Close) at 19");
+    check(t, "SELECT MEDIAN(*) FROM s", "Expected(Expression) at 14");
+    check(t, "SELECT STRING_AGG(name, ',') OVER (ORDER BY score) FROM s", "WindowSyntax at 29");
+    // The names are free elsewhere.
+    check(t, "SELECT median FROM (SELECT score AS median FROM s) AS d WHERE median > 4", "5; 9");
+    println!("ok medians, quantiles, variances and joined text");
+}

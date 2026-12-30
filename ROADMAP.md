@@ -12,7 +12,7 @@ what a complete `SELECT` covers.
 | Joins | Inner, left, right, full and cross, with `ON` or `USING` | No `NATURAL` |
 | Groups | `GROUP BY`, `HAVING`, `DISTINCT`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `FILTER` | |
 | Groups | [`ROLLUP`, `CUBE`, `GROUPING SETS` and `GROUPING`](docs/README.md#subtotals) | No mix with other keys |
-| Groups | [`BOOL_AND` and `BOOL_OR`](docs/README.md#aggregates) with `DISTINCT` and `FILTER` | Boolean inputs only |
+| Groups | [Medians, quantiles, variances, joined text, `BOOL_AND` and `BOOL_OR`](docs/README.md#aggregates) with `DISTINCT` and `FILTER` | No `ORDER BY` inside an aggregate, and a quantile's share is a constant |
 | Windows | [Running and rolling aggregates](docs/README.md#running-and-rolling-totals) up to the current row, over the whole partition or over `ROWS` frames | No `DISTINCT`, `FILTER`, `RANGE` or `GROUPS` |
 | Windows | [`LAG` and `LEAD`](docs/README.md#previous-and-next-values) with per-row offsets and defaults | Same window clauses as rankings. No negative offsets |
 | Rankings | [`ROW_NUMBER`, `RANK` and `DENSE_RANK`](docs/README.md#window-rankings) | Standalone `SELECT` items. No named windows |
