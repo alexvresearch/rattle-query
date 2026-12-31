@@ -11,9 +11,9 @@ from Rattle.query.crate.proofs.Orders use same-order
 from Rattle.query.contracts {𝓁} use keys-Rank-impl-Ord-members
 from Rattle.core.specs.Lemmas.Traits.Cmp use list_total
 from Rattle.query.specs use
-  Groups, Index, Key, against, all, buckets, buckets_from, cells_of, count_from, filed, grouped, groups_of, joined_rows, key_cmp, keys_at, needs_ties, peer_ends,
+  Groups, Index, Key, against, all, buckets, buckets_from, cells_of, count_from, filed, grouped, groups_of, joined_rows, key_cmp, keys_at, needs_ties, no_ties, ties_of,
   rank_cmp, rank_groups, rank_parts, row_key, row_keys, then_ok, rows_at, rows_of, sorted, window_cell, window_from, window_parts
-from Rattle.query.types use Cell, Column-Type, keys-Direction, runner-WindowValue, syntax-Ranking
+from Rattle.query.types use Cell, Column-Type, keys-Direction, runner-Ties, runner-WindowValue, syntax-Ranking
 from RattleOwnership.References use RefValue
 from native.Bool use ltb
 from native.List use get_elem?, length, set
@@ -300,13 +300,13 @@ ranks-write which at order direction (part ∷ rest) cells out done =
   then-writes (visited order direction part) (targets order direction rest) cells mid out one
     (ranks-write which at order direction rest mid out more)
 
-answers-write : (calc : runner-WindowValue) (rows ends : List ℕ) (position : ℕ) (todo-rows : List ℕ) (cells out : List Cell) →
-  window_from calc rows ends position todo-rows cells ≡ Ok out → Writes todo-rows cells out
+answers-write : (calc : runner-WindowValue) (rows : List ℕ) (ties : runner-Ties) (position : ℕ) (todo-rows : List ℕ) (cells out : List Cell) →
+  window_from calc rows ties position todo-rows cells ≡ Ok out → Writes todo-rows cells out
 answers-write _ _ _ _ [] cells out done = ([], refl, grind only done)
-answers-write calc rows ends position (row ∷ rest) cells out done =
-  let (answer, _, more) = through (window_cell calc rows ends position row)
-        (λ answer. window_from calc rows ends (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells)) out done in
-  let next = answers-write calc rows ends (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells) out more in
+answers-write calc rows ties position (row ∷ rest) cells out done =
+  let (answer, _, more) = through (window_cell calc rows ties position row)
+        (λ answer. window_from calc rows ties (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells)) out done in
+  let next = answers-write calc rows ties (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells) out more in
   ((row, answer) ∷ next.0, ap (λ xs. row ∷ xs) next.1, next.2)
 
 pub windows-write : (calc : runner-WindowValue) (order : List (List Cell)) (direction : List keys-Direction) (parts : Groups) (cells out : List Cell) →
@@ -314,9 +314,9 @@ pub windows-write : (calc : runner-WindowValue) (order : List (List Cell)) (dire
 windows-write _ _ _ [] cells out done = ([], refl, grind only done)
 windows-write calc order direction (part ∷ rest) cells out done =
   let rows = visited order direction part in
-  let ends = cond (needs_ties calc) (peer_ends (length part) (grouped key_cmp (keys_at order direction part))) [] in
-  let (mid, is, more) = through (window_from calc rows ends 0 rows cells) (window_parts calc order direction rest) out done in
-  then-writes rows (targets order direction rest) cells mid out (answers-write calc rows ends 0 rows cells mid is)
+  let ties = cond (needs_ties calc) (ties_of (length part) (grouped key_cmp (keys_at order direction part))) no_ties in
+  let (mid, is, more) = through (window_from calc rows ties 0 rows cells) (window_parts calc order direction rest) out done in
+  then-writes rows (targets order direction rest) cells mid out (answers-write calc rows ties 0 rows cells mid is)
     (windows-write calc order direction rest mid out more)
 
 -- ---- Every row once

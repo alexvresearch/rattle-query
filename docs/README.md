@@ -531,7 +531,7 @@ with `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING` and remaining orders
 with `ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING`. Run it with
 `./run examples/forecast.rt`.
 
-Frames count individual rows, including nulls and ties. They stop at both
+`ROWS` frames count individual rows, including nulls and ties. They stop at both
 partition edges. A reversed interval such as `2 FOLLOWING AND 1 FOLLOWING`
 is empty, as is a frame entirely outside the partition. `COUNT(*)` counts all
 rows, `COUNT(value)` counts non-null values and `SUM(value)` returns null
@@ -540,11 +540,49 @@ when there are no non-null values. Integer overflow is an error.
 The same syntax works with `AVG`, `MIN`, `MAX`, `BOOL_AND`, `BOOL_OR`, medians,
 quantiles and variances. Use one complete `SELECT` item, with the same keys as for
 [rankings](#window-rankings). A `ROWS` frame without an `ORDER BY` uses input
-order. Query rejects `STRING_AGG`, `DISTINCT` or `FILTER` on a window aggregate, and `RANGE`
-and `GROUPS` frames.
+order. Query rejects `STRING_AGG`, `DISTINCT` and `FILTER` on a window aggregate.
 
-A frame that starts at the first row of its partition, as it does without
-`ROWS`, takes time in proportion to the rows. One tally grows from row to row,
+`GROUPS` counts groups of tied rows instead of single rows. `GROUPS BETWEEN 1
+PRECEDING AND CURRENT ROW` covers the current row, everything that ties with it and the whole
+group before.
+
+`RANGE` measures distances in the order key itself. This adds up the last
+seven days, however many rows each day has:
+
+```sql
+SELECT day, SUM(cents) OVER (
+  ORDER BY day RANGE BETWEEN 6 PRECEDING AND CURRENT ROW
+) AS week FROM sales
+```
+
+- The distance is a number, which moves a date by days, or an
+  [interval](#calendar-intervals) such as `INTERVAL 1 MONTH PRECEDING`.
+- It needs exactly one `ORDER BY` key, a number, date or timestamp. The limit is
+  that key plus or minus the distance, so it can overflow like any other sum.
+- `CURRENT ROW` includes ties. Rows with a null key are only near each other.
+- Without a distance, `RANGE` means the same as `GROUPS`.
+
+`EXCLUDE` after the bounds leaves rows out of the frame:
+
+| Ending | Leaves out |
+| --- | --- |
+| `EXCLUDE CURRENT ROW` | The current row |
+| `EXCLUDE GROUP` | The current row and its ties |
+| `EXCLUDE TIES` | Its ties, but not the row itself |
+| `EXCLUDE NO OTHERS` | Nothing, as without `EXCLUDE` |
+
+This compares each score with the average of everyone else:
+
+```sql
+SELECT name, score - others AS ahead FROM (
+  SELECT name, score, AVG(score) OVER (
+    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+  ) AS others FROM scores
+) AS it
+```
+
+A frame that starts at the first row of its partition and leaves nothing out,
+as it does by default, takes time in proportion to the rows. One tally grows from row to row,
 and [Running.antt](../proofs/Running.antt) proves that it gives the same values
 and errors as adding up each frame. `COUNT(*)` only counts. Any other frame is
 added up on its own, so a frame that ends with `UNBOUNDED FOLLOWING` can take

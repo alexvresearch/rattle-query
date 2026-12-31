@@ -93,6 +93,10 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | `SELECT id, SUM(id) OVER (ORDER BY id ROWS 1 PRECEDING) FROM t` | `1, 1; 2, 3; 3, 5; 4, 7` | 0.2.0 | Same |
 | `SELECT id, SUM(id) OVER (ORDER BY n) FROM t` | `1, 6; 2, 2; 3, 6; 4, 10` | 0.3.0 | Same rows, other order |
 | `SELECT id, RANK() OVER (PARTITION BY n = 5 ORDER BY n DESC, id) FROM t` | `1, 1; 2, 1; 3, 2; 4, 1` | 0.3.0 | Same rows, other order |
+| `SELECT id, COUNT(*) OVER (ORDER BY n GROUPS 1 PRECEDING) FROM t` | `1, 3; 2, 1; 3, 3; 4, 3` | main | Same rows, other order |
+| `SELECT id, SUM(id) OVER (ORDER BY n RANGE CURRENT ROW EXCLUDE TIES) FROM t` | `1, 1; 2, 2; 3, 3; 4, 4` | main | Same rows, other order |
+| `SELECT id, SUM(id) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) FROM t` | `1, NULL; 2, 1; 3, 3; 4, 6` | main | Same |
+| `SELECT id, SUM(id) OVER (ORDER BY id RANGE 1 PRECEDING) FROM t` | `1, 1; 2, 3; 3, 5; 4, 7` | main | Same |
 
 ## Sets
 

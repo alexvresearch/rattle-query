@@ -218,7 +218,8 @@ fn queries() {
 }
 
 fn errors() {
-    fails("SELECT SUM(id) OVER (ORDER BY id RANGE CURRENT ROW) FROM people", 33, Problem::WindowSyntax);
+    fails("SELECT SUM(id) OVER (ORDER BY id RANGE id PRECEDING) FROM people", 39, Problem::WindowSyntax);
+    check("SELECT SUM(id) OVER (ORDER BY id RANGE CURRENT ROW) FROM people", "1;2;3;4;NULL");
     fails("SELECT COUNT(*) OVER (ROWS 1 FOLLOWING)", 27, Problem::WindowSyntax);
     fails("SELECT COUNT(*) OVER (ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED FOLLOWING)", 35, Problem::WindowSyntax);
     fails("SELECT COUNT(*) OVER (ROWS BETWEEN 2 FOLLOWING AND CURRENT ROW)", 51, Problem::WindowSyntax);

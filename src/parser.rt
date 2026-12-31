@@ -3,7 +3,7 @@
 use crate::dates::{field_named, unit_named};
 use crate::lexer::{after, Key, Lexeme, Mark, Token, go, pick, raised, same, same_name, spelling};
 use crate::syntax::{
-    Binary, Body, Bound, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Ranking, Recursion, Select, SetOp, Source, Step, Summary, Total, Unary, WindowFn,
+    Binary, Body, Bound, Frame, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Ranking, Recursion, Select, SetOp, Source, Spared, Step, Summary, Total, Unary, Unit, WindowFn,
 };
 use crate::{Cell, Error, Kind, Problem, Wanted};
 
@@ -1583,7 +1583,7 @@ fn window_total(tokens: &[Lexeme], mut draft: Draft, steps: &[Step], at: usize)
     let Some(summary) = pick(&draft.summaries, *index) else { return Err(bad); };
     if summary.distinct || !summary.filter.is_empty() { return Err(bad); }
     if let Total::Joined = summary.total { return Err(bad); }
-    let which = WindowFn::Aggregate(summary.total, Bound::Current, Bound::Current);
+    let which = WindowFn::Aggregate(summary.total, usual_frame());
     let mut args = vec![Step { op: Op::Divider, at }];
     let mut input = crate::binder::copied(&summary.input);
     args.append(&mut input);
@@ -1591,8 +1591,8 @@ fn window_total(tokens: &[Lexeme], mut draft: Draft, steps: &[Step], at: usize)
     Ok((draft, (which, args)))
 }
 
-fn frame_bound(tokens: &[Lexeme], place: usize) -> Result<(usize, Bound), Error>
-    ensures { result ≡ specs.frame_bound tokens.now place }
+fn plain_bound(tokens: &[Lexeme], place: usize) -> Result<(usize, Bound), Error>
+    ensures { result ≡ specs.plain_bound tokens.now place }
 {
     let suffix = next(tokens, place);
     let end = next(tokens, suffix);
@@ -1622,34 +1622,148 @@ fn bound_level(bound: Bound) -> usize
     match bound {
         Bound::Preceding(None) => 0,
         Bound::Preceding(Some(_)) => 1,
-        Bound::Current | Bound::Peers => 2,
+        Bound::Current => 2,
         Bound::Following(Some(_)) => 3,
         Bound::Following(None) => 4,
     }
 }
 
 /// Without a frame, an aggregate covers the rows up to the last tie of the current one.
-fn frame(tokens: &[Lexeme], which: WindowFn, place: usize) -> Result<(usize, WindowFn), Error>
-    ensures { result ≡ specs.parse_frame tokens.now which place }
+fn usual_frame() -> Frame
+    ensures { result ≡ specs.usual_frame }
 {
-    let WindowFn::Aggregate(total, _, _) = which else { return Ok((place, which)); };
-    if !same(word(tokens, place).as_str(), "ROWS") {
-        return Ok((place, WindowFn::Aggregate(total, Bound::Preceding(None), Bound::Peers)));
-    }
+    Frame { unit: Unit::Groups, first: Bound::Preceding(None), last: Bound::Current, spared: Spared::Nothing }
+}
+
+/// EXCLUDE and what follows it, if it is there.
+fn spared(tokens: &[Lexeme], place: usize) -> Result<(usize, Spared), Error>
+    ensures { result ≡ specs.spared_at tokens.now place }
+{
+    if !same(word(tokens, place).as_str(), "EXCLUDE") { return Ok((place, Spared::Nothing)); }
     let start = next(tokens, place);
+    let after = next(tokens, start);
+    if is_key(tokens, start, Key::Group) { return Ok((after, Spared::Group)); }
+    let name = word(tokens, start);
+    if same(name.as_str(), "TIES") { return Ok((after, Spared::Ties)); }
+    let second = word(tokens, after);
+    let end = next(tokens, after);
+    if same(name.as_str(), "CURRENT") && same(second.as_str(), "ROW") { return Ok((end, Spared::Row)); }
+    if same(name.as_str(), "NO") && same(second.as_str(), "OTHERS") { return Ok((end, Spared::Nothing)); }
+    Err(fail(tokens, start, Problem::WindowSyntax))
+}
+
+fn is_side(tokens: &[Lexeme], place: usize) -> bool
+    ensures { result ≡ specs.is_side tokens.now place }
+{
+    let name = word(tokens, place);
+    same(name.as_str(), "PRECEDING") || same(name.as_str(), "FOLLOWING")
+}
+
+/// Where the side of a distance stands, which is one token or an INTERVAL.
+fn side_at(tokens: &[Lexeme], place: usize) -> usize
+    ensures { result ≡ specs.side_at tokens.now place }
+{
+    let second = next(tokens, place);
+    if !is_interval(tokens, place) { return second; }
+    let third = next(tokens, second);
+    if is_side(tokens, third) { third } else { next(tokens, third) }
+}
+
+/// A bound of RANGE with a distance. Its limit is the order key plus or minus that distance.
+fn range_bound(tokens: &[Lexeme], depth: usize, orders: &[Order], from: Draft) -> Result<(Draft, (Bound, Vec<Step>)), Error>
+    ensures { result ≡ specs.range_bound tokens.now (specs.readers tokens.now depth) orders.now from }
+{
+    let place = from.at;
+    let at = offset(tokens, place);
+    let bad = fail(tokens, place, Problem::WindowSyntax);
+    if orders.len() != 1 { return Err(bad); }
+    let Some(order) = pick(orders, 0) else { return Err(bad); };
+    let side = side_at(tokens, place);
+    if !is_side(tokens, side) { return Err(fail(tokens, side, Problem::WindowSyntax)); }
+    let early = same(word(tokens, side).as_str(), "PRECEDING");
+    let back = early != order.descending;
+    let (draft, outer) = with_steps(from, crate::binder::copied(&order.steps));
+    let draft = if is_interval(tokens, place) {
+        let start = next(tokens, place);
+        interval(tokens, depth, back, at, moved(draft, start))?
+    } else {
+        let distance = match token(tokens, place) {
+            Token::Int(n) if *n >= 0 => Cell::Int(*n),
+            Token::Float(it) => Cell::Float(*it),
+            _ => return Err(bad),
+        };
+        push(take(tokens, draft, Op::Literal(distance)), Op::Binary(if back { Binary::Subtract } else { Binary::Add }), at)
+    };
+    if draft.at != side { return Err(fail(tokens, draft.at, Problem::WindowSyntax)); }
+    let (draft, mut limit) = with_steps(draft, outer);
+    let mut steps = vec![Step { op: Op::Divider, at }];
+    steps.append(&mut limit);
+    let bound = if early { Bound::Preceding(Some(0)) } else { Bound::Following(Some(0)) };
+    Ok((moved(draft, next(tokens, side)), (bound, steps)))
+}
+
+/// CURRENT ROW, UNBOUNDED or a number of rows or groups doesn't need the order key.
+fn frame_bound(tokens: &[Lexeme], depth: usize, orders: &[Order], range: bool, from: Draft) -> Result<(Draft, (Bound, Vec<Step>)), Error>
+    ensures { result ≡ specs.frame_bound tokens.now (specs.readers tokens.now depth) orders.now range from }
+{
+    let name = word(tokens, from.at);
+    if range && !same(name.as_str(), "CURRENT") && !same(name.as_str(), "UNBOUNDED") { return range_bound(tokens, depth, orders, from); }
+    let (end, bound) = plain_bound(tokens, from.at)?;
+    Ok((moved(from, end), (bound, Vec::new())))
+}
+
+/// The bounds after ROWS, GROUPS or RANGE, and the limits of those with a distance in RANGE.
+fn frame_bounds(tokens: &[Lexeme], depth: usize, orders: &[Order], range: bool, from: Draft)
+    -> Result<(Draft, ((Bound, Bound), Vec<Step>)), Error>
+    ensures { result ≡ specs.frame_bounds tokens.now (specs.readers tokens.now depth) orders.now range from }
+{
+    let start = from.at;
     let first = skip_key(tokens, start, Key::Between);
-    let (after, left) = frame_bound(tokens, first)?;
+    let (draft, (left, mut steps)) = frame_bound(tokens, depth, orders, range, moved(from, first))?;
     if bound_level(left) == 4 { return Err(fail(tokens, first, Problem::WindowSyntax)); }
     if !is_key(tokens, start, Key::Between) {
         if bound_level(left) > 2 { return Err(fail(tokens, first, Problem::WindowSyntax)); }
-        return Ok((after, WindowFn::Aggregate(total, left, Bound::Current)));
+        return Ok((draft, ((left, Bound::Current), steps)));
     }
-    let last = want_key(tokens, after, Key::And, Wanted::And)?;
-    let (end, right) = frame_bound(tokens, last)?;
+    let last = want_key(tokens, draft.at, Key::And, Wanted::And)?;
+    let (draft, (right, mut more)) = frame_bound(tokens, depth, orders, range, moved(draft, last))?;
     if bound_level(right) == 0 || bound_level(right) < bound_level(left) {
         return Err(fail(tokens, last, Problem::WindowSyntax));
     }
-    Ok((end, WindowFn::Aggregate(total, left, right)))
+    steps.append(&mut more);
+    Ok((draft, ((left, right), steps)))
+}
+
+/// Whether a bound has a distance.
+pub(crate) fn is_distance(bound: Bound) -> bool
+    ensures { result ≡ specs.is_distance bound }
+{
+    match bound { Bound::Preceding(Some(_)) => true, Bound::Following(Some(_)) => true, _ => false }
+}
+
+fn unit_of(rows: bool, range: bool, first: Bound, last: Bound) -> Unit
+    ensures { result ≡ specs.unit_of rows range first last }
+{
+    if rows { return Unit::Rows; }
+    // Without a distance, RANGE and GROUPS mean the same rows.
+    if range && (is_distance(first) || is_distance(last)) { return Unit::Range; }
+    Unit::Groups
+}
+
+fn frame(tokens: &[Lexeme], depth: usize, which: WindowFn, orders: &[Order], from: Draft)
+    -> Result<(Draft, (WindowFn, Vec<Step>)), Error>
+    ensures { result ≡ specs.parse_frame tokens.now (specs.readers tokens.now depth) which orders.now from }
+{
+    let WindowFn::Aggregate(total, _) = which else { return Ok((from, (which, Vec::new()))); };
+    let name = word(tokens, from.at);
+    let rows = same(name.as_str(), "ROWS");
+    let range = same(name.as_str(), "RANGE");
+    if !rows && !range && !same(name.as_str(), "GROUPS") { return Ok((from, (which, Vec::new()))); }
+    let start = next(tokens, from.at);
+    let (draft, ((first, last), limits)) = frame_bounds(tokens, depth, orders, range, moved(from, start))?;
+    let (end, spared) = spared(tokens, draft.at)?;
+    let unit = unit_of(rows, range, first, last);
+    Ok((moved(draft, end), (WindowFn::Aggregate(total, Frame { unit, first, last, spared }), limits)))
 }
 
 fn window(tokens: &[Lexeme], depth: usize, which: Option<WindowFn>, from: Draft) -> Result<(Draft, Vec<Step>), Error>
@@ -1680,12 +1794,14 @@ fn window(tokens: &[Lexeme], depth: usize, which: Option<WindowFn>, from: Draft)
     let start = want_mark(tokens, next(tokens, over), Mark::Open, Wanted::Open)?;
     let (draft, parts) = partition(tokens, depth, moved(from, start))?;
     let (draft, orders) = window_order(tokens, depth, draft)?;
-    let (close, which) = frame(tokens, which, draft.at)?;
+    let (draft, (which, mut limits)) = frame(tokens, depth, which, &orders, draft)?;
+    let close = draft.at;
     if !is_mark(tokens, close, Mark::Close) { return Err(fail(tokens, close, Problem::WindowSyntax)); }
     let end = next(tokens, close);
     let mut steps = vec![Step { op: Op::Window(which, parts.len(), crate::runner::directions(&orders)), at }];
     steps.append(&mut fenced(&parts, at));
     steps.append(&mut fenced(&order_steps(&orders), at));
+    steps.append(&mut limits);
     steps.append(&mut args);
     Ok((moved(draft, end), steps))
 }

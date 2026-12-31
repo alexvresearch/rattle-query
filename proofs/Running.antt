@@ -9,10 +9,10 @@ from Rattle.query.specs.Cells use is_null, known, settle
 from Rattle.query.specs.Functions use is_beyond
 from Rattle.query.specs.Lexing use then_ok
 from Rattle.query.specs.Rows use Steps, nothing_there, passing_from, value_of
-from Rattle.query.specs.Runner use frame_end, frame_rows, running_from, window_cell, window_from
+from Rattle.query.specs.Runner use frame_end, frame_rows, grows, running_from, window_cell, window_from
 from Rattle.query.specs.Summary use
   Items, all_ints, blank_tally, counted, extreme_item_from, finished, first_scale, float_from, grown, inputs, side, tallied, tallies, total, whole_from
-from Rattle.query.types use Cell, Error, Kind, cells-Item, rows-Env, runner-WindowValue, summary-Tally, syntax-Bound, syntax-Summary, syntax-Total
+from Rattle.query.types use Cell, Error, Kind, cells-Item, rows-Env, runner-Ties, runner-WindowValue, summary-Tally, runner-Cover, syntax-Summary, syntax-Total
 from native.Bool use eqb, ltb
 from native.List use drop, length, set, take
 from std.Bool use Bool, cond, false, true, not, ◌&&◌
@@ -216,48 +216,49 @@ steps-on summary env most rows seen end tally held = go (ltb end seen) refl
       let whole = splits rows seen end (grind (auto, far)) in
       sym (ap (grown summary env most blank_tally) whole ∙ join ∙ ap (λ it. then_ok it (λ next. grown summary env most next (drop seen (take end rows)))) held)
 
-pub runs-alike : (summary : syntax-Summary) (env : rows-Env) (kind : Kind) (last : syntax-Bound) (rows ends : List ℕ) →
+pub runs-alike : (summary : syntax-Summary) (env : rows-Env) (kind : Kind) (cover : runner-Cover) (rows : List ℕ) (ties : runner-Ties) → grows cover.frame ≡ true →
   tallies summary ≡ true → length rows ≤ 9223372036854775807 →
   (position seen : ℕ) (tally : summary-Tally) (rest : List ℕ) (cells : List Cell) → position + length rest ≡ length rows →
   grown summary env (length rows) blank_tally (take seen rows) ≡ Ok tally →
-  running_from summary env kind last rows ends position seen tally rest cells
-    ≡ window_from (runner-WindowValue.Frame (record { now = summary }) env kind (syntax-Bound.Preceding None) last) rows ends position rest cells
-runs-alike _ _ _ _ _ _ _ _ _ _ _ [] _ _ _ = refl
-runs-alike summary env kind last rows ends plain top position seen tally (row ∷ rest) cells size held =
+  running_from summary env kind cover rows ties position seen tally rest cells
+    ≡ window_from (runner-WindowValue.Frame (record { now = summary }) env kind cover) rows ties position rest cells
+runs-alike _ _ _ _ _ _ _ _ _ _ _ _ [] _ _ _ = refl
+runs-alike summary env kind cover rows ties early plain top position seen tally (row ∷ rest) cells size held =
   go (grown summary env (length rows) blank_tally (take end rows)) refl
-    (λ next more held. runs-alike summary env kind last rows ends plain top (position + 1) end next rest more (omega only size) held)
+    (λ next more held. runs-alike summary env kind cover rows ties early plain top (position + 1) end next rest more (omega only size) held)
   where
     end : ℕ
-    end = frame_end ends (length rows) position last
+    end = frame_end rows ties position cover
     calc : runner-WindowValue
-    calc = runner-WindowValue.Frame (record { now = summary }) env kind (syntax-Bound.Preceding None) last
+    calc = runner-WindowValue.Frame (record { now = summary }) env kind cover
     grew : grown summary env (length rows) (cond (ltb end seen) blank_tally tally) (drop (cond (ltb end seen) 0 seen) (take end rows))
       ≡ grown summary env (length rows) blank_tally (take end rows)
     grew = steps-on summary env (length rows) rows seen end tally held
-    frame : frame_rows rows ends position (syntax-Bound.Preceding None) last ≡ take end rows
-    frame = grind (auto, size)
+    covers : frame_rows rows ties position cover ≡ take end rows
+    covers = grind (auto, size, early)
     whole : then_ok (grown summary env (length rows) blank_tally (take end rows)) (finished summary) ≡ total summary env (take end rows)
     whole = answer summary env (length rows) (take end rows) plain (shorter rows end) top
     Below : Type 0
     Below = (next : summary-Tally) (more : List Cell) → grown summary env (length rows) blank_tally (take end rows) ≡ Ok next →
-      running_from summary env kind last rows ends (position + 1) end next rest more ≡ window_from calc rows ends (position + 1) rest more
+      running_from summary env kind cover rows ties (position + 1) end next rest more ≡ window_from calc rows ties (position + 1) rest more
     done : (next : summary-Tally) → grown summary env (length rows) blank_tally (take end rows) ≡ Ok next →
       (it : Result Cell Error) → finished summary next ≡ it → Below →
-      running_from summary env kind last rows ends position seen tally (row ∷ rest) cells ≡ window_from calc rows ends position (row ∷ rest) cells
-    done next one (Err error) two _ = grind (auto, grew, frame, whole, one, two)
+      running_from summary env kind cover rows ties position seen tally (row ∷ rest) cells ≡ window_from calc rows ties position (row ∷ rest) cells
+    done next one (Err error) two _ = grind (auto, grew, covers, early, whole, one, two)
     done next one (Ok cell) two below =
       let last-step = below next (cond (ltb row (length cells)) (set cells row (settle cell kind)) cells) one in
-      grind (auto, grew, frame, whole, one, two, last-step)
+      grind (auto, grew, covers, early, whole, one, two, last-step)
     go : (it : Result summary-Tally Error) → grown summary env (length rows) blank_tally (take end rows) ≡ it → Below →
-      running_from summary env kind last rows ends position seen tally (row ∷ rest) cells ≡ window_from calc rows ends position (row ∷ rest) cells
-    go (Err error) one _ = grind (auto, grew, frame, whole, one)
+      running_from summary env kind cover rows ties position seen tally (row ∷ rest) cells ≡ window_from calc rows ties position (row ∷ rest) cells
+    go (Err error) one _ = grind (auto, grew, covers, early, whole, one)
     go (Ok next) one below = done next one (finished summary next) refl below
 
 pub runner-window_rows-returns-then-tallies : runner-window_rows-returns-then-tallies-goal {𝓁}
 runner-window_rows-returns-then-tallies known =
   let frame = known.in-Frame in
+  let early : grows frame.field-3.frame ≡ true = grind (auto, known.grows.ensures.value, known.if-grows.is) in
   let plain : tallies frame.field-0.now ≡ true = grind (auto, known.tallies.ensures.value, known.if-tallies.is) in
   let top : length known.args.rows.now ≤ 9223372036854775807 = grind (auto, known.len.ensures.value, known.if-len-le9223372036854775807.is) in
-  let same = runs-alike frame.field-0.now frame.field-1 frame.field-2 frame.field-4 known.args.rows.now known.args.ends.now plain top
+  let same = runs-alike frame.field-0.now frame.field-1 frame.field-2 frame.field-3 known.args.rows.now known.args.ties.now early plain top
         0 0 blank_tally known.args.rows.now known.args.cells (omega only) (grind (auto)) in
-  grind (auto, known.running.ensures.value, frame.is, known.in-Preceding.is, known.in-None.is, same)
+  grind (auto, known.running.ensures.value, frame.is, same)

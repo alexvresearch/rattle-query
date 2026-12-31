@@ -9,6 +9,8 @@
 - [Calendar intervals](docs/README.md#calendar-intervals), as in `starts + INTERVAL 1 MONTH`, which keep to the
   last day of a shorter month.
 - [`UNION BY NAME`](docs/README.md#union-by-name) and `UNION ALL BY NAME` match columns by name and fill gaps with nulls.
+- [`GROUPS` frames](docs/README.md#running-and-rolling-totals) count tied rows as one, `RANGE` frames reach over a
+  distance such as seven days, and `EXCLUDE` leaves out the current row, its ties or both.
 
 ## 0.3.0
 

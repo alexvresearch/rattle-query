@@ -30,14 +30,31 @@ pub(crate) enum Ranking { Number, Rank, Dense }
 pub(crate) enum Bound {
     /// None means unbounded in the specified direction.
     Preceding(Option<usize>), Current, Following(Option<usize>),
-    /// The last row that ties with the current one, where a frame ends if the query names none.
-    Peers,
+}
+
+/// What a frame leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Spared { Nothing, Row, Ties, Group }
+
+/// What the distances of a frame count: single rows, groups of ties, or steps of the order key.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) enum Unit { Rows, Groups, Range }
+
+/// The rows around the current one that an aggregate covers.
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
+pub(crate) struct Frame {
+    /// With Range, an expression after the window's order keys gives the limit
+    /// of each bound that has a distance.
+    pub(crate) unit: Unit,
+    pub(crate) first: Bound,
+    pub(crate) last: Bound,
+    pub(crate) spared: Spared,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub(crate) enum WindowFn {
     Ranking(Ranking), Lag, Lead,
-    Aggregate(Total, Bound, Bound),
+    Aggregate(Total, Frame),
 }
 
 #[derive(Clone, Debug, PartialEq, Drop)]

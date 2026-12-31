@@ -13,7 +13,7 @@ what a complete `SELECT` covers.
 | Groups | `GROUP BY`, `HAVING`, `DISTINCT`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `FILTER` | |
 | Groups | [`ROLLUP`, `CUBE`, `GROUPING SETS` and `GROUPING`](docs/README.md#subtotals) | No mix with other keys |
 | Groups | [Medians, quantiles, variances, joined text, `BOOL_AND` and `BOOL_OR`](docs/README.md#aggregates) with `DISTINCT` and `FILTER` | No `ORDER BY` inside an aggregate, and a quantile's share is a constant |
-| Windows | [Running and rolling aggregates](docs/README.md#running-and-rolling-totals) up to the current row, over the whole partition or over `ROWS` frames | No `DISTINCT`, `FILTER`, `RANGE` or `GROUPS` |
+| Windows | [Running and rolling aggregates](docs/README.md#running-and-rolling-totals) up to the current row, over the whole partition or over `ROWS`, `GROUPS` and `RANGE` frames, with `EXCLUDE` | No `DISTINCT` or `FILTER` |
 | Windows | [`LAG` and `LEAD`](docs/README.md#previous-and-next-values) with per-row offsets and defaults | Same window clauses as rankings. No negative offsets |
 | Rankings | [`ROW_NUMBER`, `RANK` and `DENSE_RANK`](docs/README.md#window-rankings) | Standalone `SELECT` items. No named windows |
 | Common table expressions | [`WITH name(columns) AS (query)`](docs/README.md#name-the-columns-of-a-common-table-expression) | One distinct name per output column |

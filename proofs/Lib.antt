@@ -25,7 +25,7 @@ from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.core.specs.Numbers.FloatText use binary64, float_of
 from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.core.specs.Text.Utf8 use IsUtf8
-from Rattle.query.crate.needs use cells-nearest-returns-goal, lexer-before-returns-goal, lexer-pick-returns-goal, lexer-spelling-returns-goal
+from Rattle.query.crate.needs use cells-nearest-returns-goal, lexer-before-returns-goal, lexer-pick-returns-goal, lexer-spelling-returns-goal, runner-cells_or_none-returns-goal
 from Rattle.query.specs use seen_cells, seen, neighbor, shifted, known, value_of, limit_of, place_of, settle
 from Rattle.query.types use Cell, runner-Shift
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
@@ -126,3 +126,16 @@ cells-nearest-returns known =
     decide : {E : Type 0} (text : List ℕ) (error : E) → ((x : Float) → (let got : Result Float E = Err error in got ≡ Ok x) ↔ (float_of binary64 text ≡ Some x)) → (it : Option Float) → float_of binary64 text ≡ it → float_of binary64 text ≡ None
     decide _ _ _ None is = is
     decide _ _ never (Some x) is = absurd (let bad = (never x).1 is in grind only bad)
+
+-- The cells of one borrowed column.
+seen-at : (columns : List (RefValue (List Cell))) (place : ℕ) →
+  get_elem? (seen_cells columns) place ≡ elim (get_elem? columns place) [ Some it ↦ Some it.now | None ↦ None ]
+seen-at [] zero = refl
+seen-at [] (suc _) = refl
+seen-at (_ ∷ _) zero = refl
+seen-at (_ ∷ rest) (suc place) = seen-at rest place
+
+pub runner-cells_or_none-returns : runner-cells_or_none-returns-goal {𝓁}
+runner-cells_or_none-returns known =
+  let same = seen-at known.args.columns.now known.args.place in
+  grind (auto, same, known.pick.ensures.value)

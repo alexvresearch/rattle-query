@@ -4,7 +4,7 @@ from Rattle.query.types use Cell, Error, Kind, Problem, Wanted
 from Rattle.query.types use
     lexer-Key, lexer-Lexeme, lexer-Mark, lexer-Token, parser-Draft, parser-Infix, syntax-Binary, syntax-Body,
     parser-Title, syntax-Function, syntax-Item, syntax-Recursion, syntax-JoinKind, syntax-Label, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking,
-    syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary, syntax-Bound, syntax-WindowFn
+    syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Unary, syntax-Bound, syntax-Frame, syntax-Unit, syntax-Spared, syntax-WindowFn
 from Rattle.query.specs.Binder use has_name, only
 from Rattle.query.specs.Cells use cast, rounded
 from Rattle.core.specs.Numbers.F64 use zero as float_zero
@@ -14,7 +14,7 @@ from Rattle.query.specs.Decimals use read_decimal
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
 from Rattle.query.specs.Keys use count_from
 from Rattle.query.specs.Rows use Steps
-from Rattle.query.specs.Runner use directions
+from Rattle.query.specs.Runner use directions, is_distance
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
 from RattleIntegers.Integer use pos, positive_part, leb_ℤ
 from native.Bool use eqb, leb, ltb
@@ -884,6 +884,10 @@ abbrev pub is_joined : syntax-Total → Bool
 is_joined syntax-Total.Joined = true
 is_joined _ = false
 
+-- Without a frame, an aggregate covers the rows up to the last tie of the current one.
+abbrev pub usual_frame : syntax-Frame
+usual_frame = record { unit = syntax-Unit.Groups; first = syntax-Bound.Preceding None; last = syntax-Bound.Current; spared = syntax-Spared.Nothing; }
+
 abbrev pub window_total : Tokens → Draft → Steps → ℕ → Parsed (Draft × (syntax-WindowFn × Steps))
 window_total tokens draft steps at =
   let bad = mistake tokens draft.at Problem.WindowSyntax in
@@ -894,13 +898,13 @@ window_total tokens draft steps at =
           syntax-Op.Summary index ↦ elim (get_elem? draft.summaries index) [
               None ↦ Err bad
             | Some summary ↦ cond (summary.distinct || not (eqb (length summary.filter) 0) || is_joined summary.total) (Err bad)
-                (Ok (given_summaries draft (take index draft.summaries), (syntax-WindowFn.Aggregate summary.total syntax-Bound.Current syntax-Bound.Current,
+                (Ok (given_summaries draft (take index draft.summaries), (syntax-WindowFn.Aggregate summary.total usual_frame,
                   only syntax-Op.Divider at ++ summary.input))) ]
         | _ ↦ Err bad ] ])
     (Err bad)
 
-abbrev pub frame_bound : Tokens → ℕ → Parsed (ℕ × syntax-Bound)
-frame_bound tokens place =
+abbrev pub plain_bound : Tokens → ℕ → Parsed (ℕ × syntax-Bound)
+plain_bound tokens place =
   let suffix = next_at tokens place in
   let end = next_at tokens suffix in
   let name = word_at tokens place in
@@ -920,31 +924,114 @@ frame_bound tokens place =
 abbrev pub bound_level : syntax-Bound → ℕ
 bound_level (syntax-Bound.Preceding n) = elim n [ None ↦ 0 | Some _ ↦ 1 ]
 bound_level syntax-Bound.Current = 2
-bound_level syntax-Bound.Peers = 2
 bound_level (syntax-Bound.Following n) = elim n [ None ↦ 4 | Some _ ↦ 3 ]
 
--- Without a frame, an aggregate covers the rows up to the last tie of the current one.
-abbrev pub parse_frame : Tokens → syntax-WindowFn → ℕ → Parsed (ℕ × syntax-WindowFn)
-parse_frame tokens which place = elim which [
-    syntax-WindowFn.Aggregate total _ _ ↦
-      let start = next_at tokens place in
-      let first = skip_key tokens start lexer-Key.Between in
-      cond (same (word_at tokens place) [ 82, 79, 87, 83 ])
-        (then_ok (frame_bound tokens first) (λ left.
-          let bad = mistake tokens first Problem.WindowSyntax in
-          let level = bound_level left.1 in
-          cond (eqb level 4) (Err bad)
-            (cond (is_key tokens start lexer-Key.Between)
-              (then_ok (want_key tokens left.0 lexer-Key.And Wanted.And) (λ last.
-               then_ok (frame_bound tokens last) (λ right.
-                 let finish = bound_level right.1 in
-                 cond (eqb finish 0 || ltb finish level)
-                   (Err (mistake tokens last Problem.WindowSyntax))
-                   (Ok (right.0, syntax-WindowFn.Aggregate total left.1 right.1)))))
-              (cond (ltb 2 level) (Err bad)
-                (Ok (left.0, syntax-WindowFn.Aggregate total left.1 syntax-Bound.Current))))))
-        (Ok (place, syntax-WindowFn.Aggregate total (syntax-Bound.Preceding None) syntax-Bound.Peers))
-  | other ↦ Ok (place, other) ]
+-- EXCLUDE and what follows it, if it is there.
+abbrev pub spared_at : Tokens → ℕ → Parsed (ℕ × syntax-Spared)
+spared_at tokens place =
+  let start = next_at tokens place in
+  let after = next_at tokens start in
+  let name = word_at tokens start in
+  let second = word_at tokens after in
+  let end = next_at tokens after in
+  cond (same (word_at tokens place) [ 69, 88, 67, 76, 85, 68, 69 ])
+    (cond (is_key tokens start lexer-Key.Group) (Ok (after, syntax-Spared.Group))
+    (cond (same name [ 84, 73, 69, 83 ]) (Ok (after, syntax-Spared.Ties))
+    (cond (same name [ 67, 85, 82, 82, 69, 78, 84 ] && same second [ 82, 79, 87 ]) (Ok (end, syntax-Spared.Row))
+    (cond (same name [ 78, 79 ] && same second [ 79, 84, 72, 69, 82, 83 ]) (Ok (end, syntax-Spared.Nothing))
+      (Err (mistake tokens start Problem.WindowSyntax))))))
+    (Ok (place, syntax-Spared.Nothing))
+
+abbrev pub is_side : Tokens → ℕ → Bool
+is_side tokens place = same (word_at tokens place) [ 80, 82, 69, 67, 69, 68, 73, 78, 71 ] || same (word_at tokens place) [ 70, 79, 76, 76, 79, 87, 73, 78, 71 ]
+
+-- Where the side of a distance stands, which is one token or an INTERVAL.
+abbrev pub side_at : Tokens → ℕ → ℕ
+side_at tokens place =
+  let second = next_at tokens place in
+  let third = next_at tokens second in
+  cond (is_interval tokens place) (cond (is_side tokens third) third (next_at tokens third)) second
+
+abbrev pub distance_at : Tokens → ℕ → Parsed Cell
+distance_at tokens place = elim (token_at tokens place) [
+    lexer-Token.Int n ↦ cond (leb_ℤ (pos 0) n) (Ok (Cell.Int n)) (Err (mistake tokens place Problem.WindowSyntax))
+  | lexer-Token.Float it ↦ Ok (Cell.Float it)
+  | _ ↦ Err (mistake tokens place Problem.WindowSyntax) ]
+
+-- The order key plus or minus the distance at the current token.
+abbrev pub limit_with : Tokens → Readers → Bool → Draft → Parsed Draft
+limit_with tokens read back draft =
+  let place = draft.at in
+  let at = offset_at tokens place in
+  cond (is_interval tokens place) (parse_interval tokens read back at (moved draft (next_at tokens place)))
+    (then_ok (distance_at tokens place) (λ cell.
+      Ok (pushed (taken tokens draft (syntax-Op.Literal cell)) (syntax-Op.Binary (cond back syntax-Binary.Subtract syntax-Binary.Add)) at)))
+
+-- A bound of RANGE with a distance. Its limit is the order key plus or minus that distance.
+abbrev pub range_bound : Tokens → Readers → List syntax-Order → Draft → Parsed (Draft × (syntax-Bound × Steps))
+range_bound tokens read orders draft =
+  let place = draft.at in
+  let bad = mistake tokens place Problem.WindowSyntax in
+  let side = side_at tokens place in
+  let early = same (word_at tokens side) [ 80, 82, 69, 67, 69, 68, 73, 78, 71 ] in
+  cond (eqb (length orders) 1)
+    (elim (get_elem? orders 0) [
+        None ↦ Err bad
+      | Some order ↦ cond (is_side tokens side)
+          (then_ok (limit_with tokens read (cond early (not order.descending) order.descending) (given_steps draft order.steps)) (λ done.
+            cond (eqb done.at side)
+              (Ok (moved (with_steps done draft.steps).0 (next_at tokens side),
+                (cond early (syntax-Bound.Preceding (Some 0)) (syntax-Bound.Following (Some 0)),
+                  only syntax-Op.Divider (offset_at tokens place) ++ (with_steps done draft.steps).1)))
+              (Err (mistake tokens done.at Problem.WindowSyntax))))
+          (Err (mistake tokens side Problem.WindowSyntax)) ])
+    (Err bad)
+
+-- CURRENT ROW, UNBOUNDED or a number of rows or groups doesn't need the order key.
+abbrev pub frame_bound : Tokens → Readers → List syntax-Order → Bool → Draft → Parsed (Draft × (syntax-Bound × Steps))
+frame_bound tokens read orders range draft =
+  let name = word_at tokens draft.at in
+  cond (range && not (same name [ 67, 85, 82, 82, 69, 78, 84 ]) && not (same name [ 85, 78, 66, 79, 85, 78, 68, 69, 68 ])) (range_bound tokens read orders draft)
+    (then_ok (plain_bound tokens draft.at) (λ found. Ok (moved draft found.0, (found.1, []))))
+
+-- The bounds after ROWS, GROUPS or RANGE, and the limits of those with a distance in RANGE.
+abbrev pub frame_bounds : Tokens → Readers → List syntax-Order → Bool → Draft → Parsed (Draft × ((syntax-Bound × syntax-Bound) × Steps))
+frame_bounds tokens read orders range draft =
+  let start = draft.at in
+  let first = skip_key tokens start lexer-Key.Between in
+  then_ok (frame_bound tokens read orders range (moved draft first)) (λ left.
+    let bad = mistake tokens first Problem.WindowSyntax in
+    let level = bound_level left.1.0 in
+    cond (eqb level 4) (Err bad)
+      (cond (is_key tokens start lexer-Key.Between)
+        (then_ok (want_key tokens left.0.at lexer-Key.And Wanted.And) (λ last.
+         then_ok (frame_bound tokens read orders range (moved left.0 last)) (λ right.
+           let finish = bound_level right.1.0 in
+           cond (eqb finish 0 || ltb finish level)
+             (Err (mistake tokens last Problem.WindowSyntax))
+             (Ok (right.0, ((left.1.0, right.1.0), left.1.1 ++ right.1.1))))))
+        (cond (ltb 2 level) (Err bad) (Ok (left.0, ((left.1.0, syntax-Bound.Current), left.1.1))))))
+
+-- Without a distance, RANGE and GROUPS mean the same rows.
+abbrev pub unit_of : Bool → Bool → syntax-Bound → syntax-Bound → syntax-Unit
+unit_of rows range first last = cond rows syntax-Unit.Rows
+  (cond (range && (is_distance first || is_distance last)) syntax-Unit.Range syntax-Unit.Groups)
+
+abbrev pub parse_frame : Tokens → Readers → syntax-WindowFn → List syntax-Order → Draft → Parsed (Draft × (syntax-WindowFn × Steps))
+parse_frame tokens read which orders draft = elim which [
+    syntax-WindowFn.Aggregate total frame ↦
+      let name = word_at tokens draft.at in
+      let rows = same name [ 82, 79, 87, 83 ] in
+      let range = same name [ 82, 65, 78, 71, 69 ] in
+      cond (rows || range || same name [ 71, 82, 79, 85, 80, 83 ])
+        (then_ok (frame_bounds tokens read orders range (moved draft (next_at tokens draft.at))) (λ found.
+         then_ok (spared_at tokens found.0.at) (λ left.
+           let first = found.1.0.0 in
+           let last = found.1.0.1 in
+           Ok (moved found.0 left.0, (syntax-WindowFn.Aggregate total
+             (record { unit = unit_of rows range first last; first = first; last = last; spared = left.1; }), found.1.1)))))
+        (Ok (draft, (syntax-WindowFn.Aggregate total frame, [])))
+  | other ↦ Ok (draft, (other, [])) ]
 
 abbrev pub parse_over : Tokens → Readers → ℕ → Draft → syntax-WindowFn → Steps → Parsed (Draft × Steps)
 parse_over tokens read at draft which args =
@@ -952,12 +1039,12 @@ parse_over tokens read at draft which args =
     (then_ok (want_open tokens (next_at tokens draft.at)) (λ start.
      then_ok (parse_partition tokens read (moved draft start)) (λ parts.
      then_ok (parse_window_order tokens read parts.0) (λ order.
-     then_ok (parse_frame tokens which order.0.at) (λ framed.
-       let header = syntax-Op.Window framed.1 (length parts.1) (directions order.1) in
-       let steps = only header at ++ fenced at parts.1 ++ fenced at (order_steps order.1) ++ args in
-       cond (is_mark tokens framed.0 lexer-Mark.Close)
-         (Ok (moved order.0 (next_at tokens framed.0), steps))
-         (Err (mistake tokens framed.0 Problem.WindowSyntax)))))))
+     then_ok (parse_frame tokens read which order.1 order.0) (λ framed.
+       let header = syntax-Op.Window framed.1.0 (length parts.1) (directions order.1) in
+       let steps = only header at ++ fenced at parts.1 ++ fenced at (order_steps order.1) ++ framed.1.1 ++ args in
+       cond (is_mark tokens framed.0.at lexer-Mark.Close)
+         (Ok (moved framed.0 (next_at tokens framed.0.at), steps))
+         (Err (mistake tokens framed.0.at Problem.WindowSyntax)))))))
     (Err (mistake tokens draft.at Problem.WindowSyntax))
 
 abbrev pub parse_window : Tokens → Readers → Option syntax-WindowFn → Draft → Parsed (Draft × Steps)

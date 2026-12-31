@@ -3,14 +3,15 @@ from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌
 from Rattle.query.types use Cell, Column-Type, Error, Kind, Limits, Problem, Table, Wanted
 from Rattle.query.types use
     binder-Output, binder-Pair, binder-Place, binder-Scope, cells-Item, keys-Direction, keys-Rank, keys-Value, rows-Env, runner-Rows,
-    runner-Job, runner-Progress, runner-Shift, runner-Sorting, runner-WindowValue, summary-Tally, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Recursion, syntax-Select,
-    syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Bound, syntax-WindowFn
+    runner-Cover, runner-Job, runner-Progress, runner-Shift, runner-Sorting, runner-Ties, runner-WindowValue, summary-Tally, syntax-Body, syntax-JoinKind, syntax-Op, syntax-Order, syntax-Origin, syntax-Query, syntax-Ranking, syntax-Recursion, syntax-Select,
+    syntax-SetOp, syntax-Source, syntax-Step, syntax-Summary, syntax-Total, syntax-Bound, syntax-Frame, syntax-Unit, syntax-Spared, syntax-WindowFn
 from Rattle.query.specs.Binder use in_table,
     Pairs, Waits, asks, bind, bind_groups, bind_input, bind_order, condition, each, equal_columns, infer, is_condition, is_empty, is_unknown,
     joined_each, key_place, only, opened, or_text, output, outputs, place_of, regroup, scope_of, sole, step, table_size, total_kind, typed,
     using_condition, wait, waiting
 from Rattle.core.specs.Numbers.Decimal use of_integer
-from Rattle.query.specs.Cells use joined, known, rounded, settle
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.query.specs.Cells use compare, joined, known, nan, rounded, settle
 from Rattle.query.specs.Functions use join_kinds, same_kind
 from Rattle.query.specs.Keys use
     Index, Key, against, buckets, count_from, filtered, firsts, float_place, grouped, key_cmp, keys_at, order_at, rank, row_keys, sorted, leading, paired
@@ -587,70 +588,191 @@ boundary size base bound =
   elim bound [
       syntax-Bound.Preceding count ↦ elim count [ None ↦ 0 | Some n ↦ edge - n ]
     | syntax-Bound.Current ↦ edge
-    | syntax-Bound.Peers ↦ edge
     | syntax-Bound.Following count ↦ elim count [
           None ↦ size
         | Some n ↦ cond (ltb (edge + n) size) (edge + n) size ] ]
 
-abbrev pub same_ends : ℕ → List ℕ → List ℕ
-same_ends end group = map (λ _. end) group
+abbrev pub same_turns : ℕ → List ℕ → List ℕ
+same_turns turn group = map (λ _. turn) group
 
--- The place after the last tie of each row, for groups of ties in window order.
+-- The place after the last row of each group of ties.
 abbrev pub ends_from : ℕ → ℕ → Groups → List ℕ
 ends_from _ _ [] = []
-ends_from size end (group ∷ rest) = let next = go size end (length group) in same_ends next group ++ ends_from size next rest
+ends_from size end (group ∷ rest) = let next = go size end (length group) in next ∷ ends_from size next rest
 
-abbrev pub peer_ends : ℕ → Groups → List ℕ
-peer_ends size groups = ends_from size 0 groups
+-- The number of each row's group.
+abbrev pub turns_from : ℕ → Groups → List ℕ
+turns_from _ [] = []
+turns_from turn (group ∷ rest) = same_turns turn group ++ turns_from (turn + 1) rest
 
-abbrev pub is_peers : syntax-Bound → Bool
-is_peers syntax-Bound.Peers = true
-is_peers _ = false
+abbrev pub ties_of : ℕ → Groups → runner-Ties
+ties_of size groups = record { ends = ends_from size 0 groups; turns = turns_from 0 groups; }
+
+abbrev pub no_ties : runner-Ties
+no_ties = record { ends = []; turns = []; }
+
+-- How many rows come before a group.
+abbrev pub edge : List ℕ → ℕ → ℕ → ℕ
+edge ends turn size = cond (eqb turn 0) 0 (elim (get_elem? ends (turn - 1)) [ Some end ↦ end | None ↦ size ])
+
+-- The places before which the group of a position starts and ends.
+abbrev pub group_span : runner-Ties → ℕ → ℕ → ℕ × ℕ
+group_span ties size position = elim (get_elem? ties.turns position) [
+    None ↦ (size, size)
+  | Some turn ↦ (edge ties.ends turn size, edge ties.ends (go (length ties.ends) turn 1) size) ]
+
+-- A null, or a float that isn't a number.
+abbrev pub is_unranked : Cell → Bool
+is_unranked Cell.Null = true
+is_unranked (Cell.Float it) = nan it
+is_unranked _ = false
+
+-- Whether a key comes before a limit in the window's order, or equals it if ties count.
+abbrev pub falls : Cell → Cell → Bool → Bool → Option Bool
+falls key limit descending ties = cond (is_unranked key || is_unranked limit) None
+  (elim (compare key limit) [
+      None ↦ None
+    | Some Ordering.Less ↦ Some (not descending)
+    | Some Ordering.Equal ↦ Some ties
+    | Some Ordering.Greater ↦ Some descending ])
+
+-- The cell for the row at a position.
+abbrev pub row_cell : List ℕ → List Cell → ℕ → Cell
+row_cell rows cells position = elim (get_elem? rows position) [
+    None ↦ Cell.Null
+  | Some row ↦ elim (get_elem? cells row) [ Some it ↦ it | None ↦ Cell.Null ] ]
+
+abbrev pub turn_key : List ℕ → List ℕ → runner-Cover → ℕ → Cell
+turn_key rows ends cover turn = row_cell rows cover.keys.now (edge ends turn (length rows))
+
+abbrev pub walked_back : List ℕ → List ℕ → runner-Cover → Cell → Bool → ℕ → ℕ
+walked_back _ _ _ _ _ zero = 0
+walked_back rows ends cover limit ties (suc turn) = elim (falls (turn_key rows ends cover turn) limit cover.descending ties) [
+    Some false ↦ walked_back rows ends cover limit ties turn
+  | _ ↦ suc turn ]
+
+abbrev pub walked_on : List ℕ → List ℕ → runner-Cover → Cell → Bool → ℕ → ℕ → ℕ
+walked_on _ _ _ _ _ zero turn = turn
+walked_on rows ends cover limit ties (suc left) turn = elim (falls (turn_key rows ends cover turn) limit cover.descending ties) [
+    Some true ↦ walked_on rows ends cover limit ties left (turn + 1)
+  | _ ↦ turn ]
+
+-- The first group past a limit, looked for from near the current one.
+abbrev pub reached : List ℕ → List ℕ → runner-Cover → Cell → Bool → ℕ → ℕ
+reached rows ends cover limit ties turn =
+  let from = walked_back rows ends cover limit ties turn in
+  walked_on rows ends cover limit ties (length ends - from) from
+
+-- Whether a bound has a distance.
+abbrev pub is_distance : syntax-Bound → Bool
+is_distance (syntax-Bound.Preceding n) = elim n [ None ↦ false | Some _ ↦ true ]
+is_distance syntax-Bound.Current = false
+is_distance (syntax-Bound.Following n) = elim n [ None ↦ false | Some _ ↦ true ]
+
+abbrev pub by_key : syntax-Unit → syntax-Bound → Bool
+by_key unit bound = elim unit [ syntax-Unit.Range ↦ is_distance bound | _ ↦ false ]
+
+abbrev pub is_rows : syntax-Unit → Bool
+is_rows unit = elim unit [ syntax-Unit.Rows ↦ true | _ ↦ false ]
+
+abbrev pub frame_start : List ℕ → runner-Ties → ℕ → runner-Cover → ℕ
+frame_start rows ties position cover =
+  let size = length rows in
+  let first = cover.frame.first in
+  cond (is_rows cover.frame.unit) (boundary size position first)
+    (elim (get_elem? ties.turns position) [
+        None ↦ 0
+      | Some turn ↦ edge ties.ends
+          (cond (by_key cover.frame.unit first) (reached rows ties.ends cover (row_cell rows cover.first.now position) false turn)
+            (boundary (length ties.ends) turn first)) size ])
 
 -- Where the frame of a position ends.
-abbrev pub frame_end : List ℕ → ℕ → ℕ → syntax-Bound → ℕ
-frame_end ends size position last = cond (is_peers last)
-  (elim (get_elem? ends position) [ Some end ↦ end | None ↦ size ])
-  (cond (ltb position size) (boundary size (position + 1) last) size)
-
-abbrev pub frame_rows : List ℕ → List ℕ → ℕ → syntax-Bound → syntax-Bound → List ℕ
-frame_rows rows ends position first last =
+abbrev pub frame_end : List ℕ → runner-Ties → ℕ → runner-Cover → ℕ
+frame_end rows ties position cover =
   let size = length rows in
-  cond (ltb position size)
-    (drop (boundary size position first) (take (frame_end ends size position last) rows)) []
+  let last = cover.frame.last in
+  cond (is_rows cover.frame.unit) (cond (ltb position size) (boundary size (position + 1) last) size)
+    (elim (get_elem? ties.turns position) [
+        None ↦ size
+      | Some turn ↦
+          let next = go (length ties.ends) turn 1 in
+          edge ties.ends
+            (cond (by_key cover.frame.unit last) (reached rows ties.ends cover (row_cell rows cover.last.now position) true next)
+              (boundary (length ties.ends) next last)) size ])
 
-abbrev pub window_cell : runner-WindowValue → List ℕ → List ℕ → ℕ → ℕ → Parsed Cell
-window_cell calc rows ends position row = elim calc [
+abbrev pub frame_rows : List ℕ → runner-Ties → ℕ → runner-Cover → List ℕ
+frame_rows rows ties position cover =
+  cond (ltb position (length rows))
+    (drop (frame_start rows ties position cover) (take (frame_end rows ties position cover) rows)) []
+
+abbrev pub rows_between : List ℕ → ℕ → ℕ → List ℕ
+rows_between rows start end = drop start (take end rows)
+
+-- The rows from start to end without those from the first cut to the second.
+-- EXCLUDE TIES keeps the current row itself.
+abbrev pub spared_rows : List ℕ → runner-Ties → ℕ → runner-Cover → List ℕ
+spared_rows rows ties position cover =
+  let size = length rows in
+  let start = frame_start rows ties position cover in
+  let end = frame_end rows ties position cover in
+  let itself = go size position 1 in
+  let cuts : ℕ × ℕ = elim cover.frame.spared [
+      syntax-Spared.Nothing ↦ (size, size)
+    | syntax-Spared.Row ↦ (position, itself)
+    | syntax-Spared.Ties ↦ group_span ties size position
+    | syntax-Spared.Group ↦ group_span ties size position ] in
+  let own : List ℕ = elim cover.frame.spared [
+      syntax-Spared.Ties ↦ cond (leb start position && ltb position end) (rows_between rows position itself) []
+    | _ ↦ [] ] in
+  rows_between rows start (cond (ltb cuts.0 end) cuts.0 end) ++ own ++ rows_between rows (cond (ltb start cuts.1) cuts.1 start) end
+
+abbrev pub window_cell : runner-WindowValue → List ℕ → runner-Ties → ℕ → ℕ → Parsed Cell
+window_cell calc rows ties position row = elim calc [
     runner-WindowValue.Shift shift ↦ shifted shift rows position row
-  | runner-WindowValue.Frame summary env kind first last ↦
-      then_ok (total summary.now env (frame_rows rows ends position first last)) (λ cell. Ok (settle cell kind)) ]
+  | runner-WindowValue.Frame summary env kind cover ↦
+      then_ok (total summary.now env (elim cover.frame.spared [
+          syntax-Spared.Nothing ↦ frame_rows rows ties position cover
+        | _ ↦ spared_rows rows ties position cover ])) (λ cell. Ok (settle cell kind)) ]
+
+-- Whether a frame starts at the partition's first row and keeps every row.
+abbrev pub grows : syntax-Frame → Bool
+grows frame = elim frame.first [
+    syntax-Bound.Preceding count ↦ elim count [
+        None ↦ elim frame.spared [ syntax-Spared.Nothing ↦ true | _ ↦ false ]
+      | Some _ ↦ false ]
+  | _ ↦ false ]
 
 -- One tally for frames that start at the partition's first row.
-abbrev pub running_from : syntax-Summary → rows-Env → Kind → syntax-Bound → List ℕ → List ℕ → ℕ → ℕ → summary-Tally → List ℕ → List Cell → Parsed (List Cell)
+abbrev pub running_from : syntax-Summary → rows-Env → Kind → runner-Cover → List ℕ → runner-Ties → ℕ → ℕ → summary-Tally → List ℕ → List Cell → Parsed (List Cell)
 running_from _ _ _ _ _ _ _ _ _ [] cells = Ok cells
-running_from summary env kind last rows ends position seen tally (row ∷ rest) cells =
-  let end = frame_end ends (length rows) position last in
+running_from summary env kind cover rows ties position seen tally (row ∷ rest) cells =
+  let end = frame_end rows ties position cover in
   let anew = ltb end seen in
   then_ok (grown summary env (length rows) (cond anew blank_tally tally) (drop (cond anew 0 seen) (take end rows))) (λ next.
   then_ok (finished summary next) (λ answer.
-    running_from summary env kind last rows ends (position + 1) end next rest
+    running_from summary env kind cover rows ties (position + 1) end next rest
       (cond (ltb row (length cells)) (set cells row (settle answer kind)) cells)))
 
-abbrev pub window_from : runner-WindowValue → List ℕ → List ℕ → ℕ → List ℕ → List Cell → Parsed (List Cell)
+abbrev pub window_from : runner-WindowValue → List ℕ → runner-Ties → ℕ → List ℕ → List Cell → Parsed (List Cell)
 window_from _ _ _ _ [] cells = Ok cells
-window_from calc rows ends position (row ∷ rest) cells =
-  then_ok (window_cell calc rows ends position row) (λ answer.
-    window_from calc rows ends (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells))
+window_from calc rows ties position (row ∷ rest) cells =
+  then_ok (window_cell calc rows ties position row) (λ answer.
+    window_from calc rows ties (position + 1) rest (cond (ltb row (length cells)) (set cells row answer) cells))
 
 abbrev pub needs_ties : runner-WindowValue → Bool
-needs_ties calc = elim calc [ runner-WindowValue.Shift _ ↦ false | runner-WindowValue.Frame _ _ _ _ last ↦ is_peers last ]
+needs_ties calc = elim calc [
+    runner-WindowValue.Shift _ ↦ false
+  | runner-WindowValue.Frame _ _ _ cover ↦ elim cover.frame.spared [
+        syntax-Spared.Ties ↦ true
+      | syntax-Spared.Group ↦ true
+      | _ ↦ not (is_rows cover.frame.unit) ] ]
 
 abbrev pub window_parts : runner-WindowValue → List (List Cell) → List keys-Direction → Groups → List Cell → Parsed (List Cell)
 window_parts _ _ _ [] cells = Ok cells
 window_parts calc orders ways (part ∷ rest) cells =
   let positions = rows_at part (sorted key_cmp (keys_at orders ways part)) in
-  let ends = cond (needs_ties calc) (peer_ends (length part) (grouped key_cmp (keys_at orders ways part))) [] in
-  then_ok (window_from calc positions ends 0 positions cells) (window_parts calc orders ways rest)
+  let ties = cond (needs_ties calc) (ties_of (length part) (grouped key_cmp (keys_at orders ways part))) no_ties in
+  then_ok (window_from calc positions ties 0 positions cells) (window_parts calc orders ways rest)
 
 abbrev pub offset_kind : Option Kind → Bool
 offset_kind None = true
@@ -680,14 +802,34 @@ shifted_column args ahead scope rows order direction parts blank =
   then_ok (shift_for args ahead scope rows) (λ shift.
   then_ok (window_parts (runner-WindowValue.Shift shift) order direction parts blank) (λ cells. Ok (unnamed shift.kind cells)))
 
-abbrev pub frame_column : syntax-Total → ℕ → syntax-Bound → syntax-Bound → Steps → binder-Scope → runner-Rows →
+-- How many limits a window has after its keys.
+abbrev pub limit_count : syntax-WindowFn → ℕ
+limit_count which = elim which [
+    syntax-WindowFn.Aggregate _ frame ↦
+      cond (by_key frame.unit frame.first) (cond (by_key frame.unit frame.last) 2 1) (cond (by_key frame.unit frame.last) 1 0)
+  | _ ↦ 0 ]
+
+abbrev pub cells_or_none : List (List Cell) → ℕ → List Cell
+cells_or_none columns place = elim (get_elem? columns place) [ Some cells ↦ cells | None ↦ [] ]
+
+-- The key and the limits that RANGE compares. A lone limit serves as both, though only one bound asks for it.
+abbrev pub cover_of : syntax-Frame → List (List Cell) → List keys-Direction → List (List Cell) → runner-Cover
+cover_of frame order ways limits = record {
+    frame = frame;
+    keys = record { now = cells_or_none order 0 };
+    descending = elim (get_elem? ways 0) [ Some it ↦ it.descending | None ↦ false ];
+    first = record { now = cells_or_none limits 0 };
+    last = record { now = cells_or_none limits (cond (ltb 1 (length limits)) 1 0) };
+  }
+
+abbrev pub frame_column : syntax-Total → ℕ → syntax-Frame → List (List Cell) → Steps → binder-Scope → runner-Rows →
   List (List Cell) → List keys-Direction → Groups → List Cell → Parsed Column-Type
-frame_column op at first last args scope rows order direction parts blank =
+frame_column op at frame limits args scope rows order direction parts blank =
   let summary : syntax-Summary = record { total = op; distinct = false; mark = []; input = args; filter = []; at = at } in
   let env = env_of scope.places.now scope.done.now rows in
   then_ok (input_kind args scope) (λ input.
   then_ok (total_kind summary input) (λ kind.
-    let calc = runner-WindowValue.Frame (record { now = summary }) env kind first last in
+    let calc = runner-WindowValue.Frame (record { now = summary }) env kind (cover_of frame order direction limits) in
     then_ok (window_parts calc order direction parts blank) (λ cells. Ok (unnamed kind cells))))
 
 -- The columns of so many keys, and the steps after them. A Divider precedes each key.
@@ -711,17 +853,18 @@ projected scope rows steps =
         syntax-Op.Window which count ways ↦
           then_ok (window_keys scope rows count [] (drop 1 steps)) (λ partitions.
           then_ok (window_keys scope rows (length ways) [] partitions.1) (λ orders.
-            let args = drop 1 orders.1 in
+          then_ok (window_keys scope rows (limit_count which) [] orders.1) (λ limits.
+            let args = drop 1 limits.1 in
             let order = cells_of orders.0 in
             let parts = groups_of partitions.0 rows.size in
             let blank = chosen_cells [] (numbers rows.size) in
             elim which [
                 syntax-WindowFn.Ranking ranking ↦
                   then_ok (rank_parts ranking header.at order ways parts blank) (λ cells. Ok (unnamed Kind.Int cells))
-              | syntax-WindowFn.Aggregate op first last ↦
-                  frame_column op header.at first last args scope rows order ways parts blank
+              | syntax-WindowFn.Aggregate op frame ↦
+                  frame_column op header.at frame (cells_of limits.0) args scope rows order ways parts blank
               | syntax-WindowFn.Lag ↦ shifted_column args false scope rows order ways parts blank
-              | syntax-WindowFn.Lead ↦ shifted_column args true scope rows order ways parts blank ]))
+              | syntax-WindowFn.Lead ↦ shifted_column args true scope rows order ways parts blank ])))
       | _ ↦ ordinary ] ]
 
 abbrev pub projections : List Steps → binder-Scope → runner-Rows → Parsed Columns
