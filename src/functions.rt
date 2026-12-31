@@ -2,6 +2,7 @@
 
 use crate::cells::{Item, after_any, after_byte, after_char, first_reached, flag, char_size, compare, concat, give, is_null, known, maybe, real};
 use crate::dates;
+use crate::dates::Field;
 use crate::decimals;
 use crate::decimals::MOST;
 use crate::lexer::{between, go, pick, raise, raised, spelling, strip};
@@ -27,6 +28,7 @@ pub(crate) fn accepts(function: Function, count: usize) -> bool
         Function::Instr => count == 2,
         Function::DateTrunc => count == 2,
         Function::NullIf => count == 2,
+        Function::Shift(_, _) => count == 2,
         Function::Replace => count == 3,
         Function::Round => count == 1 || count == 2,
         Function::Substr => count == 2 || count == 3,
@@ -201,6 +203,22 @@ fn date_trunc(cells: &[&Cell]) -> Result<Cell, Problem>
             Ok(Cell::Timestamp(dates::tick_value(day, dates::floor_time(field, dates::tick_time(*it)))))
         }
         _ => Err(Problem::WrongKind),
+    }
+}
+
+/// A date or time and the number of parts to move it by. A date moved by hours is a time.
+fn shift(field: Field, back: bool, cells: &[&Cell]) -> Result<Cell, Problem>
+    ensures { result ≡ specs.shift field back cells.now }
+{
+    let (Some(value), Some(Cell::Int(count))) = (cell_of(cells, 0), cell_of(cells, 1)) else { return Err(Problem::WrongKind); };
+    let (day, time, whole) = match value {
+        Cell::Date(it) => (dates::day_index(*it), 0, !dates::is_clock(field)),
+        Cell::Timestamp(it) => (dates::tick_day(*it), dates::tick_time(*it), false),
+        _ => return Err(Problem::WrongKind),
+    };
+    match dates::shifted(field, day, time, *count, back) {
+        Some((day, time)) => Ok(if whole { Cell::Date(dates::day_value(day)) } else { Cell::Timestamp(dates::tick_value(day, time)) }),
+        None => Err(Problem::Overflow),
     }
 }
 
@@ -469,6 +487,7 @@ fn on_arguments(function: Function, cells: &[&Cell]) -> Result<Cell, Problem>
         Function::Instr => instr(cells),
         Function::Round if cells.len() > 1 => round_to(cells),
         Function::DateTrunc => date_trunc(cells),
+        Function::Shift(field, back) => shift(field, back, cells),
         Function::Substr => substr(cells),
         Function::Replace => replace(cells),
         Function::Trim => trim(function, cells, true, true),
@@ -525,6 +544,11 @@ pub(crate) fn answer(function: Function, kinds: &[Option<Kind>]) -> Result<Optio
             is_or_null(kind_at(kinds, 0), Kind::Text)?;
             is_moment(kind_at(kinds, 1))?;
             Ok(kind_at(kinds, 1))
+        }
+        Function::Shift(field, _) => {
+            is_moment(kind_at(kinds, 0))?;
+            is_or_null(kind_at(kinds, 1), Kind::Int)?;
+            Ok(shifted_kind(field, kind_at(kinds, 0)))
         }
         Function::Extract(_) => {
             is_moment(kind_at(kinds, 0))?;
@@ -655,6 +679,13 @@ pub(crate) fn comparable(kinds: &[Option<Kind>]) -> Result<Option<Kind>, Problem
     let mut found = None;
     for kind in kinds { found = compare_kinds(found, *kind)?; }
     Ok(found)
+}
+
+/// A date moved by hours, minutes or seconds is a time.
+fn shifted_kind(field: Field, kind: Option<Kind>) -> Option<Kind>
+    ensures { result ≡ specs.shifted_kind field kind }
+{
+    match kind { Some(Kind::Date) => if dates::is_clock(field) { Some(Kind::Timestamp) } else { kind }, _ => kind }
 }
 
 fn is_moment(kind: Option<Kind>) -> Result<(), Problem>

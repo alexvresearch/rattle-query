@@ -1,9 +1,10 @@
 //! Dates and UTC times. Days count from 0001-01-01 here, which is a Monday, and
 //! years from zero, so that year number 0 is the year 1.
 
-use crate::lexer::{before, between, byte_at, pick, same, spelling, strip, raised};
+use crate::lexer::{before, between, byte_at, pick, raise, raised, same, spelling, strip};
 
 ghost { from Prim.Native.Nat use ◌+◌, ◌*◌, ◌≤◌, ◌<◌ };
+ghost { from native.List use length };
 ghost { from std.Path use ◌≡◌ };
 ghost { from std.Bool use true };
 ghost { from RattleGenerated.Prelude use Some, None, [], ◌∷◌ };
@@ -438,6 +439,104 @@ pub(crate) fn is_unit(field: Field) -> bool
     ensures { result ≡ specs.is_unit field }
 {
     match field { Field::Weekday => false, Field::YearDay => false, Field::Epoch => false, _ => true }
+}
+
+/// The part that an INTERVAL counts, in any case and with or without a final S.
+pub(crate) fn unit_named(text: &[u8]) -> Option<Field>
+    ensures { result ≡ specs.unit_named text.now }
+{
+    let one = field_named(text);
+    let found = if one.is_none() && !text.is_empty() && raise(byte_at(text, text.len() - 1)) == b'S' { field_named(before(text, text.len() - 1)) } else { one };
+    match found { Some(it) => if is_unit(it) { Some(it) } else { None }, None => None }
+}
+
+/// Whether a part is shorter than a day.
+pub(crate) fn is_clock(field: Field) -> bool
+    ensures { result ≡ specs.is_clock field }
+{
+    match field { Field::Hour => true, Field::Minute => true, Field::Second => true, _ => false }
+}
+
+/// The months in a part, or zero if it always has the same length.
+fn months_in(field: Field) -> u64
+    ensures value { result ≡ specs.months_in field }
+    ensures near { result ≤ 12 }
+{
+    match field { Field::Year => 12, Field::Quarter => 3, Field::Month => 1, _ => 0 }
+}
+
+/// The microseconds in a part that always has the same length.
+fn ticks_in(field: Field) -> u64
+    ensures value { result ≡ specs.ticks_in field }
+    ensures near { result ≤ 604800000000 }
+{
+    match field {
+        Field::Week => 604_800_000_000,
+        Field::Day => DAY,
+        Field::Hour => 3_600_000_000,
+        Field::Minute => 60_000_000,
+        Field::Second => 1_000_000,
+        _ => 0,
+    }
+}
+
+/// The same day of a month some months away, or that month's last day if it is shorter.
+fn month_moved(day: u64, months: i128) -> Option<u64>
+    requires { day < 3652059 }
+    ensures value { result ≡ specs.month_moved day months }
+    ensures near { elim result [ Some it ↦ it < 3652059 | None ↦ ⊤ ] }
+{
+    let date = civil(day);
+    let first = (date.year * 12 + date.month - 1) as i128;
+    if months < -first || months >= 119988 - first { return None; }
+    let total = (first + months) as u64;
+    let (year, month) = (total / 12, total % 12 + 1);
+    let leap = is_leap(year);
+    let size = month_start(leap, month + 1) - month_start(leap, month);
+    day_of(Civil { year, month, day: date.day.min(size) })
+}
+
+/// A day and time some parts later, or None outside the years 1 through 9999.
+pub(crate) fn shifted(field: Field, day: u64, time: u64, count: i64, back: bool) -> Option<(u64, u64)>
+    requires days { day < 3652059 }
+    requires times { time < 86400000000 }
+    ensures value { result ≡ specs.calendar_moved field day time count back }
+    ensures near { elim result [ Some it ↦ (it.0 < 3652059) × (it.1 < 86400000000) | None ↦ ⊤ ] }
+{
+    let by = if back { -(count as i128) } else { count as i128 };
+    let months = months_in(field);
+    if months > 0 {
+        let day = month_moved(day, by * months as i128)?;
+        return Some((day, time));
+    }
+    let from = (day * DAY + time) as i128;
+    let step = by * ticks_in(field) as i128;
+    if step < -from || step >= 315_537_897_600_000_000 - from { return None; }
+    let total = (from + step) as u64;
+    Some((total / DAY, total % DAY))
+}
+
+/// Bytes before the first space.
+fn first_space(text: &[u8]) -> usize
+    ensures value { result ≡ specs.first_space text.now }
+    ensures fits { result ≤ length text.now }
+{
+    let mut count = 0usize;
+    for byte in text {
+        if *byte == b' ' { return count; }
+        count += 1;
+    }
+    count
+}
+
+/// The count and the unit in the text of an INTERVAL, such as 3 months. The unit may be empty.
+pub(crate) fn span_of(text: &[u8]) -> (&[u8], &[u8])
+    ensures count { result.0.now ≡ (specs.span_of text.now).0 }
+    ensures unit { result.1.now ≡ (specs.span_of text.now).1 }
+{
+    let all = strip(text, true, true);
+    let end = first_space(all);
+    (before(all, end), strip(between(all, end, all.len()), true, true))
 }
 
 pub(crate) fn field_number(it: Field) -> usize

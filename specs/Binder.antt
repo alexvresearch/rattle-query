@@ -528,6 +528,7 @@ function_number syntax-Function.EscapedLike = 19
 function_number syntax-Function.EscapedILike = 20
 function_number syntax-Function.DateTrunc = 21
 function_number (syntax-Function.Extract field) = 22 + field_number field
+function_number (syntax-Function.Shift field back) = cond back (40 + field_number field) (60 + field_number field)
 function_number (syntax-Function.Digits count) = 100 + count
 
 abbrev pub same_text : Option Text → Option Text → Bool

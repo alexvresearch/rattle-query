@@ -1,6 +1,6 @@
 //! Tokens to queries. Every function takes the draft so far and gives it back with more in it.
 
-use crate::dates::field_named;
+use crate::dates::{field_named, unit_named};
 use crate::lexer::{after, Key, Lexeme, Mark, Token, go, pick, raised, same, same_name, spelling};
 use crate::syntax::{
     Binary, Body, Bound, Function, Item, JoinKind, Label, Op, Order, Origin, Query, Ranking, Recursion, Select, SetOp, Source, Step, Summary, Total, Unary, WindowFn,
@@ -405,7 +405,10 @@ fn follow(tokens: &[Lexeme], depth: usize, found: Infix, from: Draft) -> Result<
     let one = next(tokens, place);
     match found {
         Infix::None => Ok(from),
-        Infix::Binary(op) => compared(tokens, depth, op, power(found), false, at, moved(from, one)),
+        Infix::Binary(op) => {
+            if is_shift(op) && is_interval(tokens, one) { return interval(tokens, depth, is_subtract(op), at, moved(from, next(tokens, one))); }
+            compared(tokens, depth, op, power(found), false, at, moved(from, one))
+        }
         Infix::Is => is_test(tokens, depth, at, moved(from, one)),
         Infix::In(not) => {
             let start = past_not(tokens, one, not);
@@ -422,6 +425,56 @@ fn follow(tokens: &[Lexeme], depth: usize, found: Infix, from: Draft) -> Result<
             like_test(tokens, depth, op, not, at, moved(from, start))
         }
     }
+}
+
+fn is_shift(op: Binary) -> bool
+    ensures { result ≡ specs.is_shift op }
+{
+    match op { Binary::Add => true, Binary::Subtract => true, _ => false }
+}
+
+fn is_subtract(op: Binary) -> bool
+    ensures { result ≡ specs.is_subtract op }
+{
+    match op { Binary::Subtract => true, _ => false }
+}
+
+/// Keep INTERVAL contextual so it still works as a column name.
+fn is_interval(tokens: &[Lexeme], at: usize) -> bool
+    ensures { result ≡ specs.is_interval tokens.now at }
+{
+    same(word(tokens, at).as_str(), "INTERVAL") && match token(tokens, next(tokens, at)) {
+        Token::Int(_) => true,
+        Token::Text(_) => true,
+        Token::Mark(Mark::Open) => true,
+        Token::Mark(Mark::Parameter) => true,
+        _ => false,
+    }
+}
+
+/// After INTERVAL: a count and a unit, or both in one text.
+fn interval(tokens: &[Lexeme], depth: usize, back: bool, at: usize, from: Draft) -> Result<Draft, Error>
+    ensures { result ≡ specs.parse_interval tokens.now (specs.readers tokens.now depth) back at from }
+{
+    let place = from.at;
+    let (count, name, end) = match token(tokens, place) {
+        Token::Text(text) => {
+            let (count, name) = crate::dates::span_of(text.as_bytes());
+            let steps = match crate::cells::cast(&Cell::Text(spelling(count)), Kind::Int) {
+                Ok(cell) => take(tokens, from, Op::Literal(cell)),
+                Err(problem) => return Err(fail(tokens, place, problem)),
+            };
+            let one = steps.at;
+            if name.is_empty() { (steps, word(tokens, one), one) } else { (steps, spelling(name), place) }
+        }
+        _ => {
+            let count = expression(tokens, depth, 8, from)?;
+            let one = count.at;
+            (count, word(tokens, one), one)
+        }
+    };
+    let Some(field) = unit_named(name.as_bytes()) else { return Err(fail(tokens, end, Problem::UnknownPart)); };
+    Ok(moved(push(count, Op::Call(Function::Shift(field, back), 2), at), next(tokens, end)))
 }
 
 fn past_not(tokens: &[Lexeme], at: usize, not: bool) -> usize

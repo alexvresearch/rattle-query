@@ -5,9 +5,9 @@ from Rattle.core.specs.Numbers.F64.Plain use ties_away, to_whole, toward_negativ
 from Rattle.core.specs.Numbers.Int use least
 from Rattle.core.specs.Traits.Cmp use Ordering, list_eq
 from Rattle.query.types use Cell, Error, Kind, Problem
-from Rattle.query.types use cells-Item, syntax-Binary, syntax-Function
+from Rattle.query.types use cells-Item, syntax-Binary, dates-Field, syntax-Function
 from Rattle.query.specs.Cells use Answer, Outcome, after_any, after_byte, after_char, first_reached, flag, char_size, compare, concat, give, is_null, known, maybe, real, rounded, starts, units_or
-from Rattle.query.specs.Dates use day_index, day_value, field_named, floor_day, floor_time, is_unit, part, tick_day, tick_time, tick_value
+from Rattle.query.specs.Dates use day_index, day_value, field_named, floor_day, floor_time, is_clock, is_unit, part, calendar_moved, tick_day, tick_time, tick_value
 from Rattle.query.specs.Decimals use ceil_units, fitted, floor_units, has_digits, is_scale, round_units
 from Rattle.query.specs.Lexing use Text, between, go, raise, raised, spelling, strip, then_ok
 from RattleGenerated.Prelude use Err, Ok, Result, Some, None, Option, ⊤
@@ -33,6 +33,7 @@ accepts syntax-Function.EscapedLike n = eqb n 3
 accepts syntax-Function.EscapedILike n = eqb n 3
 accepts syntax-Function.Instr n = eqb n 2
 accepts syntax-Function.DateTrunc n = eqb n 2
+accepts (syntax-Function.Shift _ _) n = eqb n 2
 accepts syntax-Function.NullIf n = eqb n 2
 accepts syntax-Function.Replace n = eqb n 3
 accepts syntax-Function.Round n = eqb n 1 || eqb n 2
@@ -342,6 +343,24 @@ date_trunc cells = elim (get_elem? cells 0) [
         None ↦ Err Problem.WrongKind
       | Some value ↦ elim first.now [ Cell.Text name ↦ cut_to value.now name | _ ↦ Err Problem.WrongKind ] ] ]
 
+-- A date or time, moved by a number of parts. A date moved by hours is a time.
+abbrev pub shift_value : dates-Field → Bool → Cell → ℤ → Outcome
+shift_value field back value count = elim value [
+    Cell.Date it ↦ elim (calendar_moved field (day_index it) 0 count back) [
+        Some (day, time) ↦ Ok (cond (is_clock field) (Cell.Timestamp (tick_value day time)) (Cell.Date (day_value day)))
+      | None ↦ Err Problem.Overflow ]
+  | Cell.Timestamp it ↦ elim (calendar_moved field (tick_day it) (tick_time it) count back) [
+        Some (day, time) ↦ Ok (Cell.Timestamp (tick_value day time))
+      | None ↦ Err Problem.Overflow ]
+  | _ ↦ Err Problem.WrongKind ]
+
+abbrev pub shift : dates-Field → Bool → Cells → Outcome
+shift field back cells = elim (get_elem? cells 0) [
+    None ↦ Err Problem.WrongKind
+  | Some value ↦ elim (get_elem? cells 1) [
+        None ↦ Err Problem.WrongKind
+      | Some count ↦ elim count.now [ Cell.Int by ↦ shift_value field back value.now by | _ ↦ Err Problem.WrongKind ] ] ]
+
 abbrev pub on_arguments : syntax-Function → Cells → Outcome
 on_arguments syntax-Function.Concat cells = Ok (concatenated cells)
 on_arguments syntax-Function.Greatest cells = Ok (extreme cells Ordering.Greater)
@@ -351,6 +370,7 @@ on_arguments syntax-Function.EscapedLike cells = cond (any_null cells) (Ok Cell.
 on_arguments syntax-Function.EscapedILike cells = cond (any_null cells) (Ok Cell.Null) (escaped cells true)
 on_arguments syntax-Function.Instr cells = cond (any_null cells) (Ok Cell.Null) (instr cells)
 on_arguments syntax-Function.Round cells = cond (any_null cells) (Ok Cell.Null) (cond (ltb 1 (length cells)) (round_to cells) (on_first syntax-Function.Round cells))
+on_arguments (syntax-Function.Shift field back) cells = cond (any_null cells) (Ok Cell.Null) (shift field back cells)
 on_arguments syntax-Function.DateTrunc cells = cond (any_null cells) (Ok Cell.Null) (date_trunc cells)
 on_arguments syntax-Function.Substr cells = cond (any_null cells) (Ok Cell.Null) (substr cells)
 on_arguments syntax-Function.Replace cells = cond (any_null cells) (Ok Cell.Null) (replace cells)
@@ -462,6 +482,10 @@ comparable_from found (kind ∷ rest) = then_ok (compare_kinds found kind) (λ n
 abbrev pub comparable : Kinds → Wide
 comparable = comparable_from None
 
+abbrev pub shifted_kind : dates-Field → Option Kind → Option Kind
+shifted_kind field (Some Kind.Date) = cond (is_clock field) (Some Kind.Timestamp) (Some Kind.Date)
+shifted_kind _ kind = kind
+
 abbrev pub is_moment : Option Kind → Result ⊤ Problem
 is_moment None = Ok tt
 is_moment (Some Kind.Date) = Ok tt
@@ -488,6 +512,8 @@ answer syntax-Function.LTrim kinds = texts kinds Kind.Text
 answer syntax-Function.RTrim kinds = texts kinds Kind.Text
 answer syntax-Function.DateTrunc kinds =
   then_ok (is_or_null (kind_at kinds 0) Kind.Text) (λ _. then_ok (is_moment (kind_at kinds 1)) (λ _. Ok (kind_at kinds 1)))
+answer (syntax-Function.Shift field _) kinds =
+  then_ok (is_moment (kind_at kinds 0)) (λ _. then_ok (is_or_null (kind_at kinds 1) Kind.Int) (λ _. Ok (shifted_kind field (kind_at kinds 0))))
 answer (syntax-Function.Extract _) kinds = then_ok (is_moment (kind_at kinds 0)) (λ _. Ok (Some Kind.Int))
 answer syntax-Function.Sqrt kinds =
   then_ok (is_plain (kind_at kinds 0)) (λ _. then_ok (numeric (kind_at kinds 0)) (λ _. Ok (Some Kind.Float)))

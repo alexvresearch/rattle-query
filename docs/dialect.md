@@ -56,6 +56,9 @@ is the problem and the byte in the query where it shows. Rows are separated by s
 | `SELECT DATE '2024-02-29' + 365, DATE '2026-12-28' - DATE '2026-01-01'` | `2025-02-28, 361` | 0.3.0 | Error |
 | `SELECT CAST('2026-12-28T09:30Z' AS TIMESTAMP)` | `2026-12-28 09:30:00` | 0.3.0 | `2026` |
 | `SELECT EXTRACT(WEEK FROM DATE '2027-01-01'), DATE_TRUNC('quarter', DATE '2026-12-28')` | `53, 2026-10-01` | 0.3.0 | Error |
+| `SELECT DATE '2024-01-31' + INTERVAL 1 MONTH, DATE '2024-03-31' - INTERVAL '1 month'` | `2024-02-29, 2024-02-29` | main | Error |
+| `SELECT DATE '2024-12-31' + INTERVAL 25 HOUR` | `2025-01-01 01:00:00` | main | Error |
+| `SELECT DATE '9999-12-01' + INTERVAL 1 MONTH` | `Overflow at 25` | main | Same |
 | `SELECT DATE '2023-02-29'` | `Cast at 12` | 0.3.0 | Same |
 | `SELECT DATE '2026-12-28' = '2026-12-28'` | `WrongKind at 25` | 0.3.0 | Same |
 

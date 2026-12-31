@@ -915,6 +915,7 @@ fn function_number(it: Function) -> usize
         Function::EscapedILike => 20,
         Function::DateTrunc => 21,
         Function::Extract(field) => 22 + crate::dates::field_number(field),
+        Function::Shift(field, back) => if back { 40 + crate::dates::field_number(field) } else { 60 + crate::dates::field_number(field) },
         Function::Digits(digits) => 100 + digits as usize,
     }
 }

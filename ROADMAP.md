@@ -20,7 +20,7 @@ what a complete `SELECT` covers.
 | Recursion | [`WITH RECURSIVE`](docs/README.md#recursive-queries) with `UNION` or `UNION ALL` | One use of the name. No `ORDER BY` or `LIMIT` in it. 1000 rounds by default |
 | Subqueries | `WITH`, `IN`, `EXISTS`, in `FROM`, as one value, and [with the outer row](docs/README.md#subqueries) | Not with the outer row in `FROM`, `ON` or a set operation. |
 | Sets | [`UNION`, `INTERSECT` and `EXCEPT`](docs/README.md#set-operations), each with or without `ALL`, and [`UNION BY NAME`](docs/README.md#union-by-name) | The others need the same number of columns on both sides |
-| Types | 64-bit integers and floats, text, booleans, [dates and UTC times](docs/README.md#dates-and-times) | No intervals |
+| Types | 64-bit integers and floats, text, booleans, [dates and UTC times](docs/README.md#dates-and-times), moved by [months and other calendar parts](docs/README.md#calendar-intervals) | No interval columns or time zones |
 | Types | [Exact decimals](docs/README.md#decimals) with up to 18 digits after the point | 64-bit units. No division or average |
 | Text | [Find text with `INSTR`](docs/README.md#functions) and trim character sets with `TRIM`, `LTRIM` and `RTRIM` | Exact character matches |
 | Patterns | [`LIKE` and `ILIKE` with `ESCAPE`](docs/README.md#literal-wildcards) | One Unicode code point as the escape |

@@ -1,0 +1,109 @@
+//! Dates and times moved by calendar intervals.
+use query::{query, Cell, Column, Statement, Table};
+
+fn answer(tables: &[Table], sql: &str) -> String {
+    match query(sql, tables, &[]) {
+        Err(error) => format!("{:?} at {}", error.problem, error.at),
+        Ok(table) => {
+            let mut out = String::new();
+            for row in 0..table.len() {
+                if row > 0 { out.push_str("; "); }
+                out.push_str(table.line(row).as_str());
+            }
+            out
+        }
+    }
+}
+
+fn check(tables: &[Table], sql: &str, expected: &str) {
+    let got = answer(tables, sql);
+    if got.as_str() != expected { println!("{sql}\n  gives {got}\n  not   {expected}"); panic!("a wrong answer"); }
+}
+
+fn size(year: i64, month: i64) -> i64 {
+    if month == 2 { return if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 }; }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+/// Months counted one at a time, against one step of the library.
+fn walk() {
+    let forward = Statement::parse("SELECT ? + INTERVAL ? MONTH").unwrap();
+    let back = Statement::parse("SELECT ? - INTERVAL ? MONTHS").unwrap();
+    let mut tried = 0;
+    for start in [1i64, 1896, 1999, 2023, 2024, 9990] {
+        for month in 1..13i64 {
+            for day in [1i64, 28, 29, 30, 31] {
+                if day > size(start, month) { continue; }
+                let from = Cell::date(start as u64, month as u64, day as u64).unwrap();
+                let (mut y, mut m) = (start, month);
+                for count in 0..150i64 {
+                    let ends = day.min(size(y, m));
+                    let to = Cell::date(y as u64, m as u64, ends as u64);
+                    let got = forward.run(&[], &[from.clone(), Cell::Int(count)], 9);
+                    match to {
+                        Some(to) => {
+                            assert_eq!(got.unwrap().line(0), to.to_text());
+                            // Going back from the end of a short month doesn't return to a longer day.
+                            let home = back.run(&[], &[to, Cell::Int(count)], 9).unwrap().line(0);
+                            assert_eq!(home, Cell::date(start as u64, month as u64, ends as u64).unwrap().to_text());
+                        }
+                        None => assert!(got.is_err()),
+                    }
+                    tried += 1;
+                    m += 1;
+                    if m == 13 { m = 1; y += 1; }
+                }
+            }
+        }
+    }
+    println!("{tried} moves by months");
+}
+
+fn main() {
+    let none: &[Table] = &[];
+    check(none, "SELECT DATE '2024-01-31' + INTERVAL 1 MONTH, DATE '2023-01-31' + INTERVAL '1' MONTH, DATE '2024-03-31' - INTERVAL '1 month'", "2024-02-29  2023-02-28  2024-02-29");
+    check(none, "SELECT DATE '2024-02-29' + INTERVAL 1 YEAR, DATE '2024-02-29' + INTERVAL 4 years, DATE '2024-11-30' + interval '1' quarter", "2025-02-28  2028-02-29  2025-02-28");
+    check(none, "SELECT DATE '2024-12-25' + INTERVAL 2 WEEKS, DATE '2024-03-01' - INTERVAL '  1   Day ', DATE '2024-03-01' + INTERVAL (2 - 3) DAY", "2025-01-08  2024-02-29  2024-02-29");
+    // Hours make a time of a date.
+    check(none, "SELECT DATE '2024-12-31' + INTERVAL 25 HOURS, DATE '2024-03-01' - INTERVAL 1 SECOND", "2025-01-01 01:00:00  2024-02-29 23:59:59");
+    check(none, "SELECT TIMESTAMP '2024-01-31 12:30:00.5' + INTERVAL 1 MONTH + INTERVAL 90 MINUTES, TIMESTAMP '2024-01-01' - INTERVAL 1 DAY", "2024-02-29 14:00:00.500000  2023-12-31 00:00:00");
+    // One step isn't two, since the first one may land on a shorter month.
+    check(none, "SELECT DATE '2024-01-31' + INTERVAL 1 MONTH + INTERVAL 1 MONTH, DATE '2024-01-31' + INTERVAL 2 MONTH", "2024-03-29  2024-03-31");
+    check(none, "SELECT DATE '2024-01-31' + INTERVAL NULL MONTH", "Expected(Finish) at 36");
+    check(none, "SELECT DATE '2024-01-31' + INTERVAL (NULL) MONTH, CAST(NULL AS DATE) + INTERVAL 1 HOUR", "NULL  NULL");
+    check(none, "SELECT 1 WHERE DATE '2024-01-31' + INTERVAL 1 MONTH > DATE '2024-02-28' AND 2 + 3 = 5", "1");
+    walk();
+
+    // The count can come from a row, and the kind of the column follows from the unit.
+    let plans = [Table::new("plans", vec![
+        Column::ints("id", vec![Some(1), Some(2), Some(3), None]),
+        Column::dates("starts", vec![Some(19753), Some(19753), None, Some(19782)]),
+        Column::ints("months", vec![Some(1), Some(-2), Some(5), Some(12)]),
+        Column::ints("interval", vec![Some(7), Some(8), Some(9), None]),
+    ])];
+    check(&plans, "SELECT starts + INTERVAL (months) MONTH FROM plans ORDER BY id NULLS LAST", "2024-02-29; 2023-11-30; NULL; 2025-02-28");
+    check(&plans, "SELECT COUNT(*) FROM plans WHERE starts + INTERVAL (id) DAY < TIMESTAMP '2024-02-02'", "WrongKind at 60");
+    check(&plans, "SELECT COUNT(*) FROM plans WHERE starts + INTERVAL 1 HOUR < TIMESTAMP '2024-02-02'", "2");
+    check(&plans, "SELECT starts + INTERVAL 1 MONTH AS due, COUNT(*) FROM plans GROUP BY starts + INTERVAL 1 MONTH ORDER BY due NULLS LAST", "2024-02-29  2; 2024-03-29  1; NULL  1");
+    // A column can still be called interval.
+    check(&plans, "SELECT id + interval, interval FROM plans WHERE id = 1", "8  7");
+    check(&plans, "SELECT starts + INTERVAL FROM plans WHERE id = 1", "2024-02-07");
+
+    for (sql, expected) in [
+        ("SELECT DATE '9999-12-01' + INTERVAL 1 MONTH", "Overflow at 25"),
+        ("SELECT DATE '0001-01-31' - INTERVAL 1 MONTH", "Overflow at 25"),
+        ("SELECT DATE '0001-01-01' - INTERVAL 1 SECOND", "Overflow at 25"),
+        ("SELECT DATE '2024-01-01' + INTERVAL 9223372036854775807 YEAR", "Overflow at 25"),
+        ("SELECT DATE '2024-01-01' - INTERVAL '-9223372036854775808' WEEK", "Overflow at 25"),
+        ("SELECT DATE '2024-01-01' + INTERVAL 1 FORTNIGHT", "UnknownPart at 38"),
+        ("SELECT DATE '2024-01-01' + INTERVAL '1 fortnight'", "UnknownPart at 36"),
+        ("SELECT DATE '2024-01-01' + INTERVAL 1 EPOCH", "UnknownPart at 38"),
+        ("SELECT DATE '2024-01-01' + INTERVAL 1", "UnknownPart at 37"),
+        ("SELECT DATE '2024-01-01' + INTERVAL 'x' DAY", "Cast at 36"),
+        ("SELECT DATE '2024-01-01' + INTERVAL '1.5' DAY", "Cast at 36"),
+        ("SELECT DATE '2024-01-01' + INTERVAL 1.5 DAY", "Expected(Finish) at 36"),
+        ("SELECT 5 + INTERVAL 1 DAY", "WrongKind at 9"),
+        ("SELECT DATE '2024-01-01' + INTERVAL (1", "Expected(Close) at 38"),
+    ] { check(none, sql, expected); }
+    println!("intervals hold");
+}

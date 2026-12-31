@@ -6,7 +6,7 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Text.Str use test_ascii
 from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.query.specs use
-  Text, between, byte_at, civil, date_text, day_bytes, day_index, day_of, day_value, digit_at, is_date, is_day, is_leap, is_tick, month_at, month_start, or_none,
+  Text, between, byte_at, civil, date_text, day_bytes, day_index, day_of, day_value, digit_at, in_month, is_date, is_day, is_leap, is_tick, month_at, month_size, month_start, or_none,
   read_date, read_day, read_fraction, read_stamp, read_time, spelling, strip, tick_day, tick_index, tick_time, tick_value, time_bytes, time_text, two, two_at,
   without_zone, year_at, year_start
 from Rattle.query.types use dates-Civil
@@ -34,6 +34,19 @@ date-returns day near =
   let size = year-size (year_at day) some-year in
   let (low, high, from-it, to-it) = month-holds (is_leap (year_at day)) (day - year_start (year_at day)) (omega only (starts, ends, size)) in
   grind (auto, some-year, starts, low, high, from-it, to-it)
+
+-- Every month from January of the year 1 through December 9999 has the day that an
+-- interval of months lands on, so such a move fails only outside those years.
+size-holds : (leap : Bool) (month : ℕ) → 1 ≤ month → month ≤ 12 →
+  (28 ≤ month_start leap (month + 1) - month_start leap month) × (month_start leap (month + 1) - month_start leap month ≤ 31)
+size-holds leap month low high = (grind (auto, low, high), grind (auto, low, high))
+
+pub month-exists : (day total : ℕ) → 1 ≤ day → total < 119988 → is_date (in_month day total) ≡ true
+month-exists day total some near =
+  let year : total / 12 ≤ 9998 = omega only near in
+  let month : total % 12 + 1 ≤ 12 = omega in
+  let (least, most) = size-holds (is_leap (total / 12)) (total % 12 + 1) (omega) month in
+  grind (auto, year, month, least, most, some)
 
 -- ---- Text
 

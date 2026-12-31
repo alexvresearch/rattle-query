@@ -36,6 +36,14 @@ lexer-span = record {
   };
 }
 
+abbrev pub dates-first_space : goal.dates-first_space-given {0}
+dates-first_space = record {
+  loop-byte = λ now. record {
+    size : now.count + length now.byte-iterator ≡ length now.text.now;
+    value : now.count + specs.first_space now.byte-iterator ≡ specs.first_space now.text.now;
+  };
+}
+
 abbrev pub lexer-comment : goal.lexer-comment-given {0}
 lexer-comment = record {
   loop-byte = λ now. record {
@@ -1468,6 +1476,9 @@ parser-arm-size = λ _ depth _. depth * 16 + 1
 
 abbrev pub parser-aside-size : goal.parser-aside-size-type
 parser-aside-size = λ _ depth _. depth * 16 + 1
+
+abbrev pub parser-interval-size : goal.parser-interval-size-type
+parser-interval-size = λ _ depth _ _ _. depth * 16 + 1
 
 abbrev pub parser-extracted-size : goal.parser-extracted-size-type
 parser-extracted-size = λ _ depth _ _. depth * 16 + 1

@@ -9,7 +9,7 @@ from Rattle.query.specs.Binder use has_name, only
 from Rattle.query.specs.Cells use cast, rounded
 from Rattle.core.specs.Numbers.F64 use zero as float_zero
 from RattleIeee.Compare use le
-from Rattle.query.specs.Dates use field_named
+from Rattle.query.specs.Dates use span_of, field_named, unit_named
 from Rattle.query.specs.Decimals use read_decimal
 from Rattle.query.specs.Lexing use Parsed, Text, go, raised, same, same_name, spelling, then_ok
 from Rattle.query.specs.Keys use count_from
@@ -437,6 +437,42 @@ parse_like tokens read op denied at draft = then_ok (read.0 4 draft) (λ pattern
       Ok (negated (pushed marker (syntax-Op.Call (escaped_op op) 3) (offset_at tokens pattern.at)) denied at)))
     (Ok (negated (pushed pattern (syntax-Op.Binary op) at) denied at)))
 
+abbrev pub is_shift : syntax-Binary → Bool
+is_shift syntax-Binary.Add = true
+is_shift syntax-Binary.Subtract = true
+is_shift _ = false
+
+abbrev pub is_subtract : syntax-Binary → Bool
+is_subtract syntax-Binary.Subtract = true
+is_subtract _ = false
+
+-- INTERVAL is contextual so a column can still be called interval.
+abbrev pub is_interval : Tokens → ℕ → Bool
+is_interval tokens at = same (word_at tokens at) [ 73, 78, 84, 69, 82, 86, 65, 76 ] && elim (token_at tokens (next_at tokens at)) [
+    lexer-Token.Int _ ↦ true
+  | lexer-Token.Text _ ↦ true
+  | lexer-Token.Mark lexer-Mark.Open ↦ true
+  | lexer-Token.Mark lexer-Mark.Parameter ↦ true
+  | _ ↦ false ]
+
+-- The call once its count is read. The unit's name is known, and where its token is.
+abbrev pub interval_end : Tokens → Bool → ℕ → Draft → Text → ℕ → Parsed Draft
+interval_end tokens back at draft name place = elim (unit_named name) [
+    None ↦ Err (mistake tokens place Problem.UnknownPart)
+  | Some field ↦ Ok (moved (pushed draft (syntax-Op.Call (syntax-Function.Shift field back) 2) at) (next_at tokens place)) ]
+
+-- After INTERVAL: a count and a unit, or both in one text.
+abbrev pub parse_interval : Tokens → Readers → Bool → ℕ → Draft → Parsed Draft
+parse_interval tokens read back at draft = elim (token_at tokens draft.at) [
+    lexer-Token.Text text ↦ elim (cast (Cell.Text (spelling (span_of text).0)) Kind.Int) [
+        Err problem ↦ Err (mistake tokens draft.at problem)
+      | Ok cell ↦
+          let count = taken tokens draft (syntax-Op.Literal cell) in
+          cond (eqb (length (span_of text).1) 0)
+            (interval_end tokens back at count (word_at tokens count.at) count.at)
+            (interval_end tokens back at count (spelling (span_of text).1) draft.at) ]
+  | _ ↦ then_ok (read.0 8 draft) (λ count. interval_end tokens back at count (word_at tokens count.at) count.at) ]
+
 -- The rest of an operator whose left side is done.
 abbrev pub parse_follow : Tokens → Readers → parser-Infix → Draft → Parsed Draft
 parse_follow tokens read found draft =
@@ -444,7 +480,9 @@ parse_follow tokens read found draft =
   let one = next_at tokens draft.at in
   elim found [
       parser-Infix.None ↦ Ok draft
-    | parser-Infix.Binary op ↦ parse_compared read op (binary_power op) false at (moved draft one)
+    | parser-Infix.Binary op ↦ cond (is_shift op && is_interval tokens one)
+        (parse_interval tokens read (is_subtract op) at (moved draft (next_at tokens one)))
+        (parse_compared read op (binary_power op) false at (moved draft one))
     | parser-Infix.Is ↦ parse_is tokens read at (moved draft one)
     | parser-Infix.In denied ↦ then_ok (parse_among tokens read at (moved draft (past_not tokens one denied))) (λ inside. Ok (negated inside denied at))
     | parser-Infix.Between denied ↦ then_ok (parse_limits tokens read at (moved draft (past_not tokens one denied))) (λ inside. Ok (negated inside denied at))

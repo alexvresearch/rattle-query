@@ -283,6 +283,7 @@ GROUP BY DATE_TRUNC('month', due)
 | `TIMESTAMP '2028-02-29 13:45:00.5'` | A time with up to six decimal places. `T`, a final `Z` and no seconds or time at all are fine too. Also `DATETIME` |
 | `date + 7`, `7 + date`, `date - 7` | A date some days away |
 | `date - date` | The days between, as an integer |
+| `value + INTERVAL 1 MONTH`, `value - INTERVAL '2 weeks'` | A date or time [some calendar parts away](#calendar-intervals) |
 | `EXTRACT(part FROM value)` | An integer for `YEAR`, `QUARTER`, `MONTH`, `WEEK`, `DAY`, `ISODOW`, `DOY`, `HOUR`, `MINUTE`, `SECOND` or `EPOCH` |
 | `DATE_TRUNC('part', value)` | The start of the `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute` or `second`, as the same kind |
 
@@ -297,6 +298,29 @@ date and a timestamp don't compare, so cast one, as in
 outside the years 1 through 9999 is `Overflow`. Every date and time reads back
 from its own text, which is proved in [Calendar.antt](../proofs/Calendar.antt).
 The [dates example](../examples/dates.rt) prints a report as JSON.
+
+### Calendar intervals
+
+```sql
+SELECT id, starts + INTERVAL 1 MONTH AS due
+FROM plans
+WHERE starts + INTERVAL (term) YEAR > DATE '2027-01-01'
+```
+
+- The count is an integer, an integer in quotes, a `?` or an expression in
+  parentheses. The unit is `YEAR`, `QUARTER`, `MONTH`, `WEEK`, `DAY`, `HOUR`,
+  `MINUTE` or `SECOND`, with or without an S. `INTERVAL '1 month'` has both
+  in one text.
+- A move by months keeps the day of the month, or takes the last day of a
+  shorter month. January 31 plus a month is February 29 in 2024, and
+  one more month gives March 29. Add two months at once for March 31.
+- A date stays a date, but a move by hours, minutes or seconds makes it a
+  timestamp. DuckDB and PostgreSQL turn every such sum into a timestamp.
+- An interval stands to the right of `+` or `-`. It isn't a value of its own,
+  so it can't be a column or a parameter.
+
+A result outside the years 1 through 9999 is `Overflow`. It is proved that every
+month in those years has the day that such a move picks.
 
 ## Aggregates
 

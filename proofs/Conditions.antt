@@ -543,6 +543,7 @@ mod _ (env : rows-Env) (row other : ℕ) (own : binder-Place)
           each-op (syntax-Op.Call syntax-Function.DateTrunc _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call (syntax-Function.Extract _) _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call (syntax-Function.Digits _) _) _ _ _ = λ _. tt
+          each-op (syntax-Op.Call (syntax-Function.Shift _ _) _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call syntax-Function.Floor _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call syntax-Function.Greatest _) _ _ _ = λ _. tt
           each-op (syntax-Op.Call syntax-Function.Least _) _ _ _ = λ _. tt

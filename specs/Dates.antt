@@ -2,9 +2,9 @@
 -- which is a Monday, and years from zero, so that year number 0 is the year 1.
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from Rattle.query.types use dates-Civil, dates-Field
-from Rattle.query.specs.Lexing use Text, between, byte_at, raised, same, spelling, strip
+from Rattle.query.specs.Lexing use Text, between, byte_at, raise, raised, same, spelling, strip
 from RattleGenerated.Prelude use None, Option, Some
-from RattleIntegers.Integer use leb_ℤ, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Integer use leb_ℤ, neg_ℤ, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, get_or, length, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -222,6 +222,70 @@ is_unit dates-Field.Weekday = false
 is_unit dates-Field.YearDay = false
 is_unit dates-Field.Epoch = false
 is_unit _ = true
+
+-- An INTERVAL's part may end in S, as in 3 MONTHS.
+abbrev pub singular : Text → Option dates-Field
+singular text = elim (field_named text) [
+    Some it ↦ Some it
+  | None ↦ cond (not (eqb (length text) 0) && eqb (raise (byte_at text (length text - 1))) 83) (field_named (take (length text - 1) text)) None ]
+
+abbrev pub unit_named : Text → Option dates-Field
+unit_named text = or_none (singular text) (λ it. cond (is_unit it) (Some it) None)
+
+abbrev pub is_clock : dates-Field → Bool
+is_clock dates-Field.Hour = true
+is_clock dates-Field.Minute = true
+is_clock dates-Field.Second = true
+is_clock _ = false
+
+-- Years, quarters and months differ in length. The rest have a fixed number of microseconds.
+abbrev pub months_in : dates-Field → ℕ
+months_in dates-Field.Year = 12
+months_in dates-Field.Quarter = 3
+months_in dates-Field.Month = 1
+months_in _ = 0
+
+abbrev pub ticks_in : dates-Field → ℕ
+ticks_in dates-Field.Week = 604800000000
+ticks_in dates-Field.Day = 86400000000
+ticks_in dates-Field.Hour = 3600000000
+ticks_in dates-Field.Minute = 60000000
+ticks_in dates-Field.Second = 1000000
+ticks_in _ = 0
+
+-- A number moved within a limit.
+abbrev pub stepped : ℕ → ℤ → ℕ → Option ℕ
+stepped from by limit = cond (leb_ℤ (pos 0) (pos from +ℤ by) && not (leb_ℤ (pos limit) (pos from +ℤ by))) (Some (positive_part (pos from +ℤ by))) None
+
+-- The same day of the month with this number, or that month's last day if it is shorter.
+abbrev pub month_size : ℕ → ℕ
+month_size total = month_start (is_leap (total / 12)) (total % 12 + 2) - month_start (is_leap (total / 12)) (total % 12 + 1)
+
+abbrev pub in_month : ℕ → ℕ → dates-Civil
+in_month day total = record { year = total / 12; month = total % 12 + 1; day = cond (ltb day (month_size total)) day (month_size total) }
+
+abbrev pub month_moved : ℕ → ℤ → Option ℕ
+month_moved day months =
+  let it = civil day in
+  or_none (stepped (it.year * 12 + it.month - 1) months 119988) (λ total. day_of (in_month it.day total))
+
+abbrev pub calendar_moved : dates-Field → ℕ → ℕ → ℤ → Bool → Option (ℕ × ℕ)
+calendar_moved field day time count back =
+  let by = cond back (neg_ℤ count) count in
+  cond (ltb 0 (months_in field))
+    (or_none (month_moved day (by *ℤ pos (months_in field))) (λ day. Some (day, time)))
+    (or_none (stepped (day * 86400000000 + time) (by *ℤ pos (ticks_in field)) 315537897600000000) (λ total. Some (total / 86400000000, total % 86400000000)))
+
+abbrev pub first_space : Text → ℕ
+first_space [] = 0
+first_space (b ∷ rest) = cond (eqb b 32) 0 (first_space rest + 1)
+
+-- The count and the unit in the text of an INTERVAL. The unit may be empty.
+abbrev pub span_of : Text → Text × Text
+span_of text =
+  let all = strip true true text in
+  let end = first_space all in
+  (take end all, strip true true (between all end (length all)))
 
 abbrev pub field_number : dates-Field → ℕ
 field_number dates-Field.Year = 0
