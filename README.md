@@ -33,13 +33,15 @@ Every function has a [proved contract](CONTRIBUTING.md#proof-coverage), from the
 first character of the SQL text to the last cell of the answer. The same
 queries also run in SQLite, and the answers are compared.
 
+[Version 0.4.0](CHANGELOG.md) includes the features marked as available on main.
+
 ## Quick start
 
 You need Docker with Linux x86-64 and AVX2. On Apple silicon it runs under
 translation. You can also [use a compiler that you built](docs/install.md#use-a-compiler-that-you-built).
 
 ```sh
-git clone --branch v0.3.0 https://github.com/alexvresearch/rattle-query.git
+git clone --branch v0.4.0 https://github.com/alexvresearch/rattle-query.git
 cd rattle-query
 ./run
 ```
